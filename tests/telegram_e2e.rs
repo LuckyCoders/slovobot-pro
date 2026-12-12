@@ -810,7 +810,7 @@ fn assert_quote_settings_buttons(request: &CapturedRequest, scope: i64, is_forum
 #[tokio::test]
 async fn bot_membership_evicts_and_reloads_active_challenges() {
     const GROUP: i64 = -1008880151;
-    const ADMIN: i64 = 880051;
+    const ADMIN: i64 = 880053;
     let Some(ctx) = TestContext::new(&[GROUP], &[ADMIN]).await else {
         return;
     };
@@ -1236,8 +1236,8 @@ async fn release_announcements_respect_opt_in_and_concurrent_startup() {
 
 #[tokio::test]
 async fn quoting_documents_renders_a_card_without_fetching_the_file() {
-    const GROUP: i64 = -1008880141;
-    const USER: i64 = 880041;
+    const GROUP: i64 = -1008880154;
+    const USER: i64 = 880054;
     let Some(ctx) = TestContext::new(&[GROUP, USER], &[USER]).await else {
         return;
     };
@@ -1434,9 +1434,16 @@ async fn quote_rendering_and_forward_batch() {
             .len(),
         5
     );
-    tokio::time::timeout(Duration::from_secs(8), ctx.drain())
-        .await
-        .expect("DM batch must flush at the six-second ceiling despite the longer debounce");
+    // The timer takes the batch out of the queue before rendering the sticker.
+    // Check that deadline independently of rendering speed.
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while ctx.state.dm_forward_batches.contains_key(&(USER, USER)) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("DM batch must flush at the six-second ceiling despite the longer debounce");
+    ctx.drain().await;
     sent_quote_sticker(&ctx.mock, USER);
     assert!(ctx.mock.requests("getFile").is_empty());
     assert!(ctx.state.dm_forward_batches.is_empty());
@@ -1458,7 +1465,7 @@ fn sticker_set(name: &str, title: &str, stickers: &[Value]) -> Value {
 async fn group_sticker_pack_lifecycle() {
     const GROUP: i64 = -1008880141;
     const ADMIN: i64 = 880041;
-    const USER: i64 = 880042;
+    const USER: i64 = 880052;
     const PACK: &str = "g1008880141_p1_by_e2etestbot";
     let Some(ctx) = TestContext::new(&[GROUP], &[ADMIN, USER]).await else {
         return;
