@@ -1992,7 +1992,24 @@ async fn reputation_media_toxic_and_edited_nofuck() {
 
     ctx.send(alice_message(50, "/nofuck_challenge")).await;
     assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
-    let clean = alice_message(51, "Добрый день");
+    ctx.mock.take_requests();
+    let now = chrono::Utc::now().timestamp();
+    let mut forwarded = alice_message(51, "блять");
+    forwarded["date"] = json!(now);
+    forwarded["forward_origin"] = json!({
+        "type": "hidden_user", "sender_user_name": "Someone", "date": now - 60
+    });
+    ctx.send(forwarded).await;
+    let mut delayed = alice_message(49, "блять");
+    delayed["date"] = json!(now - 60);
+    ctx.send(delayed.clone()).await;
+    delayed["edit_date"] = json!(now);
+    ctx.edit(delayed).await;
+    assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
+    assert!(ctx.mock.requests("sendMessage").is_empty());
+
+    let mut clean = alice_message(52, "Добрый день");
+    clean["date"] = json!(now);
     ctx.send(clean.clone()).await;
     let before = ctx
         .state

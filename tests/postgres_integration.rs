@@ -762,10 +762,21 @@ async fn full_postgres_integration_suite() {
     assert!(matches!(nf_start, ChallengeStartOutcome::Started { .. }));
     let active_pairs = nofuck::load_active_participants(pool).await.unwrap();
     assert!(active_pairs.contains(&(chat_id, alice)));
-    let nf_viol = nofuck::record_violation(pool, chat_id, alice, now + Duration::seconds(3600))
+    let stale = nofuck::record_violation(pool, chat_id, alice, now - Duration::seconds(1), now)
         .await
-        .unwrap()
-        .expect("active challenge must record violation");
+        .unwrap();
+    assert!(stale.is_none());
+    let same_second = DateTime::from_timestamp(now.timestamp(), 0).unwrap();
+    let nf_viol = nofuck::record_violation(
+        pool,
+        chat_id,
+        alice,
+        same_second,
+        now + Duration::seconds(3600),
+    )
+    .await
+    .unwrap()
+    .expect("active challenge must record violation");
     assert_eq!(nf_viol.streak_secs, 3600);
     assert!(nf_viol.is_new_record);
     let active_after = nofuck::load_active_participants(pool).await.unwrap();

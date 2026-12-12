@@ -136,6 +136,7 @@ pub async fn record_violation(
     pool: &PgPool,
     chat_id: i64,
     user_id: i64,
+    sent_at: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> AppResult<Option<ViolationOutcome>> {
     let mut tx = pool.begin().await?;
@@ -156,7 +157,12 @@ pub async fn record_violation(
         tx.rollback().await?;
         return Ok(None);
     };
-    if !row.active {
+    // Telegram timestamps have second precision. Edits keep the original send time.
+    if !row.active
+        || row
+            .started_at
+            .is_some_and(|start| sent_at.timestamp() < start.timestamp())
+    {
         tx.rollback().await?;
         return Ok(None);
     }
