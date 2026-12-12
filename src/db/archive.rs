@@ -652,7 +652,12 @@ pub async fn get_chat_title(pool: &PgPool, chat_id: i64) -> AppResult<Option<Str
 ///
 /// Safe even if both `migrate_to_chat_id` and `migrate_from_chat_id` arrive out of order or if
 /// early messages in `new_chat_id` already created rows before migration ran.
-pub async fn migrate_chat_id(pool: &PgPool, old_chat_id: i64, new_chat_id: i64) -> AppResult<bool> {
+pub async fn migrate_chat_id(
+    pool: &PgPool,
+    old_chat_id: i64,
+    new_chat_id: i64,
+    gif_approval_score: i32,
+) -> AppResult<bool> {
     if old_chat_id == new_chat_id {
         return Ok(false);
     }
@@ -1180,7 +1185,7 @@ pub async fn migrate_chat_id(pool: &PgPool, old_chat_id: i64, new_chat_id: i64) 
     .execute(&mut *tx)
     .await?;
     if !merged_media.is_empty() {
-        super::media_pool::recount_votes(&mut tx, &merged_media).await?;
+        super::media_pool::recount_votes(&mut tx, &merged_media, gif_approval_score).await?;
     }
 
     sqlx::query("DELETE FROM media_pool WHERE source_chat_id = $1")

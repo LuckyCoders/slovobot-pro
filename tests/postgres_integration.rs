@@ -823,7 +823,7 @@ async fn full_postgres_integration_suite() {
     media_pool::record_bot_sent_media(pool, chat_id, 555, gif_id)
         .await
         .unwrap();
-    let vote = media_pool::vote_on_sent_media(pool, chat_id, 555, bob, 1)
+    let vote = media_pool::vote_on_sent_media(pool, chat_id, 555, bob, 1, 1)
         .await
         .unwrap()
         .unwrap();
@@ -840,6 +840,7 @@ async fn full_postgres_integration_suite() {
     );
 
     verify_media_vote_totals(pool, chat_id, gif_id, alice, bob).await;
+    verify_media_threshold_change(pool).await;
     // Prune helper smoke check
     let _ = media_pool::prune_old_sent_media(pool, 14).await.unwrap();
 
@@ -1337,13 +1338,13 @@ async fn full_postgres_integration_suite() {
 
     // Perform atomic group -> supergroup migration
     assert!(
-        archive::migrate_chat_id(pool, old_group_id, new_supergroup_id)
+        archive::migrate_chat_id(pool, old_group_id, new_supergroup_id, 3)
             .await
             .unwrap()
     );
     // Second call (e.g. migrate_from_chat_id after migrate_to_chat_id) must be an idempotent no-op
     assert!(
-        !archive::migrate_chat_id(pool, old_group_id, new_supergroup_id)
+        !archive::migrate_chat_id(pool, old_group_id, new_supergroup_id, 3)
             .await
             .unwrap()
     );
@@ -1698,8 +1699,9 @@ async fn verify_media_vote_totals(pool: &PgPool, chat: i64, gif: i64, alice: i64
                 .await
                 .unwrap();
         }
-        let cast =
-            |message, user, vote| media_pool::vote_on_sent_media(pool, chat, message, user, vote);
+        let cast = |message, user, vote| {
+            media_pool::vote_on_sent_media(pool, chat, message, user, vote, 3)
+        };
         let (a, b) = tokio::join!(cast(556, alice, -1), cast(557, bob, -1));
         let scores = [a.unwrap().unwrap().score, b.unwrap().unwrap().score];
         assert!(scores.contains(&-2));
@@ -1723,8 +1725,55 @@ async fn verify_media_vote_totals(pool: &PgPool, chat: i64, gif: i64, alice: i64
         assert_eq!(neutral.new_status, "unreviewed");
         let changed = cast(556, alice, 1).await.unwrap().unwrap();
         assert_eq!(changed.score, 2);
-        assert_eq!(changed.new_status, "approved");
+        if id == gif {
+            assert_eq!(changed.new_status, "unreviewed");
+            assert!(
+                media_pool::fetch_gifs(pool, Some(chat), false, 5)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|item| item.id == gif)
+            );
+            let approved = cast(557, 1234569, 1).await.unwrap().unwrap();
+            assert_eq!(approved.score, 3);
+            assert_eq!(approved.new_status, "approved");
+            assert!(
+                media_pool::fetch_gifs(pool, Some(chat), true, 5)
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|item| item.id == gif)
+            );
+        } else {
+            assert_eq!(changed.new_status, "approved");
+        }
     }
+}
+
+async fn verify_media_threshold_change(pool: &PgPool) {
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE media_pool (LIKE public.media_pool INCLUDING DEFAULTS INCLUDING IDENTITY) ON COMMIT DROP")
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_pool (pool_kind, file_unique_id, file_id, score, status)
+        SELECT 'gif', n::text, n::text, 2, 'approved' FROM generate_series(1, 1001) n",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO media_pool (pool_kind, file_unique_id, file_id, score, status)
+        VALUES ('gif', 'legacy', 'legacy', -1, 'unreviewed'), ('sticker', 'st', 'st', 1, 'approved')")
+        .execute(&mut *tx).await.unwrap();
+    for (threshold, expected) in [(3, (1001, 1, 1)), (1, (0, 1002, 1))] {
+        media_pool::reconcile_statuses(&mut tx, threshold)
+            .await
+            .unwrap();
+        let counts: (i64, i64, i64) = sqlx::query_as("SELECT COUNT(*) FILTER (WHERE status = 'unreviewed'),
+            COUNT(*) FILTER (WHERE status = 'approved'), COUNT(*) FILTER (WHERE status = 'banned') FROM media_pool")
+            .fetch_one(&mut *tx).await.unwrap();
+        assert_eq!(counts, expected);
+    }
+    tx.rollback().await.unwrap();
 }
 
 async fn verify_message_edits(bot: &AppBot, state: &AppState, chat_id: i64, user_id: i64) {
