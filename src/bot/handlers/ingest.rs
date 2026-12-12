@@ -5,15 +5,16 @@ use chrono::{DateTime, Utc};
 use rand::RngExt;
 use teloxide::prelude::*;
 use teloxide::types::{
-    MessageEntityKind, MessageId, MessageReactionUpdated, ReactionType, ThreadId, User,
+    Chat, MessageEntityKind, MessageId, MessageReactionUpdated, ReactionType, ThreadId, User,
 };
 use tracing::{Instrument, Span, field, info_span, warn};
 
 use crate::bot::commands::parse_command;
 use crate::bot::quote_handler::{enqueue_dm_forwarded_quote, extract_forward_json};
 use crate::bot::telegram::{
-    EventNotice, chat_type_str, extract_media_info, extract_profanity_skip_ranges,
-    extract_quote_entities, extract_special_card, is_forum_chat, is_group_chat, send_event_notice,
+    EventNotice, append_rating_context, chat_type_str, extract_media_info,
+    extract_profanity_skip_ranges, extract_quote_entities, extract_special_card, is_forum_chat,
+    is_group_chat, send_event_notice,
 };
 use crate::bot::{AppBot, AppState, ChatMeta, UserMeta};
 use crate::db::archive::{self, EditedMessage, NewMessage};
@@ -209,8 +210,13 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
                     report_rating(
                         bot,
                         state,
-                        (chat_id, thread_id, msg.id),
-                        RatingSource::Reply,
+                        RatingContext {
+                            chat: &msg.chat,
+                            thread_id,
+                            reply_to: msg.id,
+                            rated_id: replied.id,
+                            rated_text: replied.text().or_else(|| replied.caption()),
+                        },
                         actor,
                         target,
                         outcome,
@@ -297,26 +303,25 @@ async fn process_message_reaction(
         return Ok(());
     };
     let pool = state.db.pool();
-    let Some((target_id, first_name, last_name, username, thread_id)) =
-        sqlx::query_as::<_, (i64, String, Option<String>, Option<String>, Option<i32>)>(
-            "SELECT u.user_id, u.first_name, u.last_name, u.username, m.message_thread_id
+    let Some(rated) = sqlx::query_as::<_, ReactionTarget>(
+        "SELECT u.user_id, u.first_name, u.last_name, u.username, m.message_thread_id, m.text
          FROM messages m JOIN users u ON u.user_id = m.user_id
          WHERE m.chat_id = $1 AND m.message_id = $2 AND m.sender_chat_id IS NULL
          AND NOT m.migrated_history AND NOT u.is_bot AND u.user_id <> $3",
-        )
-        .bind(chat_id.0)
-        .bind(reaction.message_id.0)
-        .bind(actor.id.0 as i64)
-        .fetch_optional(pool)
-        .await?
+    )
+    .bind(chat_id.0)
+    .bind(reaction.message_id.0)
+    .bind(actor.id.0 as i64)
+    .fetch_optional(pool)
+    .await?
     else {
         return Ok(());
     };
     let target = User {
-        id: UserId(target_id as u64),
-        first_name,
-        last_name,
-        username,
+        id: UserId(rated.user_id as u64),
+        first_name: rated.first_name,
+        last_name: rated.last_name,
+        username: rated.username,
         is_bot: false,
         language_code: None,
         is_premium: false,
@@ -335,7 +340,7 @@ async fn process_message_reaction(
         pool,
         chat_id.0,
         actor.id.0 as i64,
-        target_id,
+        rated.user_id,
         reaction.message_id.0,
         delta,
         trigger,
@@ -347,12 +352,13 @@ async fn process_message_reaction(
         report_rating(
             bot,
             state,
-            (
-                chat_id,
-                thread_id.map(|id| ThreadId(MessageId(id))),
-                reaction.message_id,
-            ),
-            RatingSource::Reaction,
+            RatingContext {
+                chat: &reaction.chat,
+                thread_id: rated.message_thread_id.map(|id| ThreadId(MessageId(id))),
+                reply_to: reaction.message_id,
+                rated_id: reaction.message_id,
+                rated_text: rated.text.as_deref(),
+            },
             actor,
             &target,
             outcome,
@@ -362,16 +368,29 @@ async fn process_message_reaction(
     Ok(())
 }
 
-enum RatingSource {
-    Reply,
-    Reaction,
+#[derive(sqlx::FromRow)]
+struct ReactionTarget {
+    user_id: i64,
+    first_name: String,
+    last_name: Option<String>,
+    username: Option<String>,
+    message_thread_id: Option<i32>,
+    text: Option<String>,
+}
+
+struct RatingContext<'a> {
+    chat: &'a Chat,
+    thread_id: Option<ThreadId>,
+    // Rejections and passive toxic events still reply to the triggering message.
+    reply_to: MessageId,
+    rated_id: MessageId,
+    rated_text: Option<&'a str>,
 }
 
 async fn report_rating(
     bot: &AppBot,
     state: &AppState,
-    (chat_id, thread_id, reply_to): (ChatId, Option<ThreadId>, MessageId),
-    source: RatingSource,
+    context: RatingContext<'_>,
     actor: &User,
     target: &User,
     outcome: rep::RepChangeOutcome,
@@ -380,6 +399,8 @@ async fn report_rating(
         .metrics
         .rep_changes_total
         .fetch_add(1, Ordering::Relaxed);
+    let chat_id = context.chat.id;
+    let thread_id = context.thread_id;
     let target_id = target.id.0 as i64;
     if get_cached_rating_enabled(state, chat_id.0).await? {
         let muted = rep::is_rating_muted(state.db.pool(), chat_id.0, target_id).await?;
@@ -390,13 +411,17 @@ async fn report_rating(
         };
         // Telegram also detects @mentions inside a user's display name.
         let giver = user_display_name(actor).replace('@', "＠");
-        if let Some(text) = format_rep_outcome(&giver, &target_label, &outcome) {
+        if let Some(mut text) = format_rep_outcome(&giver, &target_label, &outcome) {
             let (kind, reply_to) = if matches!(outcome, rep::RepChangeOutcome::Applied { .. }) {
-                // Replying to the vote would notify the voter. A reaction points at the target.
-                let target_message = matches!(source, RatingSource::Reaction).then_some(reply_to);
-                (EventNotice::Reputation, target_message)
+                append_rating_context(
+                    &mut text,
+                    context.chat,
+                    context.rated_id,
+                    context.rated_text,
+                );
+                (EventNotice::Reputation, None)
             } else {
-                (EventNotice::ReputationRejected, Some(reply_to))
+                (EventNotice::ReputationRejected, Some(context.reply_to))
             };
             let _ = send_event_notice(bot, state, chat_id, thread_id, reply_to, kind, &text)
                 .await
@@ -466,7 +491,7 @@ async fn report_rating(
             state,
             chat_id,
             thread_id,
-            reply_to,
+            context.reply_to,
             EventNotice::Toxic,
             &text,
         )

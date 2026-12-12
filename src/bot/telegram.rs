@@ -7,14 +7,16 @@ use teloxide::payloads::{
 };
 use teloxide::prelude::*;
 use teloxide::types::{
-    ChatAction, ChatKind, ChatMemberKind, InputFile, LinkPreviewOptions, MessageEntity,
+    Chat, ChatAction, ChatKind, ChatMemberKind, InputFile, LinkPreviewOptions, MessageEntity,
     MessageEntityKind, MessageId, ParseMode, PollType, ReplyParameters, ThreadId,
 };
 use tracing::{debug, warn};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bot::{AppBot, AppState};
 use crate::db::archive;
 use crate::error::AppResult;
+use crate::features::text::escape_html;
 use crate::observability::Metrics;
 use crate::render::{PollOptionCard, QuoteEntity, QuoteEntityKind, QuoteSpecialCard};
 
@@ -110,6 +112,45 @@ impl EventNotice {
             Self::StickerVote => "sticker_vote",
         }
     }
+}
+
+/// Quote the rated post as plain text, without carrying over Telegram entities
+/// or turning a username in the post into another notification.
+pub(super) fn append_rating_context(
+    html: &mut String,
+    chat: &Chat,
+    message_id: MessageId,
+    text: Option<&str>,
+) {
+    let Some(text) = text.map(str::trim).filter(|s| !s.is_empty()) else {
+        if message_id.0 > 0
+            && chat.is_supergroup()
+            && let Some(url) = Message::url_of(chat.id, chat.username(), message_id)
+        {
+            html.push_str(&format!(
+                "\n<a href=\"{}\">к сообщению</a>",
+                escape_html(url.as_str())
+            ));
+        }
+        return;
+    };
+
+    // Event notices must fit in one message. Reserve the closing tag and ellipsis.
+    const OPEN: &str = "\n<blockquote>";
+    const CLOSE: &str = "</blockquote>";
+    let mut remaining = MAX_TELEGRAM_HTML_UTF16
+        .saturating_sub(html.encode_utf16().count() + OPEN.len() + CLOSE.len() + 1);
+    html.push_str(OPEN);
+    for grapheme in text.replace('@', "＠").graphemes(true) {
+        let escaped = escape_html(grapheme);
+        let Some(left) = remaining.checked_sub(escaped.encode_utf16().count()) else {
+            html.push('…');
+            break;
+        };
+        html.push_str(&escaped);
+        remaining = left;
+    }
+    html.push_str(CLOSE);
 }
 
 pub async fn send_event_notice(
@@ -988,6 +1029,50 @@ pub fn extract_media_info(msg: &Message) -> (&'static str, Option<String>, Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rating_context_links_only_to_addressable_messages() {
+        let public: Chat = serde_json::from_value(serde_json::json!({
+            "id": -1001234567183_i64, "type": "supergroup", "username": "sample_chat"
+        }))
+        .unwrap();
+        let mut notice = "Оценка".to_owned();
+        append_rating_context(&mut notice, &public, MessageId(37), Some("  \n"));
+        assert_eq!(
+            notice,
+            "Оценка\n<a href=\"https://t.me/sample_chat/37\">к сообщению</a>"
+        );
+
+        let group: Chat = serde_json::from_value(serde_json::json!({
+            "id": -123456, "type": "group", "title": "Группа"
+        }))
+        .unwrap();
+        for (chat, id) in [(&group, 37), (&public, 0)] {
+            let mut notice = "Оценка".to_owned();
+            append_rating_context(&mut notice, chat, MessageId(id), None);
+            assert_eq!(notice, "Оценка");
+        }
+    }
+
+    #[test]
+    fn long_rating_context_keeps_emoji_and_html_entities_intact() {
+        let chat: Chat = serde_json::from_value(serde_json::json!({
+            "id": -123456, "type": "group", "title": "Группа"
+        }))
+        .unwrap();
+        let mut notice = "Оценка".to_owned();
+        let text = "👩‍💻&".repeat(800);
+        append_rating_context(&mut notice, &chat, MessageId(37), Some(&text));
+        assert!(notice.encode_utf16().count() <= MAX_TELEGRAM_HTML_UTF16);
+        let excerpt = notice
+            .strip_prefix("Оценка\n<blockquote>")
+            .unwrap()
+            .strip_suffix("…</blockquote>")
+            .unwrap();
+        assert!(!excerpt.is_empty());
+        assert!("👩‍💻&amp;".repeat(800).starts_with(excerpt));
+        assert!(excerpt.ends_with("👩‍💻") || excerpt.ends_with("&amp;"));
+    }
 
     #[test]
     fn splits_long_html_on_line_boundaries_within_utf16_limit() {
