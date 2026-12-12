@@ -839,6 +839,7 @@ async fn full_postgres_integration_suite() {
             .any(|g| g.file_unique_id == "uniq_gif_test_1")
     );
 
+    verify_media_vote_totals(pool, chat_id, gif_id, alice, bob).await;
     // Prune helper smoke check
     let _ = media_pool::prune_old_sent_media(pool, 14).await.unwrap();
 
@@ -1282,6 +1283,9 @@ async fn full_postgres_integration_suite() {
     )
     .await
     .unwrap();
+    sqlx::query("INSERT INTO media_votes (media_id, user_id, vote)
+        SELECT id, $2, -1 FROM media_pool WHERE source_chat_id = $1 AND file_unique_id = 'mig_gif_dup'")
+        .bind(old_group_id).bind(alice).execute(pool).await.unwrap();
     let _ = nofuck::start_or_status(pool, old_group_id, alice, now)
         .await
         .unwrap();
@@ -1344,6 +1348,9 @@ async fn full_postgres_integration_suite() {
             .unwrap()
     );
 
+    let merged: (i32, String) = sqlx::query_as("SELECT score, status FROM media_pool WHERE source_chat_id = $1 AND file_unique_id = 'mig_gif_dup'")
+        .bind(new_supergroup_id).fetch_one(pool).await.unwrap();
+    assert_eq!(merged, (-1, "banned".into()));
     // Both sticker packs + custom title + active flag survive under new_supergroup_id!
     let migrated_packs = quotes::list_chat_packs(pool, new_supergroup_id)
         .await
@@ -1674,6 +1681,50 @@ async fn verify_membership_updates(
         vec![(chat_id, user_id)]
     );
     membership
+}
+
+async fn verify_media_vote_totals(pool: &PgPool, chat: i64, gif: i64, alice: i64, bob: i64) {
+    let sticker: i64 = sqlx::query_scalar(
+        "INSERT INTO media_pool (pool_kind, file_unique_id, file_id, source_chat_id)
+         VALUES ('sticker', 'vote_test_sticker', 'fid', $1) RETURNING id",
+    )
+    .bind(chat)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for id in [gif, sticker] {
+        for msg in [556, 557] {
+            media_pool::record_bot_sent_media(pool, chat, msg, id)
+                .await
+                .unwrap();
+        }
+        let cast =
+            |message, user, vote| media_pool::vote_on_sent_media(pool, chat, message, user, vote);
+        let (a, b) = tokio::join!(cast(556, alice, -1), cast(557, bob, -1));
+        let scores = [a.unwrap().unwrap().score, b.unwrap().unwrap().score];
+        assert!(scores.contains(&-2));
+        let result = cast(556, 1234567, 1).await.unwrap().unwrap();
+        assert_eq!(result.score, -1);
+        assert_eq!(result.new_status, "banned");
+        for mode in [true, false] {
+            let items = if id == gif {
+                media_pool::fetch_gifs(pool, Some(chat), mode, 5)
+                    .await
+                    .unwrap()
+            } else {
+                media_pool::fetch_stickers(pool, Some(chat), mode, 5)
+                    .await
+                    .unwrap()
+            };
+            assert!(!items.iter().any(|item| item.id == id));
+        }
+        let neutral = cast(557, 1234568, 1).await.unwrap().unwrap();
+        assert_eq!(neutral.score, 0);
+        assert_eq!(neutral.new_status, "unreviewed");
+        let changed = cast(556, alice, 1).await.unwrap().unwrap();
+        assert_eq!(changed.score, 2);
+        assert_eq!(changed.new_status, "approved");
+    }
 }
 
 async fn verify_message_edits(bot: &AppBot, state: &AppState, chat_id: i64, user_id: i64) {
