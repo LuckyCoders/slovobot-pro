@@ -1024,13 +1024,13 @@ async fn successful_votes_quote_or_link_the_rated_post_without_pinging_the_voter
             201,
             text,
             "+",
-            "<blockquote>Привет, ＠voter_name!\n&lt;b&gt;Тест&lt;/b&gt; &amp; текст</blockquote>",
+            "<blockquote>Привет, ＠voter_name!\n&lt;b&gt;Тест&lt;/b&gt; &amp; текст</blockquote>\n<a href=\"https://t.me/c/1234567183/101\">к сообщению</a>",
         ),
         (
             202,
             captioned,
             "-",
-            "<blockquote>Подпись &lt;фото&gt;</blockquote>",
+            "<blockquote>Подпись &lt;фото&gt;</blockquote>\n<a href=\"https://t.me/c/1234567183/102\">к сообщению</a>",
         ),
         (
             203,
