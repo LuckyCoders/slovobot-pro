@@ -132,11 +132,29 @@ pub async fn start_or_status(
     })
 }
 
+/// Toggle hardcore mode for a chat: an edit made during a streak counts even for a message
+/// sent before the streak started. Returns the new state.
+pub async fn toggle_hardcore(pool: &PgPool, chat_id: i64) -> AppResult<bool> {
+    let enabled = sqlx::query_scalar::<_, bool>(
+        r#"
+        UPDATE chats
+        SET nofuck_hardcore = NOT nofuck_hardcore, updated_at = NOW()
+        WHERE chat_id = $1
+        RETURNING nofuck_hardcore
+        "#,
+    )
+    .bind(chat_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(enabled)
+}
+
 pub async fn record_violation(
     pool: &PgPool,
     chat_id: i64,
     user_id: i64,
     sent_at: DateTime<Utc>,
+    edited_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> AppResult<Option<ViolationOutcome>> {
     let mut tx = pool.begin().await?;
@@ -158,11 +176,21 @@ pub async fn record_violation(
         return Ok(None);
     };
     // Telegram timestamps have second precision. Edits keep the original send time.
-    if !row.active
-        || row
-            .started_at
-            .is_some_and(|start| sent_at.timestamp() < start.timestamp())
-    {
+    let before_start = |at: DateTime<Utc>| {
+        row.started_at
+            .is_some_and(|start| at.timestamp() < start.timestamp())
+    };
+    let mut counts = row.active && !before_start(sent_at);
+    // In hardcore mode an edit made during the streak counts even for an older message.
+    if row.active && !counts && edited_at.is_some_and(|edit| !before_start(edit)) {
+        counts =
+            sqlx::query_scalar::<_, bool>("SELECT nofuck_hardcore FROM chats WHERE chat_id = $1")
+                .bind(chat_id)
+                .fetch_optional(&mut *tx)
+                .await?
+                .unwrap_or(false);
+    }
+    if !counts {
         tx.rollback().await?;
         return Ok(None);
     }

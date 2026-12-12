@@ -499,8 +499,15 @@ async fn check_nofuck_violation(
         return Ok(());
     }
 
-    let violation =
-        nofuck::record_violation(state.db.pool(), chat_id.0, uid, msg.date, Utc::now()).await?;
+    let violation = nofuck::record_violation(
+        state.db.pool(),
+        chat_id.0,
+        uid,
+        msg.date,
+        msg.edit_date().copied(),
+        Utc::now(),
+    )
+    .await?;
     if let Some(violation) = violation {
         state.active_nofuck.remove(&(chat_id.0, uid));
         state
