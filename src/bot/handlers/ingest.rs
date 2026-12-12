@@ -210,6 +210,7 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
                         bot,
                         state,
                         (chat_id, thread_id, msg.id),
+                        RatingSource::Reply,
                         actor,
                         target,
                         outcome,
@@ -351,6 +352,7 @@ async fn process_message_reaction(
                 thread_id.map(|id| ThreadId(MessageId(id))),
                 reaction.message_id,
             ),
+            RatingSource::Reaction,
             actor,
             &target,
             outcome,
@@ -360,10 +362,16 @@ async fn process_message_reaction(
     Ok(())
 }
 
+enum RatingSource {
+    Reply,
+    Reaction,
+}
+
 async fn report_rating(
     bot: &AppBot,
     state: &AppState,
     (chat_id, thread_id, reply_to): (ChatId, Option<ThreadId>, MessageId),
+    source: RatingSource,
     actor: &User,
     target: &User,
     outcome: rep::RepChangeOutcome,
@@ -380,11 +388,15 @@ async fn report_rating(
         } else {
             format_user_label(target)
         };
-        if let Some(text) = format_rep_outcome(&user_display_name(actor), &target_label, &outcome) {
-            let kind = if matches!(outcome, rep::RepChangeOutcome::Applied { .. }) {
-                EventNotice::Reputation
+        // Telegram also detects @mentions inside a user's display name.
+        let giver = user_display_name(actor).replace('@', "＠");
+        if let Some(text) = format_rep_outcome(&giver, &target_label, &outcome) {
+            let (kind, reply_to) = if matches!(outcome, rep::RepChangeOutcome::Applied { .. }) {
+                // Replying to the vote would notify the voter. A reaction points at the target.
+                let target_message = matches!(source, RatingSource::Reaction).then_some(reply_to);
+                (EventNotice::Reputation, target_message)
             } else {
-                EventNotice::ReputationRejected
+                (EventNotice::ReputationRejected, Some(reply_to))
             };
             let _ = send_event_notice(bot, state, chat_id, thread_id, reply_to, kind, &text)
                 .await

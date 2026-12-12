@@ -994,6 +994,46 @@ async fn multi_point_reputation_charges_the_giver_and_replaces_notices_in_its_to
 }
 
 #[tokio::test]
+async fn successful_votes_do_not_mention_or_reply_to_the_voter() {
+    const GROUP: i64 = -1008880183;
+    const TARGET: i64 = 880083;
+    const VOTER: i64 = 880084;
+    let Some(ctx) = TestContext::new(&[GROUP], &[TARGET, VOTER]).await else {
+        return;
+    };
+    let mut target = message(GROUP, 1, TARGET, "Сообщение");
+    target["from"]["username"] = json!("recipient_name");
+    ctx.send(target.clone()).await;
+    for (id, input, muted) in [(2, "+", false), (3, "-", true)] {
+        if muted {
+            slovobot_pro::db::rep::toggle_rating_mute(ctx.pool(), GROUP, TARGET)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM rep_cooldowns WHERE chat_id = $1")
+                .bind(GROUP)
+                .execute(ctx.pool())
+                .await
+                .unwrap();
+        }
+        let mut vote = message(GROUP, id, VOTER, input);
+        vote["from"]["username"] = json!("voter_name");
+        vote["from"]["first_name"] = json!("Иван <А> @voter_name");
+        vote["chat"]["is_forum"] = json!(true);
+        vote["message_thread_id"] = json!(21);
+        vote["is_topic_message"] = json!(true);
+        ctx.mock.take_requests();
+        ctx.send(reply(vote, target.clone())).await;
+        let post = only_request(&ctx.mock, "sendMessage");
+        let text = post.fields["text"].as_str().unwrap();
+        assert!(text.contains("Иван &lt;А&gt;"));
+        assert!(!text.contains("@voter_name") && !text.contains("tg://user"));
+        assert_eq!(text.contains("@recipient_name"), !muted);
+        assert!(post.fields.get("reply_parameters").is_none());
+        assert_eq!(post.fields["message_thread_id"], 21);
+    }
+}
+
+#[tokio::test]
 async fn native_reactions_apply_configured_reputation_only_once() {
     const GROUP: i64 = -1008880146;
     const AUTHOR: i64 = 880048;
@@ -1050,6 +1090,7 @@ async fn native_reactions_apply_configured_reputation_only_once() {
         .await
         .unwrap();
     let reply = only_request(&ctx.mock, "sendMessage");
+    assert_eq!(reply.fields["reply_parameters"]["message_id"], 1);
     assert!(
         reply.fields["text"]
             .as_str()

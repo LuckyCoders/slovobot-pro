@@ -117,7 +117,7 @@ pub async fn send_event_notice(
     state: &AppState,
     chat_id: ChatId,
     thread_id: Option<ThreadId>,
-    reply_to: MessageId,
+    reply_to: impl Into<Option<MessageId>>,
     kind: EventNotice,
     text: &str,
 ) -> AppResult<()> {
@@ -126,7 +126,7 @@ pub async fn send_event_notice(
         &state.metrics,
         chat_id,
         thread_id,
-        Some(reply_to),
+        reply_to.into(),
         text,
         false,
     )
