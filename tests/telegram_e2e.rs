@@ -18,7 +18,7 @@ use tokio::sync::watch;
 
 use slovobot_pro::bot::handlers::{
     handle_callback_query, handle_edited_message, handle_message, handle_message_reaction,
-    handle_my_chat_member,
+    handle_message_reaction_count, handle_my_chat_member,
 };
 use slovobot_pro::bot::{AppBot, AppState};
 use slovobot_pro::config::AppConfig;
@@ -104,6 +104,7 @@ impl TestContext {
             rep_triggers: Cache::new(100),
             rating_enabled: Cache::new(100),
             gif_enabled: Cache::new(100),
+            gif_cleanup: Default::default(),
             toxic_holders: Cache::new(100),
             chat_ranks: Cache::new(100),
             pack_locks: Default::default(),
@@ -1653,6 +1654,169 @@ async fn passive_toxic_roll_requires_an_applied_reputation_decrease() {
             .unwrap()
             .contains("С баланса отправителя")
     );
+}
+
+fn bot_animation(group: i64, id: i32) -> Value {
+    json!({
+        "chat": chat(group), "message_id": id, "date": 1_767_225_600, "from": user(BOT_ID),
+        "animation": {"file_id": format!("file_{id}"), "file_unique_id": format!("uid_{id}"),
+                      "duration": 1, "width": 200, "height": 200, "mime_type": "video/mp4", "file_size": 256}
+    })
+}
+
+async fn seed_gif_batch(ctx: &TestContext, group: i64, status: &str) {
+    sqlx::query(
+        "INSERT INTO media_pool (pool_kind, file_unique_id, file_id, source_chat_id, status)
+        SELECT 'gif', 'uid_' || n, 'file_' || n, $1, $2 FROM generate_series(1, 5) n",
+    )
+    .bind(group)
+    .bind(status)
+    .execute(ctx.pool())
+    .await
+    .unwrap();
+    ctx.mock
+        .set_response("getChatMember", member(BOT_ID, "administrator"));
+    ctx.mock.set_response("deleteMessages", json!(true));
+}
+
+async fn wait_for_animations(ctx: &TestContext, count: usize) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while ctx.mock.requests("sendAnimation").len() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn gif_cleanup_keeps_replies_and_reactions_in_the_right_chat() {
+    const GROUP: i64 = -1008880193;
+    const OTHER: i64 = -1008880194;
+    const USER: i64 = 880093;
+    let Some(mut ctx) = TestContext::new(&[GROUP, OTHER], &[USER]).await else {
+        return;
+    };
+    Arc::make_mut(&mut ctx.state.cfg)
+        .telegram
+        .gif_batch_cleanup_secs = 1;
+    seed_gif_batch(&ctx, GROUP, "unreviewed").await;
+    for id in 101..=105 {
+        ctx.mock
+            .enqueue_ok("sendAnimation", bot_animation(GROUP, id));
+    }
+    ctx.send(message(GROUP, 1, USER, "/gfi 5")).await;
+    wait_for_animations(&ctx, 4).await;
+    let reaction = serde_json::from_value(json!({
+        "chat": chat(GROUP), "message_id": 102, "user": user(USER), "date": 1_767_225_600,
+        "old_reaction": [], "new_reaction": [{"type": "emoji", "emoji": "🔥"}]
+    }))
+    .unwrap();
+    let anonymous = serde_json::from_value(json!({
+        "chat": chat(GROUP), "message_id": 103, "date": 1_767_225_600,
+        "reactions": [{"type": {"type": "emoji", "emoji": "❤"}, "total_count": 1}]
+    }))
+    .unwrap();
+    let (reacted, counted, _, _) = tokio::join!(
+        handle_message_reaction(ctx.bot.clone(), reaction, ctx.state.clone()),
+        handle_message_reaction_count(anonymous, ctx.state.clone()),
+        ctx.send(reply(
+            message(GROUP, 200, USER, "Смешно"),
+            bot_animation(GROUP, 101)
+        )),
+        ctx.send(reply(
+            message(OTHER, 201, USER, "Другая группа"),
+            bot_animation(OTHER, 104)
+        )),
+    );
+    reacted.unwrap();
+    counted.unwrap();
+    ctx.drain().await;
+    assert_eq!(ctx.mock.requests("sendAnimation").len(), 5);
+    assert_membership_lookup(&ctx.mock, GROUP, BOT_ID);
+    let deletion = only_request(&ctx.mock, "deleteMessages");
+    assert_eq!(deletion.fields["chat_id"], GROUP);
+    assert_eq!(deletion.fields["message_ids"], json!([104, 105]));
+    assert!(ctx.mock.requests("deleteMessage").is_empty());
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM media_pool WHERE source_chat_id = $1")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert_eq!(count, 5);
+}
+
+#[tokio::test]
+async fn gif_cleanup_skips_disabled_single_and_unobservable_batches() {
+    const GROUP: i64 = -1008880195;
+    const USER: i64 = 880095;
+    let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    seed_gif_batch(&ctx, GROUP, "approved").await;
+    assert_eq!(ctx.state.cfg.telegram.gif_batch_cleanup_secs, 0);
+    for (id, command, count, delay, admin) in [
+        (1, "/gif 2", 2, 0, true),
+        (2, "/gif", 1, 1, true),
+        (3, "/gif 2", 2, 1, false),
+        (4, "/gif 2", 2, 1, true),
+    ] {
+        ctx.mock.take_requests();
+        Arc::make_mut(&mut ctx.state.cfg)
+            .telegram
+            .gif_batch_cleanup_secs = delay;
+        if !admin {
+            ctx.mock
+                .enqueue_ok("getChatMember", member(BOT_ID, "member"));
+        }
+        for offset in 0..count {
+            ctx.mock
+                .enqueue_ok("sendAnimation", bot_animation(GROUP, id * 100 + offset));
+        }
+        ctx.send(message(GROUP, id, USER, command)).await;
+        ctx.drain().await;
+        assert_eq!(ctx.mock.requests("sendAnimation").len(), count as usize);
+        if delay > 0 && count > 1 && admin {
+            assert_eq!(
+                only_request(&ctx.mock, "deleteMessages").fields["message_ids"],
+                json!([400, 401])
+            );
+        } else {
+            assert!(ctx.mock.requests("deleteMessages").is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn gif_cleanup_aborts_when_updates_stop_or_the_bot_shuts_down() {
+    const GROUP: i64 = -1008880196;
+    const USER: i64 = 880096;
+    let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    Arc::make_mut(&mut ctx.state.cfg)
+        .telegram
+        .gif_batch_cleanup_secs = 60;
+    seed_gif_batch(&ctx, GROUP, "approved").await;
+    for id in [1, 2] {
+        ctx.mock.take_requests();
+        for offset in 1..=2 {
+            ctx.mock
+                .enqueue_ok("sendAnimation", bot_animation(GROUP, id * 100 + offset));
+        }
+        ctx.send(message(GROUP, id, USER, "/gif 2")).await;
+        wait_for_animations(&ctx, 2).await;
+        if id == 1 {
+            ctx.state.gif_cleanup.cancel_all();
+        } else {
+            ctx.state.shutdown.cancel();
+        }
+        tokio::time::timeout(Duration::from_secs(5), ctx.drain())
+            .await
+            .unwrap();
+        assert!(ctx.mock.requests("deleteMessages").is_empty());
+    }
 }
 
 #[tokio::test]
