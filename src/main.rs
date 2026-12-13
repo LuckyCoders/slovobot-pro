@@ -395,6 +395,12 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         tasks: tasks.clone(),
         shutdown: shutdown.clone(),
         active_nofuck,
+        daily_rolls_in_progress: Arc::new(DashSet::new()),
+        daily_suspense_delay: Duration::from_millis(1500),
+        daystats_debounce: SyncCache::builder()
+            .max_capacity(1_000)
+            .time_to_live(Duration::from_secs(5))
+            .build(),
         pending_bot_memberships: Arc::new(DashMap::new()),
         known_chats,
         known_users,
@@ -587,6 +593,12 @@ async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
         TgBotCommand::new("qtop", "Топ стикеров группы по использованию"),
         TgBotCommand::new("toxic", "Кто токсик чата"),
         TgBotCommand::new("nofuck_challenge", "Вызов «Без мата»"),
+        TgBotCommand::new("pidor", "Розыгрыш «Пидор дня»"),
+        TgBotCommand::new("human", "Розыгрыш «Человек дня»"),
+        TgBotCommand::new("reg", "Участвовать в ежедневных розыгрышах"),
+        TgBotCommand::new("unreg", "Выйти из ежедневных розыгрышей"),
+        TgBotCommand::new("pidor_stats", "Статистика «Пидор дня»"),
+        TgBotCommand::new("human_stats", "Статистика «Человек дня»"),
         TgBotCommand::new("rating", "Рейтинг репутации"),
         TgBotCommand::new("anek", "Анекдот с anekdot.ru"),
         TgBotCommand::new("ia", "Анекдот от нейросети"),
@@ -611,6 +623,10 @@ async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
     admin_cmds.push(TgBotCommand::new(
         "nofuck_pardon",
         "Отменить сброс «Без мата»",
+    ));
+    admin_cmds.push(TgBotCommand::new(
+        "day_settings",
+        "Настройки «Пидор дня» и «Человек дня»",
     ));
     if let Err(err) = bot
         .set_my_commands(admin_cmds)

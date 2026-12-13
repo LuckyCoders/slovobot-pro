@@ -1,0 +1,1381 @@
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use rand::seq::SliceRandom;
+use teloxide::ApiError;
+use teloxide::payloads::{AnswerCallbackQuerySetters, EditMessageTextSetters, SendStickerSetters};
+use teloxide::prelude::*;
+use teloxide::types::{
+    CallbackQuery, ChatId, ChatMemberKind, InlineKeyboardButton, InlineKeyboardButtonKind,
+    InlineKeyboardMarkup, InputFile, LinkPreviewOptions, Message, ParseMode, ThreadId, UserId,
+};
+use tracing::{debug, warn};
+
+use crate::bot::commands::BotCommand;
+use crate::bot::quote_handler::fetch_user_avatar;
+use crate::bot::telegram::{
+    is_group_chat, is_message_from_chat_admin, is_thread_not_found, send_html,
+};
+use crate::bot::{AppBot, AppState};
+use crate::db::daily_games::{
+    self as db_daily, CommitRollOutcome, DailyGameSettings, DailyRollRecord, PrepareRollOutcome,
+    RegisterOutcome, UnregisterOutcome,
+};
+use crate::error::{AppError, AppResult};
+use crate::features::daily_games::{
+    DailyGameKind, DailyPoolMode, DailyStatsPeriod, MIN_PLAYERS, format_already_rolled,
+    format_combo_callout, format_daily_records, format_daily_stats, format_date_ru,
+    format_final_reveal, format_timezone_label, normalize_timezone_alias, pick_suspense_script,
+};
+use crate::features::text::{escape_html, plural_ru};
+use crate::observability::HandlerKind;
+use crate::render::DailyBadgeInput;
+
+use super::commands::acquire_command_cooldown;
+use super::{spawn_heavy_command, user_display_name};
+
+const MAX_MEMBERSHIP_PROBES: usize = 6;
+const MEMBERSHIP_PROBE_BUDGET: Duration = Duration::from_secs(5);
+const SEND_STEP_TIMEOUT: Duration = Duration::from_secs(8);
+const BADGE_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+const DAYSTATS_DEBOUNCE: Duration = Duration::from_secs(1);
+
+struct ActiveRollGuard {
+    set: std::sync::Arc<dashmap::DashSet<(i64, &'static str)>>,
+    key: (i64, &'static str),
+}
+
+impl Drop for ActiveRollGuard {
+    fn drop(&mut self) {
+        self.set.remove(&self.key);
+    }
+}
+
+struct AbortOnDrop<T> {
+    handle: Option<tokio::task::JoinHandle<T>>,
+}
+
+impl<T> AbortOnDrop<T> {
+    fn new(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    fn abort(&mut self) {
+        if let Some(h) = self.handle.take() {
+            h.abort();
+        }
+    }
+
+    async fn join_with_timeout(
+        mut self,
+        timeout: Duration,
+        shutdown: &tokio_util::sync::CancellationToken,
+    ) -> Option<T> {
+        // Keep the `JoinHandle` inside `self.handle` while awaiting so external cancellation
+        // of this future still aborts the spawned task via `Drop`.
+        let res = {
+            let handle = self.handle.as_mut()?;
+            tokio::select! {
+                _ = shutdown.cancelled() => {
+                    self.abort();
+                    return None;
+                }
+                r = tokio::time::timeout(timeout, handle) => r,
+            }
+        };
+        match res {
+            Ok(Ok(val)) => {
+                self.handle = None;
+                Some(val)
+            }
+            Ok(Err(err)) => {
+                self.handle = None;
+                warn!(error = %err, "daily badge render task panicked or cancelled");
+                None
+            }
+            Err(_) => {
+                self.abort();
+                warn!("timed out waiting for daily badge sticker render; skipping sticker");
+                None
+            }
+        }
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+pub(super) async fn handle_daily_roll_command(
+    bot: &AppBot,
+    state: &AppState,
+    msg: &Message,
+    cmd: BotCommand,
+    kind: DailyGameKind,
+    started: &mut Option<Instant>,
+) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    if !is_group_chat(&msg.chat) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            None,
+            Some(msg.id),
+            format!("Игра «{}» работает только в групповых чатах.", kind.title()),
+        );
+        return Ok(());
+    }
+    if !acquire_command_cooldown(bot, state, msg, cmd).await? {
+        return Ok(());
+    }
+
+    let lock_key = (chat_id.0, kind.as_db());
+    if !state.daily_rolls_in_progress.insert(lock_key) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            Some(msg.id),
+            format!(
+                "🥁 Розыгрыш «{}» уже идет, подождите пару секунд!",
+                kind.title()
+            ),
+        );
+        return Ok(());
+    }
+    let roll_guard = ActiveRollGuard {
+        set: std::sync::Arc::clone(&state.daily_rolls_in_progress),
+        key: lock_key,
+    };
+
+    let caller_user_id = msg
+        .from
+        .as_ref()
+        .filter(|u| !u.is_bot)
+        .map(|u| u.id.0 as i64);
+
+    let bot_c = bot.clone();
+    let state_c = state.clone();
+    let msg_id = msg.id;
+    spawn_heavy_command(state, cmd, chat_id.0, msg_id.0, started, async move {
+        let _guard = roll_guard;
+        run_daily_roll(
+            &bot_c,
+            &state_c,
+            chat_id,
+            thread_id,
+            msg_id,
+            kind,
+            caller_user_id,
+        )
+        .await
+    });
+    Ok(())
+}
+
+async fn run_daily_roll(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: teloxide::types::MessageId,
+    kind: DailyGameKind,
+    caller_user_id: Option<i64>,
+) -> AppResult<()> {
+    let now = Utc::now();
+
+    for attempt in 0..2 {
+        let prepared =
+            db_daily::prepare_daily_roll(state.db.pool(), chat_id.0, kind, caller_user_id, now)
+                .await?;
+
+        let mut candidates = match prepared {
+            PrepareRollOutcome::Disabled => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    format!(
+                        "Игра «{}» отключена администратором этого чата. Включить: <code>/day_settings {} on</code>",
+                        kind.title(),
+                        kind.as_db()
+                    ),
+                );
+                return Ok(());
+            }
+            PrepareRollOutcome::AlreadyRolled(rec) => {
+                let text = format_already_rolled(
+                    kind,
+                    &rec.winner,
+                    rec.total_wins,
+                    rec.streak_len,
+                    rec.is_combo,
+                    rec.roll_date,
+                );
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(reply_to), text);
+                return Ok(());
+            }
+            PrepareRollOutcome::InProgress => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    format!(
+                        "🥁 Розыгрыш «{}» уже идет, подождите пару секунд!",
+                        kind.title()
+                    ),
+                );
+                return Ok(());
+            }
+            PrepareRollOutcome::PendingReveal {
+                record,
+                sticker_enabled,
+                lease_token,
+            } => {
+                return deliver_roll_announcement(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    reply_to,
+                    kind,
+                    record,
+                    sticker_enabled,
+                    &lease_token,
+                )
+                .await;
+            }
+            PrepareRollOutcome::NotEnoughPlayers {
+                have,
+                need,
+                pool_mode,
+                active_days,
+                auto_registered_caller,
+                caller_opted_out,
+            } => {
+                let mut text = match pool_mode {
+                    DailyPoolMode::Reg => format!(
+                        "Для розыгрыша «{}» нужно минимум {need} участника (сейчас в пуле: <b>{have}</b>).\n\
+                         Нажмите /reg, чтобы присоединиться к игре.",
+                        kind.title()
+                    ),
+                    DailyPoolMode::Active => format!(
+                        "Для розыгрыша «{}» нужно минимум {need} активных участника за последние {active_days} дн. (сейчас: <b>{have}</b>).\n\
+                         Можно также зарегистрироваться вручную через /reg.",
+                        kind.title()
+                    ),
+                };
+                if auto_registered_caller {
+                    text.push_str("\n\n✅ Вы автоматически добавлены в пул участников.");
+                } else if caller_opted_out {
+                    text.push_str("\n\nℹ️ Вы ранее вышли из розыгрышей (/unreg). Вернуться: /reg.");
+                }
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(reply_to), text);
+                return Ok(());
+            }
+            PrepareRollOutcome::Candidates { candidates, .. } => candidates,
+        };
+
+        // Shuffle candidates with cryptographically strong RNG and verify at least MIN_PLAYERS
+        // living members in the chat (skipping Left, Banned, Restricted{is_member:false}, and
+        // deterministic "user not found" errors).
+        {
+            let mut rng = rand::rng();
+            candidates.shuffle(&mut rng);
+        }
+
+        let chosen_user = match select_verified_winner(bot, chat_id, &candidates).await {
+            VerifiedWinnerOutcome::Selected(user) => user,
+            VerifiedWinnerOutcome::InsufficientMembers => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    format!(
+                        "В чате осталось меньше {MIN_PLAYERS} действующих участников для «{}». Попросите участников нажать /reg.",
+                        kind.title()
+                    ),
+                );
+                return Ok(());
+            }
+            VerifiedWinnerOutcome::TransientCheckError => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    format!(
+                        "Не удалось проверить состав участников «{}» из-за временной ошибки Telegram. Попробуйте запустить команду еще раз через пару секунд.",
+                        kind.title()
+                    ),
+                );
+                return Ok(());
+            }
+        };
+
+        // Atomically commit under per-chat advisory lock (re-verifying eligibility & min pool).
+        let committed = db_daily::commit_daily_roll(
+            state.db.pool(),
+            chat_id.0,
+            kind,
+            chosen_user.user_id,
+            caller_user_id,
+            now,
+        )
+        .await?;
+
+        match committed {
+            CommitRollOutcome::Disabled => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    format!("Игра «{}» отключена администратором чата.", kind.title()),
+                );
+                return Ok(());
+            }
+            CommitRollOutcome::AlreadyRolled(rec) => {
+                let text = format_already_rolled(
+                    kind,
+                    &rec.winner,
+                    rec.total_wins,
+                    rec.streak_len,
+                    rec.is_combo,
+                    rec.roll_date,
+                );
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(reply_to), text);
+                return Ok(());
+            }
+            CommitRollOutcome::RetryNeeded if attempt == 0 => {
+                debug!(
+                    chat_id = chat_id.0,
+                    game_kind = kind.as_db(),
+                    "daily roll pool changed between prepare and commit; retrying once"
+                );
+                continue;
+            }
+            CommitRollOutcome::RetryNeeded => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    "Состав участников изменился во время розыгрыша, попробуйте запустить команду еще раз.",
+                );
+                return Ok(());
+            }
+            CommitRollOutcome::InProgress => {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    format!(
+                        "🥁 Розыгрыш «{}» уже идет, подождите пару секунд!",
+                        kind.title()
+                    ),
+                );
+                return Ok(());
+            }
+            CommitRollOutcome::PendingReveal {
+                record,
+                sticker_enabled,
+                lease_token,
+            }
+            | CommitRollOutcome::Rolled {
+                record,
+                sticker_enabled,
+                lease_token,
+            } => {
+                return deliver_roll_announcement(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    reply_to,
+                    kind,
+                    record,
+                    sticker_enabled,
+                    &lease_token,
+                )
+                .await;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+enum VerifiedWinnerOutcome {
+    Selected(crate::db::archive::UserRow),
+    InsufficientMembers,
+    TransientCheckError,
+}
+
+/// Fail-closed membership verification: probes up to `MAX_MEMBERSHIP_PROBES` shuffled candidates
+/// within `MEMBERSHIP_PROBE_BUDGET`, requiring strictly `>= MIN_PLAYERS` (2) confirmed active
+/// members before returning the first verified candidate. Transient Telegram errors and budget
+/// exhaustion NEVER count as confirmed alive.
+async fn select_verified_winner(
+    bot: &AppBot,
+    chat_id: ChatId,
+    shuffled_candidates: &[crate::db::archive::UserRow],
+) -> VerifiedWinnerOutcome {
+    let deadline = Instant::now() + MEMBERSHIP_PROBE_BUDGET;
+    let mut first_alive: Option<crate::db::archive::UserRow> = None;
+    let mut verified_alive = 0usize;
+    let mut saw_transient_or_budget = false;
+
+    for cand in shuffled_candidates.iter().take(MAX_MEMBERSHIP_PROBES) {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if rem.is_zero() {
+            saw_transient_or_budget = true;
+            break;
+        }
+        match tokio::time::timeout(
+            rem,
+            bot.get_chat_member(chat_id, UserId(cand.user_id as u64)),
+        )
+        .await
+        {
+            Ok(Ok(member)) => {
+                let is_alive = !matches!(
+                    member.kind,
+                    ChatMemberKind::Left
+                        | ChatMemberKind::Banned(_)
+                        | ChatMemberKind::Restricted(teloxide::types::Restricted {
+                            is_member: false,
+                            ..
+                        })
+                );
+                if is_alive {
+                    verified_alive += 1;
+                    if first_alive.is_none() {
+                        first_alive = Some(cand.clone());
+                    }
+                    if verified_alive >= MIN_PLAYERS {
+                        return VerifiedWinnerOutcome::Selected(
+                            first_alive.expect("verified_alive >= MIN_PLAYERS implies first_alive"),
+                        );
+                    }
+                } else {
+                    debug!(
+                        chat_id = chat_id.0,
+                        user_id = cand.user_id,
+                        "skipping departed user in daily game roll"
+                    );
+                }
+            }
+            Ok(Err(err)) if is_deterministic_missing_member_error(&err) => {
+                debug!(
+                    chat_id = chat_id.0,
+                    user_id = cand.user_id,
+                    "skipping missing user in daily game roll"
+                );
+            }
+            Ok(Err(err)) => {
+                saw_transient_or_budget = true;
+                debug!(
+                    chat_id = chat_id.0,
+                    user_id = cand.user_id,
+                    error = %err,
+                    "transient getChatMember error during daily roll; not counting candidate as confirmed"
+                );
+            }
+            Err(_) => {
+                saw_transient_or_budget = true;
+                debug!(
+                    chat_id = chat_id.0,
+                    "membership probe budget exhausted during daily roll"
+                );
+                break;
+            }
+        }
+    }
+
+    if saw_transient_or_budget || shuffled_candidates.len() > MAX_MEMBERSHIP_PROBES {
+        VerifiedWinnerOutcome::TransientCheckError
+    } else {
+        VerifiedWinnerOutcome::InsufficientMembers
+    }
+}
+
+fn is_deterministic_missing_member_error(err: &teloxide::RequestError) -> bool {
+    match err {
+        teloxide::RequestError::Api(ApiError::UserNotFound) => true,
+        teloxide::RequestError::Api(other) => {
+            let s = other.to_string().to_ascii_lowercase();
+            s.contains("user not found")
+                || s.contains("participant_id_invalid")
+                || s.contains("user_id_invalid")
+        }
+        _ => false,
+    }
+}
+
+fn is_fatal_chat_delivery_error(err: &AppError) -> bool {
+    matches!(
+        err,
+        AppError::Telegram(teloxide::RequestError::Api(
+            ApiError::BotKicked
+                | ApiError::BotKickedFromSupergroup
+                | ApiError::BotKickedFromChannel
+                | ApiError::ChatNotFound
+                | ApiError::GroupDeactivated
+                | ApiError::NotEnoughRightsToPostMessages
+        ))
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn deliver_roll_announcement(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: teloxide::types::MessageId,
+    kind: DailyGameKind,
+    record: DailyRollRecord,
+    sticker_enabled: bool,
+    lease_token: &str,
+) -> AppResult<()> {
+    // Render the 512x512 WebP badge sticker concurrently while suspense plays out (~4.5s).
+    // Tracked in `state.tasks` with `AbortOnDrop` so cancellation never leaks background work.
+    let mut badge_task = if sticker_enabled {
+        let bot_bg = bot.clone();
+        let state_bg = state.clone();
+        let winner_id = record.winner.user_id;
+        let winner_name = record.winner.safe_display_name();
+        let date_label = format_date_ru(record.roll_date);
+        let total_wins = record.total_wins;
+        let streak_len = record.streak_len;
+        let is_combo = record.is_combo;
+        Some(AbortOnDrop::new(state.tasks.spawn(async move {
+            let (avatar_rgba, twemoji_map) = tokio::join!(
+                fetch_user_avatar(&bot_bg, &state_bg, winner_id),
+                state_bg
+                    .assets
+                    .prefetch_twemojis_for_texts([winner_name.as_str()]),
+            );
+            let input = DailyBadgeInput {
+                game_kind: kind,
+                winner_user_id: winner_id,
+                winner_name,
+                avatar_rgba,
+                date_label,
+                total_wins,
+                streak_len,
+                is_combo,
+                twemoji_map,
+            };
+            state_bg.renderer.render_daily_badge(input).await
+        })))
+    } else {
+        None
+    };
+
+    let script = pick_suspense_script(kind);
+    let step_delay = state.daily_suspense_delay;
+    let mut interrupted_by_shutdown = false;
+
+    for (idx, step) in script.steps.iter().enumerate() {
+        let reply = if idx == 0 { Some(reply_to) } else { None };
+        match tokio::time::timeout(
+            SEND_STEP_TIMEOUT,
+            send_html(bot, &state.metrics, chat_id, thread_id, reply, step),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                state
+                    .metrics
+                    .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                warn!(chat_id = chat_id.0, step = idx, error = %err, "daily game suspense step failed");
+                if is_fatal_chat_delivery_error(&err) {
+                    if let Some(mut task) = badge_task {
+                        task.abort();
+                    }
+                    let _ = db_daily::release_daily_roll_lease(
+                        state.db.pool(),
+                        chat_id.0,
+                        kind,
+                        record.roll_date,
+                        lease_token,
+                    )
+                    .await;
+                    return Ok(());
+                }
+            }
+            Err(_) => {
+                warn!(
+                    chat_id = chat_id.0,
+                    step = idx,
+                    "daily game suspense step timed out"
+                );
+            }
+        }
+        if step_delay > Duration::ZERO {
+            tokio::select! {
+                () = tokio::time::sleep(step_delay) => {}
+                () = state.shutdown.cancelled() => {
+                    interrupted_by_shutdown = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    // Fence and renew our exclusive reveal lease right before sending the final winner ping.
+    // If our lease expired and another worker took over, abort without sending a duplicate ping.
+    match db_daily::renew_daily_roll_lease(
+        state.db.pool(),
+        chat_id.0,
+        kind,
+        record.roll_date,
+        lease_token,
+    )
+    .await
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            if let Some(mut task) = badge_task {
+                task.abort();
+            }
+            warn!(
+                chat_id = chat_id.0,
+                game_kind = kind.as_db(),
+                "daily game reveal lease lost before final announcement; aborting to avoid duplicate ping"
+            );
+            return Ok(());
+        }
+        Err(err) => {
+            if let Some(mut task) = badge_task {
+                task.abort();
+            }
+            state
+                .metrics
+                .record_handler_error(HandlerKind::OffloadedCommand, &err);
+            warn!(chat_id = chat_id.0, error = %err, "failed to renew daily roll reveal lease; aborting reveal");
+            return Ok(());
+        }
+    }
+
+    let reveal = format_final_reveal(
+        kind,
+        script,
+        &record.winner,
+        record.total_wins,
+        record.streak_len,
+        record.is_combo,
+    );
+    // Only confirmed Telegram API delivery marks `revealed = TRUE` and unlocks the badge sticker.
+    // Bounded per-attempt timeout ensures delivery cannot outlive our 30s lease.
+    let reveal_delivered = match tokio::time::timeout(
+        SEND_STEP_TIMEOUT,
+        send_html(bot, &state.metrics, chat_id, thread_id, None, &reveal),
+    )
+    .await
+    {
+        Ok(Ok(_)) => true,
+        Ok(Err(err)) => {
+            state
+                .metrics
+                .record_handler_error(HandlerKind::OffloadedCommand, &err);
+            if is_fatal_chat_delivery_error(&err) {
+                warn!(chat_id = chat_id.0, error = %err, "daily game reveal hit fatal chat error");
+                false
+            } else {
+                warn!(chat_id = chat_id.0, error = %err, "daily game reveal send failed; retrying once directly");
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                match tokio::time::timeout(
+                    SEND_STEP_TIMEOUT,
+                    send_html(bot, &state.metrics, chat_id, thread_id, None, &reveal),
+                )
+                .await
+                {
+                    Ok(Ok(_)) => true,
+                    Ok(Err(retry_err)) => {
+                        state
+                            .metrics
+                            .record_handler_error(HandlerKind::OffloadedCommand, &retry_err);
+                        warn!(chat_id = chat_id.0, error = %retry_err, "daily game reveal retry failed; releasing lease for PendingReveal recovery");
+                        false
+                    }
+                    Err(_) => {
+                        warn!(
+                            chat_id = chat_id.0,
+                            "daily game reveal retry timed out; releasing lease"
+                        );
+                        false
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            warn!(
+                chat_id = chat_id.0,
+                "daily game reveal timed out; releasing lease"
+            );
+            false
+        }
+    };
+
+    if !reveal_delivered {
+        if let Some(mut task) = badge_task {
+            task.abort();
+        }
+        if let Err(err) = db_daily::release_daily_roll_lease(
+            state.db.pool(),
+            chat_id.0,
+            kind,
+            record.roll_date,
+            lease_token,
+        )
+        .await
+        {
+            warn!(chat_id = chat_id.0, error = %err, "failed to release daily roll reveal lease");
+        }
+        return Ok(());
+    }
+
+    let newly_completed_combo = match db_daily::mark_daily_roll_revealed(
+        state.db.pool(),
+        chat_id.0,
+        kind,
+        record.roll_date,
+        lease_token,
+    )
+    .await
+    {
+        Ok(combo) => combo,
+        Err(err) => {
+            state
+                .metrics
+                .record_handler_error(HandlerKind::OffloadedCommand, &err);
+            warn!(chat_id = chat_id.0, error = %err, "failed to mark daily roll as revealed");
+            false
+        }
+    };
+
+    if newly_completed_combo && !record.is_combo {
+        let combo_msg = format_combo_callout(&record.winner.safe_display_name());
+        state
+            .outbound
+            .enqueue_html(bot, state, chat_id, thread_id, None, combo_msg);
+    }
+
+    if interrupted_by_shutdown {
+        if let Some(mut task) = badge_task {
+            task.abort();
+        }
+        return Ok(());
+    }
+
+    if let Some(task) = badge_task.take()
+        && let Some(render_res) = task
+            .join_with_timeout(BADGE_WAIT_TIMEOUT, &state.shutdown)
+            .await
+    {
+        match render_res {
+            Ok(webp_bytes) => {
+                send_daily_badge_sticker(bot, state, chat_id, thread_id, webp_bytes).await;
+            }
+            Err(err) => {
+                warn!(chat_id = chat_id.0, error = %err, "failed to render daily game badge sticker");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn send_daily_badge_sticker(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    webp_bytes: Vec<u8>,
+) {
+    let started = Instant::now();
+    let build = |tid: Option<ThreadId>, bytes: Vec<u8>| {
+        let mut req = bot.send_sticker(
+            chat_id,
+            InputFile::memory(bytes).file_name("daily_badge.webp"),
+        );
+        if let Some(t) = tid {
+            req = req.message_thread_id(t);
+        }
+        req
+    };
+    let res = match build(thread_id, webp_bytes.clone()).await {
+        Ok(m) => Ok(m),
+        Err(err) if thread_id.is_some() && is_thread_not_found(&err) => {
+            state.metrics.record_telegram_error(&err);
+            build(None, webp_bytes).await
+        }
+        Err(err) => Err(err),
+    };
+    state
+        .metrics
+        .record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
+    if let Err(err) = res {
+        state.metrics.record_telegram_error(&err);
+        warn!(chat_id = chat_id.0, error = %err, "failed to send daily game badge sticker");
+    }
+}
+
+pub(super) async fn handle_reg_command(
+    bot: &AppBot,
+    state: &AppState,
+    msg: &Message,
+) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    if !is_group_chat(&msg.chat) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            None,
+            Some(msg.id),
+            "Регистрация /reg работает только в групповых чатах.",
+        );
+        return Ok(());
+    }
+    let Some(user) = msg.from.as_ref().filter(|u| !u.is_bot) else {
+        return Ok(());
+    };
+    if !acquire_command_cooldown(bot, state, msg, BotCommand::Reg).await? {
+        return Ok(());
+    }
+
+    let outcome =
+        db_daily::register_participant(state.db.pool(), chat_id.0, user.id.0 as i64).await?;
+    let total = db_daily::count_registered(state.db.pool(), chat_id.0).await?;
+    // `user_display_name` already replaces '@' with '＠' to prevent mention injection.
+    let display = user_display_name(user);
+    let name = escape_html(&display);
+    let players_unit = plural_ru(total, "участник", "участника", "участников");
+    let text = match outcome {
+        RegisterOutcome::Registered => format!(
+            "✅ <b>{name}</b> теперь в списке «Пидор дня» и «Человек дня»!\n\
+             Всего в пуле: <b>{total}</b> {players_unit}."
+        ),
+        RegisterOutcome::Rejoined => format!(
+            "✅ <b>{name}</b> снова в игре «Пидор дня» и «Человек дня»!\n\
+             Всего в пуле: <b>{total}</b> {players_unit}."
+        ),
+        RegisterOutcome::AlreadyRegistered => format!(
+            "ℹ️ <b>{name}</b> уже в списке участников (всего в пуле: <b>{total}</b> {players_unit})."
+        ),
+    };
+    state
+        .outbound
+        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+    Ok(())
+}
+
+pub(super) async fn handle_unreg_command(
+    bot: &AppBot,
+    state: &AppState,
+    msg: &Message,
+) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    if !is_group_chat(&msg.chat) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            None,
+            Some(msg.id),
+            "Команда /unreg работает только в групповых чатах.",
+        );
+        return Ok(());
+    }
+    let Some(user) = msg.from.as_ref().filter(|u| !u.is_bot) else {
+        return Ok(());
+    };
+    if !acquire_command_cooldown(bot, state, msg, BotCommand::Unreg).await? {
+        return Ok(());
+    }
+
+    let outcome =
+        db_daily::unregister_participant(state.db.pool(), chat_id.0, user.id.0 as i64).await?;
+    let display = user_display_name(user);
+    let name = escape_html(&display);
+    let text = match outcome {
+        UnregisterOutcome::Unregistered => format!(
+            "👋 <b>{name}</b> больше не участвует в розыгрышах «Пидор дня» и «Человек дня» в этом чате (история прошлых побед сохранена). Вернуться можно через /reg."
+        ),
+        UnregisterOutcome::AlreadyUnregistered => {
+            format!("ℹ️ <b>{name}</b> уже вне списка розыгрышей в этом чате.")
+        }
+    };
+    state
+        .outbound
+        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+    Ok(())
+}
+
+pub(super) async fn handle_daily_stats_command(
+    bot: &AppBot,
+    state: &AppState,
+    msg: &Message,
+    cmd: BotCommand,
+    kind: DailyGameKind,
+    args: &str,
+) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    if !is_group_chat(&msg.chat) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            None,
+            Some(msg.id),
+            format!(
+                "Статистика {} работает только в групповых чатах.",
+                kind.stats_command()
+            ),
+        );
+        return Ok(());
+    }
+    if !acquire_command_cooldown(bot, state, msg, cmd).await? {
+        return Ok(());
+    }
+
+    let period = args
+        .split_whitespace()
+        .next()
+        .and_then(DailyStatsPeriod::from_cb)
+        .unwrap_or(DailyStatsPeriod::Year);
+    let chat_title = msg.chat.title().unwrap_or("Чат");
+    let text = render_stats_text(state, chat_id.0, chat_title, kind, period).await?;
+    let markup = build_stats_keyboard(chat_id.0, kind, period);
+    state
+        .outbound
+        .enqueue_markup_html(bot, state, chat_id, thread_id, Some(msg.id), text, markup);
+    Ok(())
+}
+
+fn is_daystats_panel_message(msg: &Message) -> bool {
+    msg.reply_markup().is_some_and(|kb| {
+        kb.inline_keyboard.iter().flatten().any(|btn| {
+            matches!(
+                &btn.kind,
+                InlineKeyboardButtonKind::CallbackData(d) if d.starts_with("daystats:")
+            )
+        })
+    })
+}
+
+pub(crate) async fn handle_daystats_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let data = q.data.as_deref().unwrap_or("");
+    let parts: Vec<&str> = data.split(':').collect();
+    if parts.len() != 4 || parts[0] != "daystats" {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+    let Ok(target_chat_id) = parts[1].parse::<i64>() else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    let Some(kind) = DailyGameKind::from_db(parts[2]) else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    let Some(period) = DailyStatsPeriod::from_cb(parts[3]) else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+
+    let Some(msg) = q.regular_message() else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    // Fail-closed chat binding and panel-type verification.
+    if msg.chat.id.0 != target_chat_id || !is_daystats_panel_message(msg) {
+        let _ = bot
+            .answer_callback_query(q.id.clone())
+            .text("Эта кнопка не относится к этой панели статистики.")
+            .show_alert(true)
+            .await;
+        return Ok(());
+    }
+
+    // Per-(panel, tab) debounce so rapid clicks on the same tab cannot flood PostgreSQL
+    // while allowing another user to switch tabs immediately.
+    let now = Instant::now();
+    let debounce_key = (msg.chat.id.0, msg.id.0, period.as_cb());
+    if let Some(prev) = state.daystats_debounce.get(&debounce_key)
+        && now.saturating_duration_since(prev) < DAYSTATS_DEBOUNCE
+    {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+    state.daystats_debounce.insert(debounce_key, now);
+
+    let chat_title = msg.chat.title().unwrap_or("Чат");
+    let text = match render_stats_text(state, target_chat_id, chat_title, kind, period).await {
+        Ok(t) => t,
+        Err(err) => {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("Не удалось загрузить статистику, попробуйте позже.")
+                .await;
+            return Err(err);
+        }
+    };
+    let markup = build_stats_keyboard(target_chat_id, kind, period);
+
+    let no_preview = LinkPreviewOptions {
+        is_disabled: true,
+        url: None,
+        prefer_small_media: false,
+        prefer_large_media: false,
+        show_above_text: false,
+    };
+    let edit_res = bot
+        .edit_message_text(msg.chat.id, msg.id, text)
+        .parse_mode(ParseMode::Html)
+        .link_preview_options(no_preview)
+        .reply_markup(markup)
+        .await;
+    if let Err(err) = edit_res {
+        let msg_str = err.to_string();
+        if !msg_str.contains("message is not modified") {
+            state.metrics.record_telegram_error(&err);
+            warn!(chat_id = target_chat_id, error = %err, "failed to edit daily stats message");
+        }
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    Ok(())
+}
+
+async fn render_stats_text(
+    state: &AppState,
+    chat_id: i64,
+    chat_title: &str,
+    kind: DailyGameKind,
+    period: DailyStatsPeriod,
+) -> AppResult<String> {
+    if period == DailyStatsPeriod::Records {
+        let summary = db_daily::get_records(state.db.pool(), chat_id, kind).await?;
+        Ok(format_daily_records(kind, chat_title, &summary))
+    } else {
+        let stats = db_daily::get_stats(state.db.pool(), chat_id, kind, period, Utc::now()).await?;
+        Ok(format_daily_stats(
+            kind,
+            chat_title,
+            &stats.period_title,
+            &stats.entries,
+            stats.total_rolls,
+            &stats.pool_label,
+        ))
+    }
+}
+
+fn build_stats_keyboard(
+    chat_id: i64,
+    kind: DailyGameKind,
+    active: DailyStatsPeriod,
+) -> InlineKeyboardMarkup {
+    let row = [
+        DailyStatsPeriod::Month,
+        DailyStatsPeriod::Year,
+        DailyStatsPeriod::All,
+        DailyStatsPeriod::Records,
+    ]
+    .into_iter()
+    .map(|p| {
+        let label = if p == active {
+            format!("• {} •", p.button_label())
+        } else {
+            p.button_label().to_owned()
+        };
+        InlineKeyboardButton::callback(
+            label,
+            format!("daystats:{}:{}:{}", chat_id, kind.as_db(), p.as_cb()),
+        )
+    })
+    .collect::<Vec<_>>();
+    InlineKeyboardMarkup::new(vec![row])
+}
+
+pub(super) async fn handle_day_settings_command(
+    bot: &AppBot,
+    state: &AppState,
+    msg: &Message,
+    args: &str,
+) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    if !is_group_chat(&msg.chat) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            None,
+            Some(msg.id),
+            "Настройки /day_settings работают только в групповых чатах.",
+        );
+        return Ok(());
+    }
+
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        if !acquire_command_cooldown(bot, state, msg, BotCommand::DaySettings).await? {
+            return Ok(());
+        }
+        let settings = db_daily::get_settings(state.db.pool(), chat_id.0).await?;
+        let registered = db_daily::count_registered(state.db.pool(), chat_id.0).await?;
+        let text = format_settings_summary(&settings, registered);
+        state
+            .outbound
+            .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+        return Ok(());
+    }
+
+    if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            Some(msg.id),
+            "Менять настройки ежедневных игр могут только администраторы чата.",
+        );
+        return Ok(());
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    let parse_toggle = |v: &str| match v.to_lowercase().as_str() {
+        "on" | "1" | "true" | "вкл" | "да" => Some(true),
+        "off" | "0" | "false" | "выкл" | "нет" => Some(false),
+        _ => None,
+    };
+
+    match tokens.as_slice() {
+        [sub, val] | [sub, val, _] if sub.eq_ignore_ascii_case("mode") => {
+            let Some(mode) = DailyPoolMode::parse_arg(val) else {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    "Укажите режим: <code>/day_settings mode reg</code> или <code>/day_settings mode active [дни]</code>.",
+                );
+                return Ok(());
+            };
+            let days = if let Some(raw_days) = tokens.get(2) {
+                match raw_days.parse::<i32>() {
+                    Ok(d) if (1..=365).contains(&d) => Some(d),
+                    _ => {
+                        state.outbound.enqueue_html(
+                            bot,
+                            state,
+                            chat_id,
+                            thread_id,
+                            Some(msg.id),
+                            "Количество дней для режима active должно быть от 1 до 365.",
+                        );
+                        return Ok(());
+                    }
+                }
+            } else {
+                None
+            };
+            let updated = db_daily::set_pool_mode(state.db.pool(), chat_id.0, mode, days).await?;
+            let reply = match updated.pool_mode {
+                DailyPoolMode::Reg => {
+                    "✅ Режим пула: <b>регистрация (/reg)</b>. Участвуют зарегистрированные участники (новые игроки добавляются при первом запуске /pidor или /human)."
+                        .to_owned()
+                }
+                DailyPoolMode::Active => format!(
+                    "✅ Режим пула: <b>активные за {} дн.</b> (участники, нажавшие /unreg, все равно исключаются).",
+                    updated.active_days
+                ),
+            };
+            state
+                .outbound
+                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+            return Ok(());
+        }
+        [sub, raw_tz] if sub.eq_ignore_ascii_case("tz") || sub.eq_ignore_ascii_case("timezone") => {
+            let normalized = normalize_timezone_alias(raw_tz);
+            match db_daily::set_timezone(state.db.pool(), chat_id.0, &normalized).await? {
+                Some(updated) => {
+                    let tz_label = format_timezone_label(&updated.timezone);
+                    state.outbound.enqueue_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        format!(
+                            "✅ Часовой пояс розыгрышей установлен: <b>{}</b> (новые сутки начинаются в 00:00 по этому времени).",
+                            escape_html(&tz_label)
+                        ),
+                    );
+                }
+                None => {
+                    state.outbound.enqueue_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        "Неизвестный часовой пояс. Примеры: <code>Europe/Moscow</code>, <code>Asia/Almaty</code>, <code>UTC</code>, <code>msk</code>, <code>UTC+3</code>.",
+                    );
+                }
+            }
+            return Ok(());
+        }
+        [sub, val] if sub.eq_ignore_ascii_case("sticker") => {
+            if let Some(enabled) = parse_toggle(val) {
+                db_daily::set_sticker_enabled(state.db.pool(), chat_id.0, enabled).await?;
+                let reply = if enabled {
+                    "✅ Фирменный стикер-бейдж победителя включен."
+                } else {
+                    "✅ Фирменный стикер-бейдж отключен (останется только текстовый розыгрыш)."
+                };
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                return Ok(());
+            }
+        }
+        [sub, val] if sub.eq_ignore_ascii_case("pidor") => {
+            if let Some(enabled) = parse_toggle(val) {
+                db_daily::set_game_enabled(
+                    state.db.pool(),
+                    chat_id.0,
+                    DailyGameKind::Pidor,
+                    enabled,
+                )
+                .await?;
+                let reply = if enabled {
+                    "✅ Игра «Пидор дня» (/pidor) включена."
+                } else {
+                    "✅ Игра «Пидор дня» (/pidor) отключена в этом чате."
+                };
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                return Ok(());
+            }
+        }
+        [sub, val] if sub.eq_ignore_ascii_case("human") => {
+            if let Some(enabled) = parse_toggle(val) {
+                db_daily::set_game_enabled(
+                    state.db.pool(),
+                    chat_id.0,
+                    DailyGameKind::Human,
+                    enabled,
+                )
+                .await?;
+                let reply = if enabled {
+                    "✅ Игра «Человек дня» (/human) включена."
+                } else {
+                    "✅ Игра «Человек дня» (/human) отключена в этом чате."
+                };
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                return Ok(());
+            }
+        }
+        _ => {}
+    }
+
+    state.outbound.enqueue_html(
+        bot,
+        state,
+        chat_id,
+        thread_id,
+        Some(msg.id),
+        "Использование:\n\
+         <code>/day_settings</code> текущие настройки\n\
+         <code>/day_settings mode reg</code> пул по регистрации (/reg)\n\
+         <code>/day_settings mode active [дни]</code> пул активных участников (1-365 дн.)\n\
+         <code>/day_settings tz Europe/Moscow</code> часовой пояс суток\n\
+         <code>/day_settings sticker on|off</code> стикер-бейдж победителя\n\
+         <code>/day_settings pidor on|off</code> включить или выключить /pidor\n\
+         <code>/day_settings human on|off</code> включить или выключить /human",
+    );
+    Ok(())
+}
+
+fn format_settings_summary(settings: &DailyGameSettings, registered: i64) -> String {
+    let mode_text = match settings.pool_mode {
+        DailyPoolMode::Reg => format!("по регистрации (/reg, участников: {registered})"),
+        DailyPoolMode::Active => format!(
+            "активные за {} дн. (+ /reg: {registered})",
+            settings.active_days
+        ),
+    };
+    let tz_label = format_timezone_label(&settings.timezone);
+    let on_off = |b: bool| {
+        if b {
+            "включен"
+        } else {
+            "выключен"
+        }
+    };
+    let on_off_f = |b: bool| {
+        if b {
+            "включена"
+        } else {
+            "выключена"
+        }
+    };
+    format!(
+        "🎲 <b>Настройки ежедневных игр</b>\n\n\
+         • Пул участников: <b>{mode_text}</b>\n\
+         • Часовой пояс: <b>{}</b>\n\
+         • Стикер-бейдж победителя: <b>{}</b>\n\
+         • «Пидор дня» (/pidor): <b>{}</b>\n\
+         • «Человек дня» (/human): <b>{}</b>\n\n\
+         <b>Команды для администраторов:</b>\n\
+         <code>/day_settings mode reg</code> или <code>mode active 30</code>\n\
+         <code>/day_settings tz Europe/Moscow</code> (или <code>msk</code>, <code>UTC+3</code>)\n\
+         <code>/day_settings sticker on|off</code>\n\
+         <code>/day_settings pidor on|off</code> · <code>human on|off</code>",
+        escape_html(&tz_label),
+        on_off(settings.sticker_enabled),
+        on_off_f(settings.pidor_enabled),
+        on_off_f(settings.human_enabled),
+    )
+}

@@ -15,6 +15,7 @@ pub use pack_import::PendingPackImport;
 pub use pack_stickers::{handle_quote_delete, handle_quote_position, handle_quote_save};
 pub use packs::{PendingPackCreation, handle_qpack_callback, handle_quote_pack_command};
 pub use qtop::{handle_qtop_callback, handle_sticker_top_command};
+pub(crate) use render::fetch_user_avatar;
 pub use render::{extract_forward_json, handle_quote_command, message_to_archived};
 pub use settings::{handle_qsettings_callback, handle_qsettings_command};
 

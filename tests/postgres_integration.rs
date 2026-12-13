@@ -1659,6 +1659,9 @@ fn test_bot_state(db: &Database) -> (AppBot, AppState) {
         tasks: Default::default(),
         shutdown,
         active_nofuck: Default::default(),
+        daily_rolls_in_progress: Default::default(),
+        daily_suspense_delay: std::time::Duration::ZERO,
+        daystats_debounce: Cache::new(10),
         pending_bot_memberships: Default::default(),
         known_chats: Cache::new(10),
         known_users: Cache::new(10),
@@ -2748,4 +2751,492 @@ async fn verify_v1_3_0_rollback_parity_pardon_and_privacy(pool: &PgPool) {
 
     let redacted_chat = archive::redact_chat_texts(pool, chat_id).await.unwrap();
     assert_eq!(redacted_chat, 8);
+}
+
+#[tokio::test]
+async fn daily_games_postgres_integration() {
+    use chrono::TimeZone;
+    use slovobot_pro::db::daily_games::{
+        self as db_daily, CommitRollOutcome, PrepareRollOutcome, RegisterOutcome, UnregisterOutcome,
+    };
+    use slovobot_pro::features::daily_games::{DailyGameKind, DailyPoolMode, DailyStatsPeriod};
+
+    let Some(db) = maybe_test_db().await else {
+        return;
+    };
+    let pool = db.pool();
+
+    let old_chat_id = -100_990_401_i64;
+    let new_chat_id = -100_990_402_i64;
+    let u1 = 990_401_i64;
+    let u2 = 990_402_i64;
+    let u3 = 990_403_i64;
+
+    for cid in [old_chat_id, new_chat_id] {
+        sqlx::query("DELETE FROM chats WHERE chat_id = $1")
+            .bind(cid)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM chat_migrations WHERE old_chat_id = $1 OR new_chat_id = $1")
+            .bind(cid)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    archive::upsert_chat(
+        pool,
+        old_chat_id,
+        "group",
+        Some("Daily Old"),
+        None,
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+    archive::upsert_user(pool, u1, Some("alice_d"), "Алиса", None, false)
+        .await
+        .unwrap();
+    archive::upsert_user(pool, u2, Some("bob_d"), "Боб", None, false)
+        .await
+        .unwrap();
+    archive::upsert_user(pool, u3, None, "Карл", None, false)
+        .await
+        .unwrap();
+
+    // 1. Default settings & timezone validation.
+    let def = db_daily::get_settings(pool, old_chat_id).await.unwrap();
+    assert_eq!(def.pool_mode, DailyPoolMode::Reg);
+    assert_eq!(def.timezone, "Europe/Moscow");
+    assert!(def.sticker_enabled && def.pidor_enabled && def.human_enabled);
+    assert!(
+        db_daily::set_timezone(pool, old_chat_id, "Mars/Olympus")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let tz_set = db_daily::set_timezone(pool, old_chat_id, "Asia/Almaty")
+        .await
+        .unwrap()
+        .expect("valid IANA timezone");
+    assert_eq!(tz_set.timezone, "Asia/Almaty");
+
+    // 2. Concurrent first-time registration (4 parallel calls, zero 23505), unreg, rejoin.
+    let mut reg_handles = Vec::new();
+    for _ in 0..4 {
+        let p = pool.clone();
+        reg_handles.push(tokio::spawn(async move {
+            db_daily::register_participant(&p, old_chat_id, u1)
+                .await
+                .unwrap()
+        }));
+    }
+    let mut reg_first = 0usize;
+    for h in reg_handles {
+        if h.await.unwrap() == RegisterOutcome::Registered {
+            reg_first += 1;
+        }
+    }
+    assert_eq!(
+        reg_first, 1,
+        "exactly one concurrent first /reg must report Registered"
+    );
+    assert_eq!(
+        db_daily::unregister_participant(pool, old_chat_id, u1)
+            .await
+            .unwrap(),
+        UnregisterOutcome::Unregistered
+    );
+    // Explicit /unreg must NOT be silently bypassed by calling prepare_daily_roll.
+    let day0 = Utc.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+    match db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u1), day0)
+        .await
+        .unwrap()
+    {
+        PrepareRollOutcome::NotEnoughPlayers {
+            have,
+            auto_registered_caller,
+            caller_opted_out,
+            ..
+        } => {
+            assert_eq!(have, 0);
+            assert!(!auto_registered_caller);
+            assert!(caller_opted_out);
+        }
+        other => panic!("expected opted-out NotEnoughPlayers, got {other:?}"),
+    }
+    assert_eq!(
+        db_daily::register_participant(pool, old_chat_id, u1)
+            .await
+            .unwrap(),
+        RegisterOutcome::Rejoined
+    );
+    // Newcomer u2 auto-registers during prepare_daily_roll and immediately forms a pool of 2.
+    match db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u2), day0)
+        .await
+        .unwrap()
+    {
+        PrepareRollOutcome::Candidates {
+            candidates,
+            auto_registered_caller,
+            ..
+        } => {
+            assert_eq!(candidates.len(), 2);
+            assert!(auto_registered_caller);
+        }
+        other => panic!("expected Candidates after u2 auto-reg, got {other:?}"),
+    }
+
+    // 3. 8-way concurrent commit_daily_roll race: exactly ONE wins with an active reveal lease,
+    //    others see InProgress (never triggering a parallel double reveal).
+    let day1 = Utc.with_ymd_and_hms(2026, 12, 10, 12, 0, 0).unwrap();
+    let mut handles = Vec::new();
+    for idx in 0..8 {
+        let p = pool.clone();
+        let chosen = if idx % 2 == 0 { u1 } else { u2 };
+        handles.push(tokio::spawn(async move {
+            db_daily::commit_daily_roll(
+                &p,
+                old_chat_id,
+                DailyGameKind::Pidor,
+                chosen,
+                Some(u1),
+                day1,
+            )
+            .await
+            .unwrap()
+        }));
+    }
+    let mut rolled_count = 0usize;
+    let mut in_progress_count = 0usize;
+    let mut winner_day1 = None;
+    let mut day1_date = None;
+    let mut day1_lease = None;
+    for h in handles {
+        match h.await.unwrap() {
+            CommitRollOutcome::Rolled {
+                record,
+                lease_token,
+                ..
+            } => {
+                rolled_count += 1;
+                winner_day1 = Some(record.winner.user_id);
+                day1_date = Some(record.roll_date);
+                day1_lease = Some(lease_token);
+                assert!(!record.revealed, "newly committed roll starts unrevealed");
+            }
+            CommitRollOutcome::InProgress => {
+                in_progress_count += 1;
+            }
+            other => panic!("unexpected outcome in concurrent race: {other:?}"),
+        }
+    }
+    assert_eq!(rolled_count, 1, "exactly one concurrent roll must win");
+    assert_eq!(in_progress_count, 7);
+    let w1 = winner_day1.unwrap();
+    let d1 = day1_date.unwrap();
+    let lease1 = day1_lease.unwrap();
+
+    // While the reveal lease is active, prepare_daily_roll returns InProgress (no double reveal).
+    assert!(matches!(
+        db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u2), day1)
+            .await
+            .unwrap(),
+        PrepareRollOutcome::InProgress
+    ));
+
+    // A stale/wrong lease token MUST NOT clear or renew the active owner's lease.
+    let bogus_token = "00000000-0000-0000-0000-000000000000";
+    assert!(
+        !db_daily::renew_daily_roll_lease(pool, old_chat_id, DailyGameKind::Pidor, d1, bogus_token)
+            .await
+            .unwrap()
+    );
+    db_daily::release_daily_roll_lease(pool, old_chat_id, DailyGameKind::Pidor, d1, bogus_token)
+        .await
+        .unwrap();
+    assert!(matches!(
+        db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u2), day1)
+            .await
+            .unwrap(),
+        PrepareRollOutcome::InProgress
+    ));
+
+    // Releasing the lease with the true owner token allows exactly one caller to atomically claim
+    // a new fenced PendingReveal lease while a second caller sees InProgress again.
+    db_daily::release_daily_roll_lease(pool, old_chat_id, DailyGameKind::Pidor, d1, &lease1)
+        .await
+        .unwrap();
+    let lease2 =
+        match db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u2), day1)
+            .await
+            .unwrap()
+        {
+            PrepareRollOutcome::PendingReveal {
+                record,
+                lease_token,
+                ..
+            } => {
+                assert_eq!(record.winner.user_id, w1);
+                assert_ne!(lease_token, lease1);
+                lease_token
+            }
+            other => panic!("expected PendingReveal after lease release, got {other:?}"),
+        };
+    assert!(matches!(
+        db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u1), day1)
+            .await
+            .unwrap(),
+        PrepareRollOutcome::InProgress
+    ));
+    assert!(
+        !db_daily::renew_daily_roll_lease(pool, old_chat_id, DailyGameKind::Pidor, d1, &lease1)
+            .await
+            .unwrap(),
+        "superseded lease token must fail renewal"
+    );
+    assert!(
+        db_daily::renew_daily_roll_lease(pool, old_chat_id, DailyGameKind::Pidor, d1, &lease2)
+            .await
+            .unwrap(),
+        "current lease owner must succeed renewal"
+    );
+
+    // Anti-spoiler: unrevealed roll must NOT appear in stats or records yet.
+    let stats_hidden = db_daily::get_stats(
+        pool,
+        old_chat_id,
+        DailyGameKind::Pidor,
+        DailyStatsPeriod::Year,
+        day1,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stats_hidden.total_rolls, 0,
+        "unrevealed roll must not spoil stats"
+    );
+
+    let combo_d1_pidor =
+        db_daily::mark_daily_roll_revealed(pool, old_chat_id, DailyGameKind::Pidor, d1, &lease2)
+            .await
+            .unwrap();
+    assert!(!combo_d1_pidor);
+
+    // 4. Same winner on Human the same day triggers dual-title is_combo for Human's reveal,
+    //    while Pidor's AlreadyRolled must NOT spoil combo until Human is revealed too.
+    let human_day1 =
+        db_daily::commit_daily_roll(pool, old_chat_id, DailyGameKind::Human, w1, Some(u2), day1)
+            .await
+            .unwrap();
+    match human_day1 {
+        CommitRollOutcome::Rolled {
+            record,
+            lease_token,
+            ..
+        } => {
+            assert!(
+                record.is_combo,
+                "same-day dual winner must trigger is_combo on the second revealed game"
+            );
+            assert_eq!(record.streak_len, 1);
+            match db_daily::prepare_daily_roll(
+                pool,
+                old_chat_id,
+                DailyGameKind::Pidor,
+                Some(u2),
+                day1,
+            )
+            .await
+            .unwrap()
+            {
+                PrepareRollOutcome::AlreadyRolled(pidor_rec) => {
+                    assert!(
+                        !pidor_rec.is_combo,
+                        "Pidor AlreadyRolled must not spoil combo while Human is still unrevealed"
+                    );
+                }
+                other => panic!("expected AlreadyRolled for Pidor, got {other:?}"),
+            }
+            db_daily::mark_daily_roll_revealed(
+                pool,
+                old_chat_id,
+                DailyGameKind::Human,
+                record.roll_date,
+                &lease_token,
+            )
+            .await
+            .unwrap();
+            match db_daily::prepare_daily_roll(
+                pool,
+                old_chat_id,
+                DailyGameKind::Pidor,
+                Some(u2),
+                day1,
+            )
+            .await
+            .unwrap()
+            {
+                PrepareRollOutcome::AlreadyRolled(pidor_rec) => {
+                    assert!(
+                        pidor_rec.is_combo,
+                        "Pidor AlreadyRolled must show combo once both games are revealed"
+                    );
+                }
+                other => panic!("expected AlreadyRolled for Pidor, got {other:?}"),
+            }
+        }
+        other => panic!("expected Rolled, got {other:?}"),
+    }
+
+    // 5. Same winner on Pidor on Day 2 triggers streak_len == 2 («ДУБЛЬ!»).
+    let day2 = Utc.with_ymd_and_hms(2026, 12, 11, 12, 0, 0).unwrap();
+    let pidor_day2 =
+        db_daily::commit_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, w1, Some(u1), day2)
+            .await
+            .unwrap();
+    match pidor_day2 {
+        CommitRollOutcome::Rolled {
+            record,
+            lease_token,
+            ..
+        } => {
+            assert_eq!(record.streak_len, 2);
+            assert_eq!(record.total_wins, 2);
+            assert!(!record.is_combo);
+            db_daily::mark_daily_roll_revealed(
+                pool,
+                old_chat_id,
+                DailyGameKind::Pidor,
+                record.roll_date,
+                &lease_token,
+            )
+            .await
+            .unwrap();
+        }
+        other => panic!("expected Rolled on day 2, got {other:?}"),
+    }
+
+    // 6. Active pool mode includes active message senders and strictly excludes /unreg users,
+    //    and commit_daily_roll rejects an opted-out chosen winner with RetryNeeded (TOCTOU guard).
+    db_daily::set_pool_mode(pool, old_chat_id, DailyPoolMode::Active, Some(30))
+        .await
+        .unwrap();
+    db_daily::unregister_participant(pool, old_chat_id, u2)
+        .await
+        .unwrap();
+    let msg_u3 = NewMessage {
+        chat_id: old_chat_id,
+        message_id: 501,
+        message_thread_id: None,
+        user_id: Some(u3),
+        sender_chat_id: None,
+        sender_name_cache: Some("Карл"),
+        reply_to_message_id: None,
+        forward_origin: None,
+        text: Some("привет активный чат"),
+        entities: None,
+        media_type: "text",
+        file_id: None,
+        file_unique_id: None,
+        media_group_id: None,
+        special_payload: None,
+        is_topic_message: false,
+        created_at: day2,
+    };
+    db_stats::ingest_message_and_analytics(
+        pool,
+        &msg_u3,
+        Some(u3),
+        &CounterIncrement::default(),
+        &BTreeMap::new(),
+        true,
+    )
+    .await
+    .unwrap();
+    let day3 = Utc.with_ymd_and_hms(2026, 12, 12, 12, 0, 0).unwrap();
+    match db_daily::commit_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, u2, Some(u3), day3)
+        .await
+        .unwrap()
+    {
+        CommitRollOutcome::RetryNeeded => {}
+        other => panic!("opted-out winner must trigger RetryNeeded, got {other:?}"),
+    }
+    let prep =
+        db_daily::prepare_daily_roll(pool, old_chat_id, DailyGameKind::Pidor, Some(u3), day3)
+            .await
+            .unwrap();
+    match prep {
+        PrepareRollOutcome::Candidates { candidates, .. } => {
+            let ids: Vec<i64> = candidates.iter().map(|c| c.user_id).collect();
+            assert!(ids.contains(&u1));
+            assert!(ids.contains(&u3));
+            assert!(
+                !ids.contains(&u2),
+                "opted-out user u2 must be excluded even in Active mode"
+            );
+        }
+        other => panic!("expected Candidates, got {other:?}"),
+    }
+
+    // 7. Stats & Records queries.
+    let stats_year = db_daily::get_stats(
+        pool,
+        old_chat_id,
+        DailyGameKind::Pidor,
+        DailyStatsPeriod::Year,
+        day2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(stats_year.total_rolls, 2);
+    assert_eq!(stats_year.entries[0].user.user_id, w1);
+    assert_eq!(stats_year.entries[0].wins, 2);
+
+    let records = db_daily::get_records(pool, old_chat_id, DailyGameKind::Pidor)
+        .await
+        .unwrap();
+    assert_eq!(records.top_streaks[0].max_streak, 2);
+    assert_eq!(records.top_combos[0].combos, 1);
+
+    // 8. Group -> supergroup migration preserves opt-out on conflict and recomputes streaks/combos.
+    archive::upsert_chat(
+        pool,
+        new_chat_id,
+        "supergroup",
+        Some("Daily New"),
+        None,
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+    // u1 opted out in new_chat_id more recently -> must stay opted out after migration!
+    db_daily::unregister_participant(pool, new_chat_id, u1)
+        .await
+        .unwrap();
+    archive::migrate_chat_id(pool, old_chat_id, new_chat_id, 4)
+        .await
+        .unwrap();
+    let u1_opted_out: bool = sqlx::query_scalar(
+        "SELECT opted_out FROM daily_game_participants WHERE chat_id = $1 AND user_id = $2",
+    )
+    .bind(new_chat_id)
+    .bind(u1)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(
+        u1_opted_out,
+        "newer opt-out in target chat must survive migration"
+    );
+    let migrated_settings = db_daily::get_settings(pool, new_chat_id).await.unwrap();
+    assert_eq!(migrated_settings.timezone, "Asia/Almaty");
+    assert_eq!(migrated_settings.pool_mode, DailyPoolMode::Active);
+    let migrated_records = db_daily::get_records(pool, new_chat_id, DailyGameKind::Pidor)
+        .await
+        .unwrap();
+    assert_eq!(migrated_records.total_rolls, 2);
+    assert_eq!(migrated_records.top_combos[0].combos, 1);
 }

@@ -1022,7 +1022,11 @@ fn resolve_sender_identity_cached(
     (cid, name, None)
 }
 
-async fn fetch_user_avatar(bot: &AppBot, state: &AppState, user_id: i64) -> Option<Arc<RgbaImage>> {
+pub(crate) async fn fetch_user_avatar(
+    bot: &AppBot,
+    state: &AppState,
+    user_id: i64,
+) -> Option<Arc<RgbaImage>> {
     let key = user_id.to_string();
     match state
         .assets

@@ -108,6 +108,9 @@ impl TestContext {
             tasks: Default::default(),
             shutdown,
             active_nofuck: Default::default(),
+            daily_rolls_in_progress: Default::default(),
+            daily_suspense_delay: std::time::Duration::ZERO,
+            daystats_debounce: Cache::new(100),
             pending_bot_memberships: Default::default(),
             known_chats: Cache::new(100),
             known_users: Cache::new(100),
@@ -2671,6 +2674,7 @@ async fn word_stats_exclude_forwards_and_dms_track_edits_and_cap_top_at_20() {
         .unwrap()
         .to_owned();
     assert!(group_me.contains("Компилятор (2)"));
+    assert!(!group_me.contains("<blockquote"));
     assert!(!group_me.contains("Паяльник"));
     assert!(!group_me.contains("Телеметрия"));
     assert!(!group_me.contains("Пересылка"));
@@ -2686,6 +2690,7 @@ async fn word_stats_exclude_forwards_and_dms_track_edits_and_cap_top_at_20() {
     assert!(dm_me.contains("Телеметрия (4)"));
     assert!(dm_me.contains("Компилятор (2)"));
     assert!(dm_me.contains("Топ-20 ваших частых слов: /top"));
+    assert!(!dm_me.contains("<blockquote"));
     assert!(!dm_me.contains("Пересылка"));
     assert!(!dm_me.contains("Личное"));
 
@@ -3290,4 +3295,267 @@ async fn outbound_sender_isolates_sibling_chats_and_enforces_ia_daily_budget() {
         "1 failed + 2 succeeded upstream calls; 4th must be blocked locally"
     );
     llm_task.abort();
+}
+
+#[tokio::test]
+async fn daily_games_full_lifecycle_e2e() {
+    const GROUP: i64 = -100_880_920;
+    const OTHER_GROUP: i64 = -100_880_921;
+    const ADMIN: i64 = 880_920;
+    const USER_B: i64 = 880_921;
+    let Some(ctx) = TestContext::new(&[GROUP, OTHER_GROUP], &[ADMIN, USER_B]).await else {
+        return;
+    };
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "member"));
+
+    // 1. DM rejects group-only daily game commands.
+    ctx.mock.take_requests();
+    ctx.send(message(ADMIN, 1, ADMIN, "/pidor")).await;
+    let dm_reply = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        dm_reply.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("только в групповых")
+    );
+
+    // 2. Empty chat auto-registration: ADMIN calls /pidor -> auto-registered (1/2),
+    //    then USER_B calls /pidor -> auto-registered (2/2) -> roll plays 3 suspense steps +
+    //    final reveal WITH stable tg://user?id= ping + sends 1 WebP badge sticker!
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 10, ADMIN, "/pidor")).await;
+    ctx.drain().await;
+    let first_reply = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        first_reply.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("автоматически добавлены")
+    );
+
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 11, USER_B, "/pidor")).await;
+    ctx.drain().await;
+    let roll_reqs = ctx.mock.take_requests();
+    let sent_msgs: Vec<_> = roll_reqs
+        .iter()
+        .filter(|r| r.method.eq_ignore_ascii_case("sendMessage"))
+        .collect();
+    let sent_stickers: Vec<_> = roll_reqs
+        .iter()
+        .filter(|r| r.method.eq_ignore_ascii_case("sendSticker"))
+        .collect();
+    assert_eq!(
+        sent_msgs.len(),
+        4,
+        "expected 3 suspense messages + 1 reveal, got {}",
+        sent_msgs.len()
+    );
+    let reveal_text = sent_msgs[3].fields["text"].as_str().unwrap();
+    assert!(
+        reveal_text.contains("tg://user?id=") && !reveal_text.contains('@'),
+        "reveal message must ping via stable tg://user?id= without raw @username: {reveal_text}"
+    );
+    assert_eq!(
+        sent_stickers.len(),
+        1,
+        "daily badge WebP sticker must be sent when sticker_enabled=true"
+    );
+
+    // 3. Repeat /pidor on the same day -> 1 reminder message, NO ping, NO sticker.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 12, ADMIN, "/pidor")).await;
+    ctx.drain().await;
+    let repeat_reqs = ctx.mock.take_requests();
+    let repeat_msgs: Vec<_> = repeat_reqs
+        .iter()
+        .filter(|r| r.method.eq_ignore_ascii_case("sendMessage"))
+        .collect();
+    assert_eq!(repeat_msgs.len(), 1);
+    let repeat_text = repeat_msgs[0].fields["text"].as_str().unwrap();
+    assert!(repeat_text.contains("уже разыгран"));
+    assert!(
+        !repeat_text.contains('@') && !repeat_text.contains("tg://user?id="),
+        "repeat reminder must never ping: {repeat_text}"
+    );
+    assert!(
+        !repeat_reqs
+            .iter()
+            .any(|r| r.method.eq_ignore_ascii_case("sendSticker"))
+    );
+
+    // 4. /human works independently on the exact same day.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 13, ADMIN, "/human")).await;
+    ctx.drain().await;
+    let human_reqs = ctx.mock.take_requests();
+    assert_eq!(
+        human_reqs
+            .iter()
+            .filter(|r| r.method.eq_ignore_ascii_case("sendMessage"))
+            .count(),
+        4
+    );
+    assert_eq!(
+        human_reqs
+            .iter()
+            .filter(|r| r.method.eq_ignore_ascii_case("sendSticker"))
+            .count(),
+        1
+    );
+
+    // 5. /pidor_stats + inline callback switching + panel/cross-chat fail-closed checks.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 14, USER_B, "/pidor_stats")).await;
+    let stats_msg = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        stats_msg.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Пидор дня")
+    );
+    let panel = json!({
+        "message_id": 100,
+        "date": 1_765_600_000,
+        "chat": {"id": GROUP, "type": "supergroup", "title": "Daily Test"},
+        "from": user(BOT_ID),
+        "text": "stats",
+        "reply_markup": {
+            "inline_keyboard": [[
+                {"text": "Рекорды", "callback_data": format!("daystats:{GROUP}:pidor:records")}
+            ]]
+        }
+    });
+    ctx.mock.take_requests();
+    ctx.callback(
+        "cb_records",
+        USER_B,
+        &format!("daystats:{GROUP}:pidor:records"),
+        panel.clone(),
+    )
+    .await;
+    let edited = only_request(&ctx.mock, "editMessageText");
+    assert!(
+        edited.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("рекорды чата")
+    );
+
+    // Cross-chat forged callback and non-daystats panel callback must both be rejected with alert.
+    ctx.mock.take_requests();
+    ctx.callback(
+        "cb_forged",
+        USER_B,
+        &format!("daystats:{OTHER_GROUP}:pidor:all"),
+        panel,
+    )
+    .await;
+    let cb_reqs = ctx.mock.take_requests();
+    assert!(
+        !cb_reqs
+            .iter()
+            .any(|r| r.method.eq_ignore_ascii_case("editMessageText"))
+    );
+    assert!(cb_reqs.iter().any(|r| {
+        r.method.eq_ignore_ascii_case("answerCallbackQuery")
+            && r.fields["show_alert"].as_bool() == Some(true)
+    }));
+
+    let foreign_panel = json!({
+        "message_id": 101,
+        "date": 1_765_600_000,
+        "chat": {"id": GROUP, "type": "supergroup", "title": "Daily Test"},
+        "from": user(BOT_ID),
+        "text": "other panel",
+        "reply_markup": {
+            "inline_keyboard": [[
+                {"text": "Other", "callback_data": format!("qtop:{GROUP}:all")}
+            ]]
+        }
+    });
+    ctx.mock.take_requests();
+    ctx.callback(
+        "cb_wrong_panel",
+        USER_B,
+        &format!("daystats:{GROUP}:pidor:all"),
+        foreign_panel,
+    )
+    .await;
+    let wrong_panel_reqs = ctx.mock.take_requests();
+    assert!(
+        !wrong_panel_reqs
+            .iter()
+            .any(|r| r.method.eq_ignore_ascii_case("editMessageText"))
+    );
+    assert!(wrong_panel_reqs.iter().any(|r| {
+        r.method.eq_ignore_ascii_case("answerCallbackQuery")
+            && r.fields["show_alert"].as_bool() == Some(true)
+    }));
+
+    // 6. /day_settings: non-admin denied, admin toggles sticker/mode/tz/pidor off.
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(USER_B, "member"));
+    ctx.send(message(GROUP, 15, USER_B, "/day_settings sticker off"))
+        .await;
+    let denied = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        denied.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("только администраторы")
+    );
+
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "administrator"));
+    ctx.send(message(GROUP, 16, ADMIN, "/day_settings sticker off"))
+        .await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("отключен")
+    );
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 17, ADMIN, "/day_settings tz msk"))
+        .await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Europe/Moscow")
+    );
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 18, ADMIN, "/day_settings pidor off"))
+        .await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 19, USER_B, "/pidor")).await;
+    ctx.drain().await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("отключена")
+    );
+
+    // 7. /unreg removes user cleanly and /reg restores them.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 20, USER_B, "/unreg")).await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("больше не участвует")
+    );
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 21, USER_B, "/reg")).await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("снова в игре")
+    );
 }

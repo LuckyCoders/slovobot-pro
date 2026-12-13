@@ -714,6 +714,13 @@ pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
         "qtop" | "stickertop" | "top_stickers" => Some("qtop"),
         "privacy" | "приватность" => Some("privacy"),
         "forget_me" | "забыть_меня" => Some("forget_me"),
+        "pidor" => Some("pidor"),
+        "human" => Some("human"),
+        "reg" => Some("reg"),
+        "unreg" => Some("unreg"),
+        "pidor_stats" => Some("pidor_stats"),
+        "human_stats" => Some("human_stats"),
+        "day_settings" => Some("day_settings"),
         _ => None,
     }
 }

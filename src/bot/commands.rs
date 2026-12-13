@@ -38,10 +38,17 @@ pub enum BotCommand {
     Cooldown,
     Privacy,
     ForgetMe,
+    Pidor,
+    Human,
+    Reg,
+    Unreg,
+    PidorStats,
+    HumanStats,
+    DaySettings,
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 41] = [
         Self::Start,
         Self::Help,
         Self::Commands,
@@ -76,6 +83,13 @@ impl BotCommand {
         Self::Cooldown,
         Self::Privacy,
         Self::ForgetMe,
+        Self::Pidor,
+        Self::Human,
+        Self::Reg,
+        Self::Unreg,
+        Self::PidorStats,
+        Self::HumanStats,
+        Self::DaySettings,
     ];
 
     pub fn metric_name(&self) -> &'static str {
@@ -114,6 +128,13 @@ impl BotCommand {
             Self::Cooldown => "cooldown",
             Self::Privacy => "privacy",
             Self::ForgetMe => "forget_me",
+            Self::Pidor => "pidor",
+            Self::Human => "human",
+            Self::Reg => "reg",
+            Self::Unreg => "unreg",
+            Self::PidorStats => "pidor_stats",
+            Self::HumanStats => "human_stats",
+            Self::DaySettings => "day_settings",
         }
     }
 
@@ -157,6 +178,13 @@ impl BotCommand {
             "cooldown" | "cd" | "кулдаун" => Self::Cooldown,
             "privacy" | "приватность" => Self::Privacy,
             "forget_me" | "забыть_меня" => Self::ForgetMe,
+            "pidor" => Self::Pidor,
+            "human" => Self::Human,
+            "reg" => Self::Reg,
+            "unreg" => Self::Unreg,
+            "pidor_stats" => Self::PidorStats,
+            "human_stats" => Self::HumanStats,
+            "day_settings" => Self::DaySettings,
             _ => return None,
         };
         Some(kind)
@@ -199,6 +227,13 @@ impl BotCommand {
                 | Self::Cooldown
                 | Self::Privacy
                 | Self::ForgetMe
+                | Self::Pidor
+                | Self::Human
+                | Self::Reg
+                | Self::Unreg
+                | Self::PidorStats
+                | Self::HumanStats
+                | Self::DaySettings
         )
     }
 

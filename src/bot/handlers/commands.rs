@@ -155,15 +155,13 @@ async fn run_command(
                 return Ok(());
             }
             if is_group {
-                state.outbound.enqueue_collapsible_html(
+                state.outbound.enqueue_html(
                     bot,
                     state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
                     state.cfg.messages.group_service.as_str(),
-                    None,
-                    collapse_thresholds(state),
                 );
             } else {
                 state.outbound.enqueue_html(
@@ -1062,12 +1060,65 @@ async fn run_command(
         BotCommand::ForgetMe => {
             handle_forget_me_command(bot, state, msg).await?;
         }
+        BotCommand::Pidor => {
+            super::daily_games::handle_daily_roll_command(
+                bot,
+                state,
+                msg,
+                cmd,
+                crate::features::daily_games::DailyGameKind::Pidor,
+                started,
+            )
+            .await?;
+        }
+        BotCommand::Human => {
+            super::daily_games::handle_daily_roll_command(
+                bot,
+                state,
+                msg,
+                cmd,
+                crate::features::daily_games::DailyGameKind::Human,
+                started,
+            )
+            .await?;
+        }
+        BotCommand::Reg => {
+            super::daily_games::handle_reg_command(bot, state, msg).await?;
+        }
+        BotCommand::Unreg => {
+            super::daily_games::handle_unreg_command(bot, state, msg).await?;
+        }
+        BotCommand::PidorStats => {
+            super::daily_games::handle_daily_stats_command(
+                bot,
+                state,
+                msg,
+                cmd,
+                crate::features::daily_games::DailyGameKind::Pidor,
+                args,
+            )
+            .await?;
+        }
+        BotCommand::HumanStats => {
+            super::daily_games::handle_daily_stats_command(
+                bot,
+                state,
+                msg,
+                cmd,
+                crate::features::daily_games::DailyGameKind::Human,
+                args,
+            )
+            .await?;
+        }
+        BotCommand::DaySettings => {
+            super::daily_games::handle_day_settings_command(bot, state, msg, args).await?;
+        }
     }
 
     Ok(())
 }
 
-async fn acquire_command_cooldown(
+pub(super) async fn acquire_command_cooldown(
     bot: &AppBot,
     state: &AppState,
     msg: &Message,
@@ -1807,16 +1858,9 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
             Some(stat) => {
                 let html =
                     format_user_chat_me(&user_display_name(user), &stat, &state.bot_username);
-                state.outbound.enqueue_collapsible_html(
-                    bot,
-                    state,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    html,
-                    Some("Моя статистика"),
-                    collapse_thresholds(state),
-                );
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), html);
             }
             None => {
                 state.outbound.enqueue_html(
@@ -1832,16 +1876,9 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
     } else {
         let stat = db_stats::get_user_global_stats(state.db.pool(), user.id.0 as i64).await?;
         let html = format_user_dm_me(&user_display_name(user), &stat);
-        state.outbound.enqueue_collapsible_html(
-            bot,
-            state,
-            chat_id,
-            None,
-            Some(msg.id),
-            html,
-            Some("Моя статистика"),
-            collapse_thresholds(state),
-        );
+        state
+            .outbound
+            .enqueue_html(bot, state, chat_id, None, Some(msg.id), html);
     }
     Ok(())
 }

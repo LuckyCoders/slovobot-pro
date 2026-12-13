@@ -13,6 +13,7 @@ use tokio::sync::Semaphore;
 use tracing::{Instrument, Span, field, info_span};
 
 use crate::error::{AppError, AppResult};
+use crate::features::daily_games::DailyGameKind;
 use crate::observability::record_span_error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -224,6 +225,19 @@ pub struct QuoteBubbleInput {
 }
 
 #[derive(Debug, Clone)]
+pub struct DailyBadgeInput {
+    pub game_kind: DailyGameKind,
+    pub winner_user_id: i64,
+    pub winner_name: String,
+    pub avatar_rgba: Option<Arc<RgbaImage>>,
+    pub date_label: String,
+    pub total_wins: i64,
+    pub streak_len: i32,
+    pub is_combo: bool,
+    pub twemoji_map: HashMap<String, Arc<RgbaImage>>,
+}
+
+#[derive(Debug, Clone)]
 pub struct QuoteRenderJob {
     pub messages: Vec<QuoteBubbleInput>,
     pub scale: f32,
@@ -313,6 +327,35 @@ impl QuoteRenderer {
         .await
         .map_err(|err| AppError::Render(format!("render worker panicked: {err}")))?
     }
+
+    /// Render a 512x512 WebP badge sticker for a daily game winner inside the same bounded
+    /// render worker semaphore as `/q`.
+    pub async fn render_daily_badge(&self, input: DailyBadgeInput) -> AppResult<Vec<u8>> {
+        let permit = self
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|err| AppError::Render(format!("render semaphore closed: {err}")))?;
+        let span = info_span!(
+            "daily_badge.render",
+            otel.kind = "internal",
+            daily_game.kind = input.game_kind.as_db(),
+            error.kind = field::Empty,
+        );
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            span.in_scope(|| render_daily_badge_sync(&input))
+        })
+        .await
+        .map_err(|err| AppError::Render(format!("badge render worker panicked: {err}")))?
+    }
+}
+
+pub fn render_daily_badge_sync(input: &DailyBadgeInput) -> AppResult<Vec<u8>> {
+    let rgba = painter::paint_daily_badge(input)?;
+    let (bytes, _, _) = encode::encode_webp_sticker(&rgba, true, input.avatar_rgba.is_some())?;
+    Ok(bytes)
 }
 
 pub fn render_sync(job: &QuoteRenderJob) -> AppResult<RenderedQuote> {

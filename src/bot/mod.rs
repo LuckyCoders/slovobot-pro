@@ -10,7 +10,7 @@ pub mod telegram;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use dashmap::{DashMap, DashSet};
@@ -76,6 +76,9 @@ pub struct AppState {
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
     pub active_nofuck: Arc<DashSet<(i64, i64)>>,
+    pub daily_rolls_in_progress: Arc<DashSet<(i64, &'static str)>>,
+    pub daily_suspense_delay: Duration,
+    pub daystats_debounce: SyncCache<(i64, i32, &'static str), Instant>,
     pub pending_bot_memberships: Arc<DashMap<i64, handlers::PendingBotMembership>>,
     pub known_chats: SyncCache<i64, ChatMeta>,
     pub known_users: SyncCache<i64, UserMeta>,

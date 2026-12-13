@@ -1,4 +1,5 @@
 mod commands;
+mod daily_games;
 mod ingest;
 mod lifecycle;
 
@@ -44,6 +45,8 @@ pub async fn handle_callback_query(
             handle_qpack_callback(&bot, &state, &q).await
         } else if data.starts_with("qtop:") {
             handle_qtop_callback(&bot, &state, &q).await
+        } else if data.starts_with("daystats:") {
+            daily_games::handle_daystats_callback(&bot, &state, &q).await
         } else {
             handle_qsettings_callback(&bot, &state, &q).await
         };
@@ -157,4 +160,27 @@ fn user_display_name(u: &teloxide::types::User) -> String {
         format!("id:{}", u.id.0)
     };
     clean.replace('@', "＠")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::user_display_name;
+    use teloxide::types::{User, UserId};
+
+    #[test]
+    fn user_display_name_neutralizes_at_mentions() {
+        let user = User {
+            id: UserId(77),
+            is_bot: false,
+            first_name: "@channel".to_owned(),
+            last_name: Some("via @admin".to_owned()),
+            username: Some("handle".to_owned()),
+            language_code: None,
+            is_premium: false,
+            added_to_attachment_menu: false,
+        };
+        let rendered = user_display_name(&user);
+        assert_eq!(rendered, "＠channel via ＠admin");
+        assert!(!rendered.contains('@'));
+    }
 }

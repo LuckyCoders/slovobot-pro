@@ -54,6 +54,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && rm -rf src
 
 COPY CHANGELOG.md ./
+COPY assets ./assets
 COPY migrations ./migrations
 COPY src ./src
 

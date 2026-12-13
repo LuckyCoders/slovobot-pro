@@ -536,3 +536,75 @@ fn golden_snapshot_determinism_and_unicode_math_symbols() {
         "unexpected opaque ratio {opaque_ratio:.3} for Glass bubble snapshot"
     );
 }
+
+#[test]
+fn renders_daily_game_badge_stickers_deterministically() {
+    use sha2::{Digest, Sha256};
+    use slovobot_pro::features::daily_games::DailyGameKind;
+    use slovobot_pro::render::{DailyBadgeInput, render_daily_badge_sync};
+
+    let pidor_input = DailyBadgeInput {
+        game_kind: DailyGameKind::Pidor,
+        winner_user_id: 1001,
+        winner_name: "Вебсаня".to_owned(),
+        avatar_rgba: Some(synthetic_avatar()),
+        date_label: "14.12.2026".to_owned(),
+        total_wins: 7,
+        streak_len: 2,
+        is_combo: false,
+        twemoji_map: HashMap::new(),
+    };
+    let webp1 = render_daily_badge_sync(&pidor_input).expect("pidor badge renders");
+    let webp2 = render_daily_badge_sync(&pidor_input).expect("pidor badge repeats cleanly");
+    assert_eq!(&webp1[0..4], b"RIFF");
+    assert_eq!(&webp1[8..12], b"WEBP");
+    assert!(webp1.len() <= 510 * 1024);
+    assert_eq!(
+        Sha256::digest(&webp1).as_slice(),
+        Sha256::digest(&webp2).as_slice(),
+        "daily badge render must be byte-deterministic"
+    );
+    let pidor_img = image::load_from_memory(&webp1).unwrap().to_rgba8();
+    assert_eq!(pidor_img.dimensions(), (512, 512));
+    assert_eq!(
+        pidor_img.get_pixel(0, 0).0[3],
+        0,
+        "die-cut sticker must have transparent corners"
+    );
+
+    let human_input = DailyBadgeInput {
+        game_kind: DailyGameKind::Human,
+        winner_user_id: 2002,
+        winner_name: "Очень Длинное Имя Участника Чата Для Проверки Обрезки".to_owned(),
+        avatar_rgba: None,
+        date_label: "14.12.2026".to_owned(),
+        total_wins: 1,
+        streak_len: 1,
+        is_combo: false,
+        twemoji_map: HashMap::new(),
+    };
+    let human_webp = render_daily_badge_sync(&human_input).expect("human badge renders");
+    assert_eq!(&human_webp[0..4], b"RIFF");
+    assert_eq!(&human_webp[8..12], b"WEBP");
+    let human_img = image::load_from_memory(&human_webp).unwrap().to_rgba8();
+    assert_eq!(human_img.dimensions(), (512, 512));
+    assert_eq!(human_img.get_pixel(0, 0).0[3], 0);
+
+    let combo_input = DailyBadgeInput {
+        game_kind: DailyGameKind::Pidor,
+        winner_user_id: 3003,
+        winner_name: "Александр".to_owned(),
+        avatar_rgba: Some(synthetic_avatar()),
+        date_label: "14.12.2026".to_owned(),
+        total_wins: 12,
+        streak_len: 3,
+        is_combo: true,
+        twemoji_map: HashMap::new(),
+    };
+    let combo_webp = render_daily_badge_sync(&combo_input).expect("combo badge renders");
+    assert_eq!(&combo_webp[0..4], b"RIFF");
+    assert_eq!(&combo_webp[8..12], b"WEBP");
+    let combo_img = image::load_from_memory(&combo_webp).unwrap().to_rgba8();
+    assert_eq!(combo_img.dimensions(), (512, 512));
+    assert_eq!(combo_img.get_pixel(0, 0).0[3], 0);
+}

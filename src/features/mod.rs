@@ -1,3 +1,4 @@
+pub mod daily_games;
 pub mod jokes;
 pub mod profanity;
 pub mod reputation;

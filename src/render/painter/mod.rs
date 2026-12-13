@@ -1,7 +1,9 @@
 mod chrome;
+mod daily_badge;
 mod special_cards;
 mod text;
 
+pub use daily_badge::paint_daily_badge;
 pub use text::build_utf16_offset_map;
 
 use std::collections::HashMap;

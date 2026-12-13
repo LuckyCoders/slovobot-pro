@@ -712,6 +712,26 @@ pub async fn migrate_chat_id(
         .execute(&mut *tx)
         .await?;
 
+    // Acquire sorted daily-game advisory locks BEFORE touching `chats` to prevent lock-order
+    // inversion deadlocks with concurrent `commit_daily_roll` (which locks daily-salt then FK-reads `chats`).
+    let daily_lock_a = old_chat_id ^ crate::db::daily_games::DAILY_GAME_LOCK_SALT;
+    let daily_lock_b = new_chat_id ^ crate::db::daily_games::DAILY_GAME_LOCK_SALT;
+    let (dl_lo, dl_hi) = if daily_lock_a <= daily_lock_b {
+        (daily_lock_a, daily_lock_b)
+    } else {
+        (daily_lock_b, daily_lock_a)
+    };
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(dl_lo)
+        .execute(&mut *tx)
+        .await?;
+    if dl_hi != dl_lo {
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(dl_hi)
+            .execute(&mut *tx)
+            .await?;
+    }
+
     let already = sqlx::query_scalar::<_, i64>(
         "SELECT new_chat_id FROM chat_migrations WHERE old_chat_id = $1",
     )
@@ -1181,6 +1201,142 @@ pub async fn migrate_chat_id(
         .bind(old_chat_id)
         .execute(&mut *tx)
         .await?;
+
+    // 6b. Daily games settings, shared registration pool, and roll history
+    // (Daily advisory locks were acquired at transaction start before touching `chats`.)
+
+    sqlx::query(
+        r#"
+        INSERT INTO daily_game_settings (
+            chat_id, pool_mode, active_days, timezone, sticker_enabled,
+            pidor_enabled, human_enabled, updated_at
+        )
+        SELECT $2, pool_mode, active_days, timezone, sticker_enabled,
+               pidor_enabled, human_enabled, updated_at
+        FROM daily_game_settings
+        WHERE chat_id = $1
+        ON CONFLICT (chat_id) DO NOTHING
+        "#,
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM daily_game_settings WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+
+    // On conflict, keep the newest decision by `updated_at`; on tie, prefer explicit opt-out.
+    sqlx::query(
+        r#"
+        INSERT INTO daily_game_participants (
+            chat_id, user_id, registered, opted_out, registered_at, updated_at
+        )
+        SELECT $2, user_id, registered, opted_out, registered_at, updated_at
+        FROM daily_game_participants
+        WHERE chat_id = $1
+        ON CONFLICT (chat_id, user_id) DO UPDATE SET
+            registered = CASE
+                WHEN EXCLUDED.updated_at > daily_game_participants.updated_at THEN EXCLUDED.registered
+                WHEN EXCLUDED.updated_at < daily_game_participants.updated_at THEN daily_game_participants.registered
+                WHEN daily_game_participants.opted_out OR EXCLUDED.opted_out THEN FALSE
+                ELSE daily_game_participants.registered OR EXCLUDED.registered
+            END,
+            opted_out = CASE
+                WHEN EXCLUDED.updated_at > daily_game_participants.updated_at THEN EXCLUDED.opted_out
+                WHEN EXCLUDED.updated_at < daily_game_participants.updated_at THEN daily_game_participants.opted_out
+                ELSE daily_game_participants.opted_out OR EXCLUDED.opted_out
+            END,
+            updated_at = GREATEST(daily_game_participants.updated_at, EXCLUDED.updated_at)
+        "#,
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM daily_game_participants WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO daily_game_rolls (
+            chat_id, game_kind, roll_date, winner_user_id, triggered_by_user_id,
+            streak_len, is_combo, revealed, reveal_lease_until, reveal_lease_token, created_at
+        )
+        SELECT $2, game_kind, roll_date, winner_user_id, triggered_by_user_id,
+               streak_len, is_combo, revealed, reveal_lease_until, reveal_lease_token, created_at
+        FROM daily_game_rolls
+        WHERE chat_id = $1
+        ON CONFLICT (chat_id, game_kind, roll_date) DO NOTHING
+        "#,
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM daily_game_rolls WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+
+    // Recompute derived streak_len and is_combo across the merged roll history so combining
+    // two non-empty histories never produces stale streaks or false combos.
+    sqlx::query(
+        r#"
+        WITH ordered AS (
+            SELECT
+                chat_id,
+                game_kind,
+                roll_date,
+                winner_user_id,
+                CASE
+                    WHEN LAG(winner_user_id) OVER (PARTITION BY game_kind ORDER BY roll_date) = winner_user_id
+                    THEN 0
+                    ELSE 1
+                END AS is_new_run
+            FROM daily_game_rolls
+            WHERE chat_id = $1
+        ),
+        grouped AS (
+            SELECT
+                chat_id,
+                game_kind,
+                roll_date,
+                winner_user_id,
+                SUM(is_new_run) OVER (PARTITION BY game_kind ORDER BY roll_date) AS run_id
+            FROM ordered
+        ),
+        recomputed AS (
+            SELECT
+                g.chat_id,
+                g.game_kind,
+                g.roll_date,
+                ROW_NUMBER() OVER (PARTITION BY g.game_kind, g.run_id ORDER BY g.roll_date)::integer AS new_streak,
+                EXISTS (
+                    SELECT 1
+                    FROM daily_game_rolls r2
+                    WHERE r2.chat_id = g.chat_id
+                      AND r2.roll_date = g.roll_date
+                      AND r2.game_kind <> g.game_kind
+                      AND r2.winner_user_id = g.winner_user_id
+                ) AS new_combo
+            FROM grouped g
+        )
+        UPDATE daily_game_rolls r
+        SET streak_len = rec.new_streak,
+            is_combo = rec.new_combo
+        FROM recomputed rec
+        WHERE r.chat_id = rec.chat_id
+          AND r.game_kind = rec.game_kind
+          AND r.roll_date = rec.roll_date
+        "#,
+    )
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
 
     // 7. Media pool: preserve IDs for non-colliding rows (keeps media_votes & bot_sent_media FKs intact)
     sqlx::query(
