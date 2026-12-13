@@ -281,6 +281,63 @@ pub fn format_ru_duration(secs: i64) -> String {
     format!("{} {}", years, plural_ru(years, "год", "года", "лет"))
 }
 
+/// Formats a duration in nominative Russian with exact seconds/minutes (e.g. `15 секунд`,
+/// `1 минута 15 секунд`, `1 час 30 минут`). Used for cooldown settings displays.
+pub fn format_ru_duration_exact(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 60 {
+        return format!("{secs} {}", plural_ru(secs, "секунда", "секунды", "секунд"));
+    }
+    let mins = secs / 60;
+    let rem_secs = secs % 60;
+    if mins < 60 {
+        let min_part = format!("{mins} {}", plural_ru(mins, "минута", "минуты", "минут"));
+        if rem_secs == 0 {
+            return min_part;
+        }
+        return format!(
+            "{min_part} {rem_secs} {}",
+            plural_ru(rem_secs, "секунда", "секунды", "секунд")
+        );
+    }
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    if hours < 24 {
+        let hour_part = format!("{hours} {}", plural_ru(hours, "час", "часа", "часов"));
+        if rem_mins == 0 && rem_secs == 0 {
+            return hour_part;
+        }
+        if rem_secs == 0 {
+            return format!(
+                "{hour_part} {rem_mins} {}",
+                plural_ru(rem_mins, "минута", "минуты", "минут")
+            );
+        }
+        if rem_mins == 0 {
+            return format!(
+                "{hour_part} {rem_secs} {}",
+                plural_ru(rem_secs, "секунда", "секунды", "секунд")
+            );
+        }
+        return format!(
+            "{hour_part} {rem_mins} {} {rem_secs} {}",
+            plural_ru(rem_mins, "минута", "минуты", "минут"),
+            plural_ru(rem_secs, "секунда", "секунды", "секунд")
+        );
+    }
+    let days = hours / 24;
+    let rem_hours = hours % 24;
+    let day_part = format!("{days} {}", plural_ru(days, "день", "дня", "дней"));
+    if rem_hours == 0 {
+        day_part
+    } else {
+        format!(
+            "{day_part} {rem_hours} {}",
+            plural_ru(rem_hours, "час", "часа", "часов")
+        )
+    }
+}
+
 pub fn format_ru_duration_accusative(secs: i64) -> String {
     let secs = secs.max(0);
     if secs < 60 {
@@ -300,8 +357,16 @@ pub fn format_ru_duration_accusative(secs: i64) -> String {
         );
     }
     let hours = mins / 60;
+    let rem_mins = mins % 60;
     if hours < 24 {
-        return format!("{hours} {}", plural_ru(hours, "час", "часа", "часов"));
+        let hour_part = format!("{hours} {}", plural_ru(hours, "час", "часа", "часов"));
+        if rem_mins == 0 {
+            return hour_part;
+        }
+        return format!(
+            "{hour_part} {rem_mins} {}",
+            plural_ru(rem_mins, "минуту", "минуты", "минут")
+        );
     }
     let days = hours / 24;
     format!("{days} {}", plural_ru(days, "день", "дня", "дней"))
@@ -392,6 +457,11 @@ mod tests {
         assert_eq!(format_ru_duration_accusative(75), "1 минуту 15 секунд");
         assert_eq!(format_ru_duration_accusative(120), "2 минуты");
         assert_eq!(format_ru_duration_accusative(150), "2 минуты 30 секунд");
+        assert_eq!(format_ru_duration_accusative(5400), "1 час 30 минут");
+        assert_eq!(format_ru_duration_exact(15), "15 секунд");
+        assert_eq!(format_ru_duration_exact(75), "1 минута 15 секунд");
+        assert_eq!(format_ru_duration_exact(5400), "1 час 30 минут");
+        assert_eq!(format_ru_duration_exact(86_400), "1 день");
     }
 
     #[test]

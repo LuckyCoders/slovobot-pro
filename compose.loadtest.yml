@@ -1,0 +1,115 @@
+# Isolated load-testing Docker Compose stack (#33) with exact production container limits:
+# - PostgreSQL 19 (512m, read_only, io_method=worker, wal_compression=zstd, max_connections=32)
+# - Production Distroless bot image (512m, read_only, cap_drop: ALL) pointed at local bench/loadgen
+#
+# Usage:
+#   POSTGRES_PASSWORD=<loadtest-password> TELOXIDE_TOKEN=<loadtest-token> \
+#     docker compose -f compose.loadtest.yml up -d --build
+#   cargo run --manifest-path bench/loadgen/Cargo.toml --release -- --scenario hot_chat --rps 50 --duration 20
+#   docker compose -f compose.loadtest.yml down -v
+services:
+  postgres:
+    image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+    read_only: true
+    shm_size: 256mb
+    mem_limit: 512m
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid,nodev
+      - /var/run/postgresql:size=16m,noexec,nosuid,nodev
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=384MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=64MB
+      - -c
+      - max_connections=32
+      - -c
+      - io_method=worker
+      - -c
+      - io_min_workers=2
+      - -c
+      - io_max_workers=4
+      - -c
+      - wal_compression=zstd
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - max_wal_size=512MB
+      - -c
+      - random_page_cost=1.1
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-slovobot}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-slovobot_loadtest}
+    ports:
+      - "127.0.0.1:15438:5432"
+    volumes:
+      - loadtest_pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-slovobot} -d ${POSTGRES_DB:-slovobot_loadtest}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    networks:
+      - loadtest_net
+
+  bot:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    stop_grace_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    mem_limit: 512m
+    pids_limit: 128
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-slovobot}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-slovobot_loadtest}
+      TELOXIDE_TOKEN: ${TELOXIDE_TOKEN:?TELOXIDE_TOKEN is required}
+      TELEGRAM_API_URL: ${TELEGRAM_API_URL:-http://host.docker.internal:18081}
+      ANEKDOT_BASE_URL: ${ANEKDOT_BASE_URL:-http://host.docker.internal:18081}
+      TWEMOJI_OFFLINE: "1"
+      MEDIA_POOL_SCOPE: chat
+      CACHE_DIR: /var/lib/slovobot/cache
+      LOG_FORMAT: json
+      RUST_LOG: ${RUST_LOG:-warn,slovobot_pro=info}
+      METRICS_BIND: 0.0.0.0:9095
+    ports:
+      - "127.0.0.1:19095:9095"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - loadtest_cache:/var/lib/slovobot/cache
+    networks:
+      - loadtest_net
+
+volumes:
+  loadtest_pgdata:
+  loadtest_cache:
+
+networks:
+  loadtest_net: {}

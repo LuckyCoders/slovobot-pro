@@ -76,6 +76,7 @@ impl TestContext {
         cfg.storage.twemoji_base_url = mock.url().join("twemoji").unwrap().to_string();
 
         let metrics = Arc::new(Metrics::default());
+        let command_cooldowns = slovobot_pro::bot::cooldowns::CommandCooldowns::new(&cfg.cooldowns);
         let state = AppState {
             assets: AssetCache::new(
                 cfg.storage.cache_dir.clone(),
@@ -94,6 +95,7 @@ impl TestContext {
             anekdot_base_url: mock.url().to_string().into(),
             anek_searches: slovobot_pro::features::jokes::anek_search_cache(),
             llm_cooldowns: Cache::new(100),
+            command_cooldowns,
             dm_forward_batches: Default::default(),
             tasks: Default::default(),
             shutdown: Default::default(),
@@ -102,6 +104,7 @@ impl TestContext {
             known_chats: Cache::new(100),
             known_users: Cache::new(100),
             rep_triggers: Cache::new(100),
+            chat_cooldowns: Cache::new(100),
             rating_enabled: Cache::new(100),
             gif_enabled: Cache::new(100),
             gif_cleanup: Default::default(),
@@ -2735,4 +2738,192 @@ async fn word_stats_exclude_forwards_and_dms_track_edits_and_cap_top_at_20() {
             .iter()
             .any(|w| w.word == "телеметрия" && w.cnt == 4)
     );
+}
+
+#[tokio::test]
+async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
+    const GROUP: i64 = -1008880251;
+    const OTHER_GROUP: i64 = -1008880252;
+    const ADMIN: i64 = 880250;
+    const USER_A: i64 = 880251;
+    const USER_B: i64 = 880252;
+    const OUTSIDER: i64 = 880253;
+    let Some(mut ctx) =
+        TestContext::new(&[GROUP, OTHER_GROUP], &[ADMIN, USER_A, USER_B, OUTSIDER]).await
+    else {
+        return;
+    };
+    let mut cfg = (*ctx.state.cfg).clone();
+    cfg.cooldowns.notice_delete_secs = 1;
+    ctx.state.command_cooldowns =
+        slovobot_pro::bot::cooldowns::CommandCooldowns::new(&cfg.cooldowns);
+    ctx.state.cfg = Arc::new(cfg);
+
+    // Seed USER_A in GROUP and OUTSIDER only in OTHER_GROUP.
+    let mut msg_a = message(GROUP, 1, USER_A, "привет");
+    msg_a["from"]["username"] = json!("user_a_in_chat");
+    ctx.send(msg_a).await;
+    let mut msg_out = message(OTHER_GROUP, 1, OUTSIDER, "чужой чат");
+    msg_out["from"]["username"] = json!("outsider_nick");
+    ctx.send(msg_out).await;
+
+    // 1. Off by default: repeated /help works without blocking.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 2, USER_A, "/help")).await;
+    ctx.send(message(GROUP, 3, USER_A, "/help")).await;
+    assert_eq!(ctx.mock.requests("sendMessage").len(), 2);
+
+    // 2. Non-admin cannot change cooldowns AND `/cooldown self` is removed (returns usage).
+    ctx.mock
+        .set_response("getChatMember", member(USER_A, "member"));
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 4, USER_A, "/cooldown user 60"))
+        .await;
+    let denied = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        denied.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("только администраторы")
+    );
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 5, USER_A, "/cooldown self 60"))
+        .await;
+    let self_usage = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        self_usage.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Использование:")
+    );
+
+    // 3. Admin configures user=60s, global=30s; cannot target @outsider_nick from OTHER_GROUP.
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "administrator"));
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 6, ADMIN, "/cooldown user 60"))
+        .await;
+    ctx.send(message(GROUP, 7, ADMIN, "/cooldown global 30"))
+        .await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 8, ADMIN, "/cooldown @outsider_nick 120"))
+        .await;
+    let not_found = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        not_found.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("в текущем чате")
+    );
+
+    // 4. Admin targets @user_a_in_chat -> succeeds and displays plain name without @ ping or em-dash.
+    let mut msg_a_refresh = message(GROUP, 24, USER_A, "я тут");
+    msg_a_refresh["from"]["username"] = json!("user_a_in_chat");
+    ctx.send(msg_a_refresh).await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 9, ADMIN, "/cooldown @user_a_in_chat 75"))
+        .await;
+    let targeted = only_request(&ctx.mock, "sendMessage");
+    let targeted_text = targeted.fields["text"].as_str().unwrap();
+    assert!(
+        targeted_text.contains("1 минута 15 секунд"),
+        "unexpected targeted_text: {targeted_text}"
+    );
+    assert!(!targeted_text.contains("@user_a_in_chat"));
+    assert!(!targeted_text.contains('—'));
+
+    // 5. Replying to a bot message with `/cooldown reset` MUST refuse and NOT wipe chat cooldowns!
+    let mut bot_msg = message(GROUP, 10, BOT_ID, "сообщение бота");
+    bot_msg["from"]["is_bot"] = json!(true);
+    ctx.mock.take_requests();
+    ctx.send(reply(message(GROUP, 11, ADMIN, "/cooldown reset"), bot_msg))
+        .await;
+    let bot_refused = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        bot_refused.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("бота или канала")
+    );
+    let stored = slovobot_pro::db::cooldowns::get_chat_cooldowns(ctx.pool(), GROUP)
+        .await
+        .unwrap();
+    assert_eq!(stored.user_secs, Some(60));
+    assert_eq!(stored.global_secs, Some(30));
+
+    // 6. Post-validation charging: `/q` WITHOUT reply must NOT consume cooldown; valid `/q` works right after.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 12, USER_B, "/q")).await;
+    ctx.drain().await;
+    let hint = only_request(&ctx.mock, "sendMessage");
+    assert!(hint.fields["text"].as_str().unwrap().contains("/q"));
+    let source = message(GROUP, 13, USER_B, "цитата после ошибки");
+    ctx.send(source.clone()).await;
+    ctx.mock.take_requests();
+    ctx.send(reply(message(GROUP, 14, USER_B, "/q"), source))
+        .await;
+    ctx.drain().await;
+    assert!(
+        !ctx.mock.requests("sendSticker").is_empty(),
+        "valid /q must succeed after invalid /q without reply"
+    );
+
+    // 7. Post-validation charging: disabled `/gif` must NOT charge cooldown!
+    ctx.send(message(GROUP, 15, ADMIN, "/gif_off")).await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 16, USER_B, "/gif")).await;
+    let disabled_msg = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        disabled_msg.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("отключены")
+    );
+    ctx.send(message(GROUP, 17, ADMIN, "/gif_off")).await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 18, USER_B, "/gif")).await;
+    ctx.drain().await;
+    let gif_reply = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        gif_reply.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Одобренных гифок пока нет"),
+        "expected empty pool notice, not cooldown: {}",
+        gif_reply.fields["text"]
+    );
+
+    // 8. Unconfigured `/ia` must NOT charge global cooldown.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 19, USER_B, "/ia")).await;
+    let no_llm = only_request(&ctx.mock, "sendMessage");
+    assert!(no_llm.fields["text"].as_str().unwrap().contains("/anek"));
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 20, USER_A, "/ia")).await;
+    let no_llm_2 = only_request(&ctx.mock, "sendMessage");
+    assert!(no_llm_2.fields["text"].as_str().unwrap().contains("/anek"));
+
+    // 9. Normal cooldown enforcement: standalone mention-free auto-deleted notice, silent repeat.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 21, USER_B, "/help")).await;
+    ctx.mock.take_requests();
+    let mut spam = message(GROUP, 22, USER_B, "/help");
+    spam["from"]["username"] = json!("user_b_nick");
+    ctx.send(spam).await;
+    ctx.drain().await;
+    let reqs = ctx.mock.take_requests();
+    let notice = reqs
+        .iter()
+        .find(|r| r.method.eq_ignore_ascii_case("sendMessage"))
+        .expect("cooldown notice");
+    assert!(notice.fields.get("reply_parameters").is_none());
+    let notice_text = notice.fields["text"].as_str().unwrap();
+    assert!(!notice_text.contains("@user_b_nick"));
+    assert!(
+        reqs.iter()
+            .any(|r| r.method.eq_ignore_ascii_case("deleteMessage"))
+    );
+    ctx.send(message(GROUP, 23, USER_B, "/help")).await;
+    ctx.drain().await;
+    assert!(ctx.mock.take_requests().is_empty());
 }

@@ -24,9 +24,10 @@ test: ## Run full test suite (requires DATABASE_URL pointing to Postgres 19)
 docker-build: ## Build production hardened Docker image
 	docker build -t slovobot-pro:local .
 
-compose-check: ## Validate docker-compose.yml and compose.prod.yml syntax with dummy env
+compose-check: ## Validate docker-compose.yml, compose.prod.yml, and compose.loadtest.yml syntax with dummy env
 	POSTGRES_PASSWORD=dummy TELOXIDE_TOKEN=dummy docker compose -f docker-compose.yml config --quiet
 	POSTGRES_PASSWORD=dummy TELOXIDE_TOKEN=dummy SLOVOBOT_IMAGE=ghcr.io/example/slovobot-pro:v0.1.0 docker compose -f compose.prod.yml config --quiet
+	POSTGRES_PASSWORD=dummy TELOXIDE_TOKEN=dummy docker compose -f compose.loadtest.yml config --quiet
 
 secrets: ## Scan tracked and unignored files, report filenames only
 	@status=0; git grep --untracked -lE '(gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|[0-9]{8,10}:AA[A-Za-z0-9_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)' \

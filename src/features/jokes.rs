@@ -468,6 +468,20 @@ fn is_loopback_base_url(raw: &str) -> bool {
     )
 }
 
+pub fn is_llm_configured(cfg: &LlmConfig) -> bool {
+    !cfg.api_key.trim().is_empty() || is_loopback_base_url(&cfg.base_url)
+}
+
+pub fn llm_cooldown_remaining(
+    cooldowns: &SyncCache<i64, Instant>,
+    cfg: &LlmConfig,
+    user_id: i64,
+) -> Option<u64> {
+    let prev = cooldowns.get(&user_id)?;
+    let elapsed = Instant::now().saturating_duration_since(prev).as_secs();
+    (elapsed < cfg.user_cooldown_secs).then_some(cfg.user_cooldown_secs - elapsed)
+}
+
 pub async fn generate_ai_joke(
     http: &reqwest::Client,
     cfg: &LlmConfig,
@@ -475,7 +489,7 @@ pub async fn generate_ai_joke(
     user_id: i64,
     topic: Option<&str>,
 ) -> AiJokeOutcome {
-    if cfg.api_key.trim().is_empty() && !is_loopback_base_url(&cfg.base_url) {
+    if !is_llm_configured(cfg) {
         return AiJokeOutcome::NotConfigured;
     }
 

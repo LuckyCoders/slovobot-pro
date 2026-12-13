@@ -1,8 +1,12 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::bot::commands::BotCommand;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct AppConfig {
@@ -26,12 +30,16 @@ pub struct AppConfig {
     pub messages: MessageConfig,
     #[serde(default)]
     pub analytics: AnalyticsConfig,
+    #[serde(default)]
+    pub cooldowns: CooldownsConfig,
 }
 
 #[derive(Clone, Deserialize)]
 pub struct TelegramConfig {
     #[serde(default)]
     pub token: String,
+    #[serde(default)]
+    pub api_url: Option<String>,
     #[serde(default)]
     pub proxy_url: Option<String>,
     #[serde(default)]
@@ -48,6 +56,7 @@ impl Default for TelegramConfig {
     fn default() -> Self {
         Self {
             token: String::new(),
+            api_url: None,
             proxy_url: None,
             owner_user_id: None,
             gif_batch_cleanup_secs: 0,
@@ -61,6 +70,7 @@ impl fmt::Debug for TelegramConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TelegramConfig")
             .field("token", &"[REDACTED]")
+            .field("api_url", &self.api_url.as_ref().map(|_| "[CONFIGURED]"))
             .field("proxy_url", &self.proxy_url.as_ref().map(|_| "[REDACTED]"))
             .field("owner_user_id", &self.owner_user_id)
             .field("gif_batch_cleanup_secs", &self.gif_batch_cleanup_secs)
@@ -117,16 +127,33 @@ impl Default for ObservabilityConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct StorageConfig {
     #[serde(default = "default_cache_dir")]
     pub cache_dir: PathBuf,
     #[serde(default = "default_twemoji_base_url")]
     pub twemoji_base_url: String,
+    #[serde(default)]
+    pub anekdot_base_url: Option<String>,
     #[serde(default = "default_media_pool_scope")]
     pub media_pool_scope: String,
     #[serde(default = "default_gif_approval_score")]
     pub gif_approval_score: i32,
+}
+
+impl fmt::Debug for StorageConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StorageConfig")
+            .field("cache_dir", &self.cache_dir)
+            .field("twemoji_base_url", &self.twemoji_base_url)
+            .field(
+                "anekdot_base_url",
+                &self.anekdot_base_url.as_ref().map(|_| "[CONFIGURED]"),
+            )
+            .field("media_pool_scope", &self.media_pool_scope)
+            .field("gif_approval_score", &self.gif_approval_score)
+            .finish()
+    }
 }
 
 impl Default for StorageConfig {
@@ -134,6 +161,7 @@ impl Default for StorageConfig {
         Self {
             cache_dir: default_cache_dir(),
             twemoji_base_url: default_twemoji_base_url(),
+            anekdot_base_url: None,
             media_pool_scope: default_media_pool_scope(),
             gif_approval_score: default_gif_approval_score(),
         }
@@ -280,6 +308,196 @@ impl Default for AnalyticsConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct CommandCooldownOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UserCooldownOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub commands: HashMap<String, u64>,
+}
+
+impl UserCooldownOverride {
+    pub fn is_empty(&self) -> bool {
+        self.default_secs.is_none() && self.commands.is_empty()
+    }
+}
+
+/// Per-chat admin cooldown overrides persisted in `chats.command_cooldowns`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ChatCooldownSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub commands: HashMap<String, CommandCooldownOverride>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub users: HashMap<i64, UserCooldownOverride>,
+}
+
+impl ChatCooldownSettings {
+    pub fn is_empty(&self) -> bool {
+        self.user_secs.is_none()
+            && self.global_secs.is_none()
+            && self.commands.is_empty()
+            && self.users.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CooldownsConfig {
+    /// Per-user cooldown per command in a chat (seconds; 0 disables). Off by default.
+    pub user_secs: u64,
+    /// Global (per-chat) cooldown per command across all users (seconds; 0 disables).
+    pub global_secs: u64,
+    /// Auto-delete delay for in-chat cooldown notices (seconds; 0 keeps notices).
+    pub notice_delete_secs: u64,
+    /// Optional per-command overrides keyed by canonical command name (aliases normalized on load).
+    pub commands: HashMap<String, CommandCooldownOverride>,
+}
+
+impl Default for CooldownsConfig {
+    fn default() -> Self {
+        Self {
+            user_secs: default_command_user_cooldown_secs(),
+            global_secs: default_command_global_cooldown_secs(),
+            notice_delete_secs: default_command_cooldown_notice_delete_secs(),
+            commands: HashMap::new(),
+        }
+    }
+}
+
+impl CooldownsConfig {
+    pub fn normalize_and_validate(&mut self) -> Result<()> {
+        anyhow::ensure!(
+            self.user_secs <= 86_400 && self.global_secs <= 86_400,
+            "cooldowns.user_secs and cooldowns.global_secs must be in 0..=86400"
+        );
+        anyhow::ensure!(
+            self.notice_delete_secs <= 60,
+            "cooldowns.notice_delete_secs must be in 0..=60"
+        );
+        let mut normalized = HashMap::with_capacity(self.commands.len());
+        let mut keys: Vec<String> = self.commands.keys().cloned().collect();
+        keys.sort();
+        for raw_key in keys {
+            let ov = self.commands[&raw_key];
+            anyhow::ensure!(
+                ov.user_secs.unwrap_or(0) <= 86_400 && ov.global_secs.unwrap_or(0) <= 86_400,
+                "cooldown override for {raw_key:?} must be in 0..=86400"
+            );
+            let parsed = BotCommand::parse_name(&raw_key)
+                .with_context(|| format!("unknown command {raw_key:?} in [cooldowns.commands]"))?;
+            anyhow::ensure!(
+                parsed.supports_cooldown(),
+                "cooldown override for {raw_key:?} is not supported"
+            );
+            let canonical = parsed.cooldown_key();
+            let canonical_name = canonical.metric_name().to_owned();
+            if normalized.insert(canonical_name.clone(), ov).is_some() {
+                anyhow::bail!(
+                    "duplicate alias in [cooldowns.commands]: {raw_key:?} maps to {canonical_name:?}"
+                );
+            }
+        }
+        self.commands = normalized;
+        Ok(())
+    }
+
+    pub fn effective_defaults(&self, chat: Option<&ChatCooldownSettings>) -> (u64, u64) {
+        let user = chat.and_then(|c| c.user_secs).unwrap_or(self.user_secs);
+        let global = chat.and_then(|c| c.global_secs).unwrap_or(self.global_secs);
+        (user, global)
+    }
+
+    pub fn limits_for(&self, cmd: BotCommand) -> (u64, u64) {
+        self.limits_for_chat(cmd, None)
+    }
+
+    pub fn limits_for_chat(
+        &self,
+        cmd: BotCommand,
+        chat: Option<&ChatCooldownSettings>,
+    ) -> (u64, u64) {
+        self.limits_for_user(cmd, chat, None)
+    }
+
+    pub fn limits_for_user(
+        &self,
+        cmd: BotCommand,
+        chat: Option<&ChatCooldownSettings>,
+        user_id: Option<i64>,
+    ) -> (u64, u64) {
+        let (default_user, default_global) = self.effective_defaults(chat);
+        let (base_user, base_global) = if cmd == BotCommand::AiAnek {
+            // /ia already enforces per-user cooldown via llm.user_cooldown_secs unless
+            // explicitly overridden per command or per target user.
+            (0, default_global)
+        } else if cmd.has_default_cooldown() {
+            (default_user, default_global)
+        } else {
+            (0, 0)
+        };
+
+        fn lookup_cmd(
+            map: &HashMap<String, CommandCooldownOverride>,
+            cmd: BotCommand,
+        ) -> Option<&CommandCooldownOverride> {
+            map.get(cmd.metric_name()).or_else(|| {
+                let key = cmd.cooldown_key();
+                (key != cmd).then(|| map.get(key.metric_name())).flatten()
+            })
+        }
+
+        let cfg_ov = lookup_cmd(&self.commands, cmd);
+        let chat_ov = chat.and_then(|c| lookup_cmd(&c.commands, cmd));
+
+        let mut user = chat_ov
+            .and_then(|o| o.user_secs)
+            .or_else(|| cfg_ov.and_then(|o| o.user_secs))
+            .unwrap_or(base_user);
+        let mut global = chat_ov
+            .and_then(|o| o.global_secs)
+            .or_else(|| cfg_ov.and_then(|o| o.global_secs))
+            .unwrap_or(base_global);
+
+        if let Some(uid) = user_id
+            && let Some(u_ov) = chat.and_then(|c| c.users.get(&uid))
+            && let Some(secs) = lookup_user_override(u_ov, cmd)
+        {
+            user = secs;
+            global = global.min(secs);
+        }
+
+        (user, global)
+    }
+
+    pub fn max_cooldown_secs(&self) -> u64 {
+        let mut max_secs = self.user_secs.max(self.global_secs);
+        for ov in self.commands.values() {
+            if let Some(u) = ov.user_secs {
+                max_secs = max_secs.max(u);
+            }
+            if let Some(g) = ov.global_secs {
+                max_secs = max_secs.max(g);
+            }
+        }
+        max_secs
+    }
+}
+
 impl AppConfig {
     pub fn load() -> Result<Self> {
         let mut cfg = if let Some(path) = std::env::var_os("CONFIG_PATH") {
@@ -296,6 +514,7 @@ impl AppConfig {
         };
 
         cfg.apply_env_overrides();
+        cfg.cooldowns.normalize_and_validate()?;
         Ok(cfg)
     }
 
@@ -304,6 +523,9 @@ impl AppConfig {
             non_empty_env("TELOXIDE_TOKEN").or_else(|| non_empty_env("SLOVOBOT_TELEGRAM_TOKEN"))
         {
             self.telegram.token = v;
+        }
+        if let Some(v) = non_empty_env("TELEGRAM_API_URL") {
+            self.telegram.api_url = Some(v);
         }
         if let Some(v) = non_empty_env("TELEGRAM_PROXY") {
             self.telegram.proxy_url = Some(v);
@@ -329,6 +551,9 @@ impl AppConfig {
         if let Some(v) = non_empty_env("TWEMOJI_BASE_URL") {
             self.storage.twemoji_base_url = v;
         }
+        if let Some(v) = non_empty_env("ANEKDOT_BASE_URL") {
+            self.storage.anekdot_base_url = Some(v);
+        }
         if let Some(v) = non_empty_env("MEDIA_POOL_SCOPE") {
             self.storage.media_pool_scope = v;
         }
@@ -341,9 +566,30 @@ impl AppConfig {
         if let Some(v) = non_empty_env("LLM_MODEL") {
             self.llm.model = v;
         }
+        if let Some(v) =
+            non_empty_env("COMMAND_USER_COOLDOWN_SECS").and_then(|s| s.parse::<u64>().ok())
+        {
+            self.cooldowns.user_secs = v;
+        }
+        if let Some(v) =
+            non_empty_env("COMMAND_GLOBAL_COOLDOWN_SECS").and_then(|s| s.parse::<u64>().ok())
+        {
+            self.cooldowns.global_secs = v;
+        }
+        if let Some(v) =
+            non_empty_env("COMMAND_COOLDOWN_NOTICE_DELETE_SECS").and_then(|s| s.parse::<u64>().ok())
+        {
+            self.cooldowns.notice_delete_secs = v;
+        }
     }
 
     pub fn validate_for_runtime(&self) -> Result<()> {
+        if let Some(api_url) = self.telegram.api_url.as_deref() {
+            validate_http_url("telegram.api_url", api_url)?;
+        }
+        if let Some(anek_url) = self.storage.anekdot_base_url.as_deref() {
+            validate_http_url("storage.anekdot_base_url", anek_url)?;
+        }
         anyhow::ensure!(
             self.telegram.gif_batch_cleanup_secs < 48 * 60 * 60,
             "telegram.gif_batch_cleanup_secs must be less than 48 hours"
@@ -381,8 +627,40 @@ impl AppConfig {
                 && (1.0..=4.0).contains(&self.quotes.default_scale),
             "quotes.default_scale must be in 1.0..=4.0"
         );
+        let mut cd_check = self.cooldowns.clone();
+        cd_check.normalize_and_validate()?;
         Ok(())
     }
+}
+
+fn validate_http_url(field: &str, raw: &str) -> Result<()> {
+    let parsed = Url::parse(raw).with_context(|| format!("invalid URL in {field}"))?;
+    anyhow::ensure!(
+        matches!(parsed.scheme(), "http" | "https") && parsed.has_host(),
+        "{field} must use http:// or https:// with a host"
+    );
+    anyhow::ensure!(
+        parsed.username().is_empty() && parsed.password().is_none(),
+        "{field} must not contain embedded credentials"
+    );
+    Ok(())
+}
+
+fn lookup_user_override(u_ov: &UserCooldownOverride, cmd: BotCommand) -> Option<u64> {
+    u_ov.commands
+        .get(cmd.metric_name())
+        .copied()
+        .or_else(|| {
+            let key = cmd.cooldown_key();
+            (key != cmd)
+                .then(|| u_ov.commands.get(key.metric_name()).copied())
+                .flatten()
+        })
+        .or_else(|| {
+            cmd.has_default_cooldown()
+                .then_some(u_ov.default_secs)
+                .flatten()
+        })
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -470,6 +748,15 @@ fn default_render_workers() -> usize {
 fn default_min_word_len() -> usize {
     4
 }
+fn default_command_user_cooldown_secs() -> u64 {
+    0
+}
+fn default_command_global_cooldown_secs() -> u64 {
+    0
+}
+fn default_command_cooldown_notice_delete_secs() -> u64 {
+    5
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -507,5 +794,89 @@ impl Default for MessageConfig {
             release_usage: include_str!("message_defaults/release_usage.html").to_owned(),
             release_subscribed: include_str!("message_defaults/release_subscribed.html").to_owned(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_cooldown_command_aliases_and_rejects_invalid_keys() {
+        let mut cd = CooldownsConfig::default();
+        cd.commands.insert(
+            "gfi".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(30),
+                global_secs: Some(10),
+            },
+        );
+        cd.commands.insert(
+            "/анек".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(15),
+                global_secs: None,
+            },
+        );
+        cd.normalize_and_validate().unwrap();
+        assert_eq!(cd.limits_for(BotCommand::Gif), (30, 10));
+        assert_eq!(cd.limits_for(BotCommand::Gfi), (30, 10));
+        assert_eq!(cd.limits_for(BotCommand::Anek), (15, 0));
+
+        let mut dup = CooldownsConfig::default();
+        dup.commands.insert(
+            "gif".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(10),
+                global_secs: None,
+            },
+        );
+        dup.commands.insert(
+            "gfi".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(20),
+                global_secs: None,
+            },
+        );
+        assert!(dup.normalize_and_validate().is_err());
+
+        let mut bad = CooldownsConfig::default();
+        bad.commands.insert(
+            "unknown_cmd".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(10),
+                global_secs: None,
+            },
+        );
+        assert!(bad.normalize_and_validate().is_err());
+
+        let mut self_cd = CooldownsConfig::default();
+        self_cd.commands.insert(
+            "cooldown".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(10),
+                global_secs: None,
+            },
+        );
+        assert!(self_cd.normalize_and_validate().is_err());
+
+        let mut admin_cd = CooldownsConfig::default();
+        admin_cd.commands.insert(
+            "qs".to_owned(),
+            CommandCooldownOverride {
+                user_secs: Some(10),
+                global_secs: None,
+            },
+        );
+        assert!(admin_cd.normalize_and_validate().is_err());
+    }
+
+    #[test]
+    fn validates_optional_api_and_anekdot_urls() {
+        assert!(validate_http_url("telegram.api_url", "http://127.0.0.1:8081").is_ok());
+        assert!(validate_http_url("storage.anekdot_base_url", "https://www.anekdot.ru").is_ok());
+        assert!(validate_http_url("telegram.api_url", "ftp://example.com").is_err());
+        assert!(validate_http_url("telegram.api_url", "http://user:pass@127.0.0.1:8081").is_err());
+        assert!(validate_http_url("telegram.api_url", "not a url").is_err());
     }
 }

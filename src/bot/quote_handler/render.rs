@@ -144,7 +144,10 @@ pub async fn handle_quote_command(
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
 
-    let Some(replied) = msg.reply_to_message() else {
+    let Some(replied) = msg
+        .reply_to_message()
+        .filter(|r| !(msg.is_topic_message && Some(r.id.0) == msg.thread_id.map(|t| t.0.0)))
+    else {
         let messages = &state.cfg.messages;
         let intro = if msg.chat.is_private() {
             &messages.quote_private_intro

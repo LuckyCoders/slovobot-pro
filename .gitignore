@@ -1,4 +1,5 @@
 /target
+bench/loadgen/target
 Cargo.lock.bak
 .env
 config.toml

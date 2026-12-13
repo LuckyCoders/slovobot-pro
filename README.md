@@ -69,6 +69,7 @@ Telegram-бот на Rust (`teloxide` + PostgreSQL 19 + нативный рен�
 ## Документация и схемы
 
 - [Руководство пользователя](docs/USER_GUIDE.md): подробный разбор всех команд и механик (статистика, репутация, токсик, «Без мата», цитаты QuotLy, анекдоты, пул медиа).
-- [Руководство администратора](docs/ADMIN_GUIDE.md): права в Telegram, настройка `config.toml` и `.env`, ручной релизный CD, бэкапы PostgreSQL 19 и мониторинг.
+- [Руководство администратора](docs/ADMIN_GUIDE.md): права в Telegram, настройка `config.toml` и `.env`, кулдауны команд, ручной релизный CD, бэкапы PostgreSQL 19 и мониторинг.
+- [Нагрузочное тестирование и прогноз диска](docs/LOADTEST_REPORT.md): стенд [compose.loadtest.yml](compose.loadtest.yml), замеры на PostgreSQL 19 (`512m`) и расчет роста базы на 30/90/365 дней.
 - Стек v1.0 и план дальнейших работ. [Архитектурный аудит и дорожная карта](docs/ROADMAP.md).
 - [Редактируемые схемы draw.io](docs/diagrams/slovobot-pro.drawio) (экспорт PNG/SVG и генератор [build_diagrams.py](docs/diagrams/build_diagrams.py)).

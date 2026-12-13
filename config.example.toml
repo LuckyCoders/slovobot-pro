@@ -4,6 +4,8 @@
 [telegram]
 # Required: Telegram Bot API token (override via TELOXIDE_TOKEN or SLOVOBOT_TELEGRAM_TOKEN)
 token = "<telegram-bot-token>"
+# Optional: custom Telegram Bot API base URL for local Bot API server or load testing (env: TELEGRAM_API_URL)
+# api_url = "http://127.0.0.1:8081"
 # Optional: proxy URL for Telegram Bot API (supports http://, https://, socks5://, socks5h://)
 # proxy_url = "socks5h://127.0.0.1:1080"
 # Optional: fallback Telegram user ID owning created sticker packs (used only for chat admins or owner)
@@ -36,6 +38,8 @@ metrics_bind = "127.0.0.1:9095"
 cache_dir = "/var/lib/slovobot/cache"
 # Optional Twemoji CDN base URL for on-demand 72x72 PNG caching
 twemoji_base_url = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72"
+# Optional anekdot.ru base URL override for local testing or load testing (env: ANEKDOT_BASE_URL)
+# anekdot_base_url = "https://www.anekdot.ru"
 # Media pool isolation: "chat" (per-group, default) or "global" (shared across chats)
 media_pool_scope = "chat"
 # Minimum net score for /gif. Set to 3 to keep scores 0, 1 and 2 in /gfi.
@@ -80,6 +84,23 @@ max_render_workers = 2
 [analytics]
 # Minimum word length (in Unicode characters) for /top and lexicon counting
 min_word_len = 4
+
+[cooldowns]
+# Off by default. Chat admins enable limits for their chat with /cooldown;
+# non-zero values here apply to every chat.
+# Per-user cooldown per command in a chat (seconds; 0 disables; env: COMMAND_USER_COOLDOWN_SECS)
+user_secs = 0
+# Global (per-chat) cooldown per command across all users (seconds; 0 disables; env: COMMAND_GLOBAL_COOLDOWN_SECS)
+global_secs = 0
+# Auto-delete delay for in-chat cooldown notices (seconds; 0 disables auto-delete; env: COMMAND_COOLDOWN_NOTICE_DELETE_SECS)
+notice_delete_secs = 5
+# Optional per-command overrides by command name or alias (e.g. anek, ia, gif, sfi, q, top):
+# [cooldowns.commands.anek]
+# user_secs = 15
+# global_secs = 5
+# [cooldowns.commands.gif]
+# user_secs = 20
+# global_secs = 10
 
 [messages]
 # Optional Telegram HTML overrides. Defaults are in src/message_defaults/.

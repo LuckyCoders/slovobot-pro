@@ -149,8 +149,13 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let tg_client = tg_client_builder
         .build()
         .context("failed to build Telegram HTTP client")?;
-    let bot: AppBot =
-        Bot::with_client(cfg.telegram.token.clone(), tg_client).throttle(ThrottleLimits::default());
+    let mut raw_bot = Bot::with_client(cfg.telegram.token.clone(), tg_client);
+    if let Some(api_url) = cfg.telegram.api_url.as_deref() {
+        let parsed = url::Url::parse(api_url).context("invalid TELEGRAM_API_URL")?;
+        info!(api_url = %redact_proxy_url(api_url), "configuring custom Telegram Bot API URL");
+        raw_bot = raw_bot.set_api_url(parsed);
+    }
+    let bot: AppBot = raw_bot.throttle(ThrottleLimits::default());
 
     // General HTTP client for anekdot.ru and Twemoji PNG fetching (direct by default; respects standard HTTPS_PROXY/NO_PROXY)
     let http = reqwest::Client::builder()
@@ -257,6 +262,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .max_capacity(10_000)
         .time_to_live(Duration::from_secs(cfg.llm.user_cooldown_secs.max(1)))
         .build();
+    let command_cooldowns = slovobot_pro::bot::cooldowns::CommandCooldowns::new(&cfg.cooldowns);
     let known_chats = SyncCache::builder()
         .max_capacity(2_000)
         .time_to_live(Duration::from_secs(1800))
@@ -266,6 +272,10 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .time_to_live(Duration::from_secs(1800))
         .build();
     let rep_triggers = SyncCache::builder()
+        .max_capacity(1_000)
+        .time_to_live(Duration::from_secs(600))
+        .build();
+    let chat_cooldowns = SyncCache::builder()
         .max_capacity(1_000)
         .time_to_live(Duration::from_secs(600))
         .build();
@@ -304,9 +314,15 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         metrics: Arc::clone(&metrics),
         bot_username: Arc::new(bot_username),
         bot_user_id,
-        anekdot_base_url: ANEKDOT_BASE_URL.into(),
+        anekdot_base_url: cfg
+            .storage
+            .anekdot_base_url
+            .clone()
+            .unwrap_or_else(|| ANEKDOT_BASE_URL.to_owned())
+            .into(),
         anek_searches: anek_search_cache(),
         llm_cooldowns,
+        command_cooldowns,
         dm_forward_batches: Arc::new(DashMap::new()),
         tasks: tasks.clone(),
         shutdown: shutdown.clone(),
@@ -315,6 +331,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         known_chats,
         known_users,
         rep_triggers,
+        chat_cooldowns,
         rating_enabled,
         gif_enabled,
         gif_cleanup: Default::default(),
@@ -333,12 +350,14 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         let known_chats = state.known_chats.clone();
         let known_users = state.known_users.clone();
         let rep_triggers = state.rep_triggers.clone();
+        let chat_cooldowns = state.chat_cooldowns.clone();
         let rating_enabled = state.rating_enabled.clone();
         let gif_enabled = state.gif_enabled.clone();
         let toxic_holders = state.toxic_holders.clone();
         let chat_ranks = state.chat_ranks.clone();
         let anek_searches = state.anek_searches.clone();
         let llm_cooldowns = state.llm_cooldowns.clone();
+        let command_cooldowns = state.command_cooldowns.clone();
         let pending_pack_creations = state.pending_pack_creations.clone();
         let pending_pack_imports = state.pending_pack_imports.clone();
         let assets = state.assets.clone();
@@ -349,12 +368,15 @@ async fn async_main(healthcheck: bool) -> Result<()> {
             known_chats: known_chats.entry_count() as usize,
             known_users: known_users.entry_count() as usize,
             rep_triggers: rep_triggers.entry_count() as usize,
+            chat_cooldowns: chat_cooldowns.entry_count() as usize,
             rating_enabled: rating_enabled.entry_count() as usize,
             gif_enabled: gif_enabled.entry_count() as usize,
             toxic_holders: toxic_holders.entry_count() as usize,
             chat_ranks: chat_ranks.entry_count() as usize,
             anek_searches: anek_searches.entry_count() as usize,
             llm_cooldowns: llm_cooldowns.entry_count() as usize,
+            command_user_cooldowns: command_cooldowns.user_entry_count(),
+            command_global_cooldowns: command_cooldowns.global_entry_count(),
             pending_pack_creations: pending_pack_creations.entry_count() as usize,
             pending_pack_imports: pending_pack_imports.entry_count() as usize,
             ram_images: assets.ram_cache_entries(),

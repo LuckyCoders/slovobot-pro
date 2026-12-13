@@ -16,4 +16,6 @@ deny.toml
 osv-scanner.toml
 .betterleaks.toml
 compose.prod.yml
+compose.loadtest.yml
 docker-compose.yml
+bench
