@@ -7,7 +7,7 @@ use teloxide::prelude::*;
 use teloxide::types::{
     Chat, MessageEntityKind, MessageId, MessageReactionUpdated, ReactionType, ThreadId, User,
 };
-use tracing::{Instrument, Span, field, info_span, warn};
+use tracing::{Instrument, Span, field, info, info_span, warn};
 
 use crate::bot::commands::parse_command;
 use crate::bot::quote_handler::{enqueue_dm_forwarded_quote, extract_forward_json};
@@ -25,7 +25,7 @@ use crate::db::rep;
 use crate::db::stats::{self as db_stats, CounterIncrement};
 use crate::db::toxic;
 use crate::error::AppResult;
-use crate::features::profanity::contains_profanity;
+use crate::features::profanity::detect_profanity;
 use crate::features::reputation::{format_rep_outcome, match_rep_emoji, match_rep_trigger};
 use crate::features::text::{escape_html, extract_text_stats, format_ru_duration};
 use crate::features::toxic::{format_passive_outcome, is_toxic_reply_trigger};
@@ -34,10 +34,7 @@ use crate::render::QuoteEntity;
 
 use super::commands::{dispatch_command, handle_toxic_nomination};
 use super::lifecycle::{handle_chat_migration, retry_bot_membership_with_lock};
-use super::{
-    format_user_label, get_cached_rating_enabled, get_cached_rep_triggers, update_span,
-    user_display_name, user_mention,
-};
+use super::{get_cached_rating_enabled, get_cached_rep_triggers, update_span, user_display_name};
 
 pub async fn handle_message(bot: AppBot, msg: Message, state: AppState) -> ResponseResult<()> {
     state.metrics.record_update(UpdateKind::Message);
@@ -477,8 +474,8 @@ async fn report_rating(
     }
 
     if let Some(text) = format_passive_outcome(
-        &user_mention(actor),
-        &user_mention(target),
+        &user_display_name(actor),
+        &user_display_name(target),
         &passive,
         &state.cfg.toxic,
     ) {
@@ -531,10 +528,13 @@ async fn check_nofuck_violation(
     if !state.active_nofuck.contains(&(chat_id.0, uid))
         || msg.forward_origin().is_some()
         || is_slash_command(msg, text)
-        || !contains_profanity(text, &extract_profanity_skip_ranges(text, entities))
     {
         return Ok(());
     }
+    let Some(rule_id) = detect_profanity(text, &extract_profanity_skip_ranges(text, entities))
+    else {
+        return Ok(());
+    };
 
     let violation = nofuck::record_violation(
         state.db.pool(),
@@ -546,12 +546,18 @@ async fn check_nofuck_violation(
     )
     .await?;
     if let Some(violation) = violation {
+        info!(
+            chat_id = chat_id.0,
+            user_id = uid,
+            rule_id,
+            "nofuck profanity violation detected"
+        );
         state.active_nofuck.remove(&(chat_id.0, uid));
         state
             .metrics
             .nofuck_violations_total
             .fetch_add(1, Ordering::Relaxed);
-        let label = format_user_label(user);
+        let label = user_display_name(user);
         let dur = format_ru_duration(violation.streak_secs);
         let record_note = if violation.is_new_record && violation.streak_secs >= 60 {
             "\nНовый личный рекорд! 🏆"

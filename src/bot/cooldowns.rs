@@ -78,6 +78,82 @@ impl CommandCooldowns {
         self.global.entry_count() as usize
     }
 
+    /// Clear all in-memory cooldown timestamps and notice suppression state for a chat.
+    pub fn clear_chat(&self, chat_id: i64) {
+        let user_keys: Vec<_> = self
+            .user
+            .iter()
+            .filter_map(|(k, _)| (k.0 == chat_id).then_some(*k))
+            .collect();
+        for key in user_keys {
+            self.user.invalidate(&key);
+        }
+        let user_notice_keys: Vec<_> = self
+            .user_notices
+            .iter()
+            .filter_map(|(k, _)| (k.0 == chat_id).then_some(*k))
+            .collect();
+        for key in user_notice_keys {
+            self.user_notices.invalidate(&key);
+        }
+        for cmd in BotCommand::ALL {
+            let bucket = cmd.cooldown_key();
+            self.global.invalidate(&(chat_id, bucket));
+            self.chat_notices.invalidate(&(chat_id, bucket));
+        }
+        self.run_pending_tasks();
+    }
+
+    /// Clear in-memory cooldown timestamps for one command (and its aliases) in a chat.
+    pub fn clear_command(&self, chat_id: i64, cmd: BotCommand) {
+        let bucket = cmd.cooldown_key();
+        let user_keys: Vec<_> = self
+            .user
+            .iter()
+            .filter_map(|(k, _)| (k.0 == chat_id && k.2 == bucket).then_some(*k))
+            .collect();
+        for key in user_keys {
+            self.user.invalidate(&key);
+        }
+        let user_notice_keys: Vec<_> = self
+            .user_notices
+            .iter()
+            .filter_map(|(k, _)| (k.0 == chat_id && k.2 == bucket).then_some(*k))
+            .collect();
+        for key in user_notice_keys {
+            self.user_notices.invalidate(&key);
+        }
+        self.global.invalidate(&(chat_id, bucket));
+        self.chat_notices.invalidate(&(chat_id, bucket));
+        self.run_pending_tasks();
+    }
+
+    /// Clear in-memory cooldown timestamps for one user in a chat (all commands or one command).
+    pub fn clear_user(&self, chat_id: i64, user_id: i64, cmd: Option<BotCommand>) {
+        match cmd {
+            Some(c) => {
+                let bucket = c.cooldown_key();
+                self.user.invalidate(&(chat_id, user_id, bucket));
+                self.user_notices.invalidate(&(chat_id, user_id, bucket));
+            }
+            None => {
+                for c in BotCommand::ALL {
+                    let bucket = c.cooldown_key();
+                    self.user.invalidate(&(chat_id, user_id, bucket));
+                    self.user_notices.invalidate(&(chat_id, user_id, bucket));
+                }
+            }
+        }
+        self.run_pending_tasks();
+    }
+
+    fn run_pending_tasks(&self) {
+        self.user.run_pending_tasks();
+        self.global.run_pending_tasks();
+        self.user_notices.run_pending_tasks();
+        self.chat_notices.run_pending_tasks();
+    }
+
     /// Check per-user and global (per-chat) cooldowns for `cmd` using global config + per-chat
     /// overrides. When allowed, records timestamps; when blocked, neither cooldown is extended and
     /// an anti-spam [`CooldownNoticeAction`] is chosen.
@@ -873,5 +949,84 @@ mod tests {
         assert!(!text.contains('—'), "must not contain em-dash: {text}");
         assert!(!text.contains('ё'), "must not contain yo: {text}");
         assert!(!text.contains("@vasya"), "must not ping username: {text}");
+    }
+
+    #[test]
+    fn clear_helpers_drop_active_timers_immediately() {
+        let cfg = CooldownsConfig::default();
+        let cooldowns = CommandCooldowns::new(&cfg);
+        let mut chat = ChatCooldownSettings {
+            user_secs: Some(60),
+            global_secs: Some(60),
+            ..Default::default()
+        };
+        let t0 = Instant::now();
+        assert!(
+            cooldowns
+                .check_and_record_at(&cfg, Some(&chat), -1001, 10, BotCommand::Anek, t0)
+                .is_ok()
+        );
+        assert!(
+            cooldowns
+                .check_and_record_at(&cfg, Some(&chat), -1001, 10, BotCommand::Help, t0)
+                .is_ok()
+        );
+        assert!(
+            cooldowns
+                .check_and_record_at(
+                    &cfg,
+                    Some(&chat),
+                    -1001,
+                    10,
+                    BotCommand::Anek,
+                    t0 + Duration::from_secs(5)
+                )
+                .is_err()
+        );
+
+        cooldowns.clear_command(-1001, BotCommand::Anek);
+        assert!(
+            cooldowns
+                .check_and_record_at(
+                    &cfg,
+                    Some(&chat),
+                    -1001,
+                    10,
+                    BotCommand::Anek,
+                    t0 + Duration::from_secs(5)
+                )
+                .is_ok()
+        );
+        assert!(
+            cooldowns
+                .check_and_record_at(
+                    &cfg,
+                    Some(&chat),
+                    -1001,
+                    10,
+                    BotCommand::Help,
+                    t0 + Duration::from_secs(5)
+                )
+                .is_err()
+        );
+
+        chat.global_secs = Some(0);
+        cooldowns.clear_user(-1001, 10, Some(BotCommand::Help));
+        assert!(
+            cooldowns
+                .check_and_record_at(
+                    &cfg,
+                    Some(&chat),
+                    -1001,
+                    10,
+                    BotCommand::Help,
+                    t0 + Duration::from_secs(6)
+                )
+                .is_ok()
+        );
+
+        cooldowns.clear_chat(-1001);
+        assert_eq!(cooldowns.user_entry_count(), 0);
+        assert_eq!(cooldowns.global_entry_count(), 0);
     }
 }

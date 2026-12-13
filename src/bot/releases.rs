@@ -13,6 +13,7 @@ use crate::features::text::escape_html;
 
 const CHANGELOG: &str = include_str!("../../CHANGELOG.md");
 const CHANGELOG_LINK: &str = "<a href=\"https://github.com/websanya/slovobot-pro/blob/main/CHANGELOG.md\">Полный список изменений</a>";
+const USER_NOTES_HEADING: &str = "### Для пользователей";
 
 fn version_parts(version: &str) -> Option<[i32; 3]> {
     let mut parts = version.split('.');
@@ -36,43 +37,119 @@ fn releases() -> impl Iterator<Item = (&'static str, &'static str)> {
     })
 }
 
-/// Inline Markdown of a changelog line: `code` spans become `<code>`, the rest is escaped.
+/// Inline Markdown of a changelog line: `` `code` `` becomes `<code>`, `[text](https://...)`
+/// becomes `<a href="...">text</a>`, relative links `[text](path)` render as plain `text`,
+/// and everything else is HTML-escaped.
 fn push_inline(reply: &mut String, text: &str) {
     let mut rest = text;
-    while let Some((before, after)) = rest.split_once('`')
-        && let Some((literal, tail)) = after.split_once('`')
-    {
-        reply.push_str(&escape_html(before));
-        reply.push_str("<code>");
-        reply.push_str(&escape_html(literal));
-        reply.push_str("</code>");
-        rest = tail;
+    while !rest.is_empty() {
+        let code_pos = rest.find('`');
+        let link_pos = rest.find('[');
+        if let Some(c) = code_pos
+            && link_pos.is_none_or(|l| c < l)
+        {
+            let (before, after_open) = rest.split_at(c);
+            let after_open = &after_open[1..];
+            if let Some((literal, tail)) = after_open.split_once('`') {
+                reply.push_str(&escape_html(before));
+                reply.push_str("<code>");
+                reply.push_str(&escape_html(literal));
+                reply.push_str("</code>");
+                rest = tail;
+            } else {
+                reply.push_str(&escape_html(before));
+                reply.push('`');
+                rest = after_open;
+            }
+        } else if let Some(l) = link_pos {
+            let (before, from_bracket) = rest.split_at(l);
+            if let Some((label, url, tail)) = parse_markdown_link(from_bracket) {
+                reply.push_str(&escape_html(before));
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    reply.push_str("<a href=\"");
+                    reply.push_str(&escape_html(url));
+                    reply.push_str("\">");
+                    reply.push_str(&escape_html(label));
+                    reply.push_str("</a>");
+                } else {
+                    reply.push_str(&escape_html(label));
+                }
+                rest = tail;
+            } else {
+                reply.push_str(&escape_html(before));
+                reply.push('[');
+                rest = &from_bracket[1..];
+            }
+        } else {
+            reply.push_str(&escape_html(rest));
+            return;
+        }
     }
-    reply.push_str(&escape_html(rest));
 }
 
-/// Compact notes for `/changelog`: the first five items, each cut to 120 characters.
-fn append_notes(reply: &mut String, notes: &str) {
-    for note in notes
+fn parse_markdown_link(s: &str) -> Option<(&str, &str, &str)> {
+    let rest = s.strip_prefix('[')?;
+    let (label, after_label) = rest.split_once("](")?;
+    if label.contains('[') || label.contains('\n') {
+        return None;
+    }
+    let (url, tail) = after_label.split_once(')')?;
+    if url.is_empty() || url.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((label, url, tail))
+}
+
+/// Extract the dedicated `### Для пользователей` subsection if present in a release entry.
+fn extract_user_notes(notes: &str) -> Option<&str> {
+    let mut in_section = false;
+    let mut start = None;
+    let mut offset = 0usize;
+    for line in notes.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if !in_section {
+            if trimmed == USER_NOTES_HEADING {
+                in_section = true;
+                start = Some(offset + line.len());
+            }
+        } else if trimmed.starts_with("### ") {
+            return start.map(|s| notes[s..offset].trim());
+        }
+        offset += line.len();
+    }
+    start.map(|s| notes[s..].trim())
+}
+
+fn append_bullets(reply: &mut String, source: &str, limit: usize) {
+    for note in source
         .lines()
         .filter_map(|line| line.strip_prefix("- "))
-        .take(5)
+        .take(limit)
     {
-        let mut chars = note.chars();
-        let note: String = chars.by_ref().take(120).collect();
-        let end = if chars.next().is_some() { "…" } else { "" };
         reply.push_str("• ");
-        push_inline(reply, &note);
-        reply.push_str(end);
+        push_inline(reply, note.trim());
         reply.push('\n');
     }
     reply.push('\n');
 }
 
-/// The whole CHANGELOG section of a release for its announcement post: `###` subheadings
-/// in bold, `- ` items as bullets, other text as is, single blank lines between blocks.
-/// `send_html` splits a section longer than one Telegram message.
+/// Compact user-facing notes for `/changelog`: renders the `### Для пользователей` subsection
+/// in full when available, or up to 5 bullets without mid-markup truncation for older releases.
+fn append_notes(reply: &mut String, notes: &str) {
+    match extract_user_notes(notes) {
+        Some(user_section) => append_bullets(reply, user_section, usize::MAX),
+        None => append_bullets(reply, notes, 5),
+    }
+}
+
+/// Release announcement notes: prefers the plain-language `### Для пользователей` subsection
+/// when present so chat members receive readable updates without internal engineering jargon;
+/// falls back to full structured notes for older entries without that subsection.
 fn append_release_notes(reply: &mut String, notes: &str) {
+    if let Some(user_section) = extract_user_notes(notes) {
+        append_bullets(reply, user_section, usize::MAX);
+        return;
+    }
     let mut started = false;
     let mut gap = false;
     for line in notes.lines().map(str::trim_end) {
@@ -103,8 +180,16 @@ fn append_release_notes(reply: &mut String, notes: &str) {
 }
 
 pub fn changelog_reply() -> String {
+    let current = current_version().ok();
     let mut reply = String::new();
-    for (version, notes) in releases().take(2) {
+    for (version, notes) in releases()
+        .filter(|(label, _)| {
+            current
+                .zip(version_parts(label))
+                .is_none_or(|(cur, ver)| ver <= cur)
+        })
+        .take(2)
+    {
         reply.push_str(&format!("<b>v{}</b>\n", escape_html(version)));
         append_notes(&mut reply, notes);
     }
@@ -313,20 +398,37 @@ pub async fn announce_releases(bot: &AppBot, state: &AppState) -> AppResult<bool
 
 #[cfg(test)]
 mod tests {
-    use super::{append_notes, append_release_notes};
+    use super::{
+        append_notes, append_release_notes, changelog_reply, extract_user_notes, releases,
+    };
 
     #[test]
-    fn release_notes_preserve_inline_code_and_escape_html() {
+    fn release_notes_preserve_inline_code_links_and_escape_html() {
         let mut reply = String::new();
-        append_notes(&mut reply, "- `/changelog_post` & <release>");
+        append_notes(
+            &mut reply,
+            "- `/changelog_post` & <release> [отчет](docs/LOADTEST_REPORT.md) и [сайт](https://example.com)",
+        );
         assert_eq!(
             reply,
-            "• <code>/changelog_post</code> &amp; &lt;release&gt;\n\n"
+            "• <code>/changelog_post</code> &amp; &lt;release&gt; отчет и <a href=\"https://example.com\">сайт</a>\n\n"
         );
     }
 
     #[test]
-    fn release_posts_keep_the_whole_section() {
+    fn release_posts_prefer_user_notes_subsection() {
+        let notes = "\n### Для пользователей\n\n- Пункт 1 с /cooldown.\n- Пункт 2.\n- Пункт 3.\n- Пункт 4.\n- Пункт 5.\n- Пункт 6.\n\n### Для разработчиков\n\n- Внутренняя миграция `0015`.\n";
+        let mut post = String::new();
+        append_release_notes(&mut post, notes);
+        assert_eq!(
+            post,
+            "• Пункт 1 с /cooldown.\n• Пункт 2.\n• Пункт 3.\n• Пункт 4.\n• Пункт 5.\n• Пункт 6.\n\n"
+        );
+        assert!(!post.contains("0015"));
+    }
+
+    #[test]
+    fn release_posts_keep_the_whole_section_for_legacy_entries() {
         let long = "длинный пункт ".repeat(20);
         let notes = format!(
             "\n### Добавлено\n\n- `/changelog` & <b>\n- {long}\n\n- третий\n- четвертый\n- пятый\n- шестой\nПросто строка.\n\n\n[1.0.0]: https://example.com\n"
@@ -341,5 +443,70 @@ mod tests {
             )
         );
         assert!(!reply.contains('…'));
+    }
+
+    #[test]
+    fn current_and_recent_changelog_entries_have_clean_user_notes() {
+        let current = env!("CARGO_PKG_VERSION");
+        let mut checked_current = false;
+        for (version, notes) in releases().take(3) {
+            let user = extract_user_notes(notes)
+                .unwrap_or_else(|| panic!("release v{version} must have `### Для пользователей`"));
+            let non_empty: Vec<&str> = user
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect();
+            for line in &non_empty {
+                assert!(
+                    line.starts_with("- "),
+                    "v{version} user notes must use `- ` bullets only: {line}"
+                );
+            }
+            let bullets: Vec<&str> = non_empty
+                .into_iter()
+                .filter_map(|line| line.strip_prefix("- "))
+                .collect();
+            assert!(
+                (1..=6).contains(&bullets.len()),
+                "v{version} user notes should have 1..=6 bullets"
+            );
+            for bullet in bullets {
+                assert!(
+                    bullet.chars().count() <= 180,
+                    "v{version} user bullet too long: {bullet}"
+                );
+                assert!(
+                    !bullet.contains('`'),
+                    "v{version} user bullet should avoid backticks so Telegram commands stay clickable: {bullet}"
+                );
+                assert!(
+                    !bullet.contains("]("),
+                    "v{version} user bullet should not contain raw markdown links: {bullet}"
+                );
+                assert!(
+                    !bullet.contains(['ё', 'Ё', '—']),
+                    "v{version} user bullet violates Russian typography rules: {bullet}"
+                );
+            }
+            if version == current {
+                checked_current = true;
+            }
+        }
+        assert!(
+            checked_current,
+            "CHANGELOG.md must contain an entry for CARGO_PKG_VERSION {current}"
+        );
+
+        let reply = changelog_reply();
+        assert!(reply.contains(&format!("<b>v{current}</b>")));
+        assert!(
+            !reply.contains('`'),
+            "raw backtick leaked into /changelog: {reply}"
+        );
+        assert!(
+            !reply.contains("]("),
+            "raw markdown link leaked into /changelog: {reply}"
+        );
     }
 }

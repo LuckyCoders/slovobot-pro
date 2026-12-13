@@ -417,7 +417,7 @@ pub fn format_anekdot_html(joke: &CachedJoke) -> String {
         .as_deref()
         .filter(|u| u.starts_with("https://"))
     {
-        Some(url) => format!("{escaped} <a href=\"{}\">.</a>", escape_html(url)),
+        Some(url) => format!("{escaped} <a href=\"{}\">↗</a>", escape_html(url)),
         None => escaped.into_owned(),
     }
 }
@@ -694,5 +694,24 @@ mod tests {
         cache.run_pending_tasks();
         assert_eq!(cache.entry_count(), 1);
         mock.finish().await;
+    }
+
+    #[test]
+    fn format_anekdot_html_uses_arrow_source_link() {
+        let with_url = CachedJoke {
+            id: 1,
+            body: "Шутка?".to_owned(),
+            source_url: Some("https://www.anekdot.ru/id/1/".to_owned()),
+        };
+        assert_eq!(
+            format_anekdot_html(&with_url),
+            "Шутка? <a href=\"https://www.anekdot.ru/id/1/\">↗</a>"
+        );
+        let without_url = CachedJoke {
+            id: 2,
+            body: "Шутка!".to_owned(),
+            source_url: None,
+        };
+        assert_eq!(format_anekdot_html(&without_url), "Шутка!");
     }
 }

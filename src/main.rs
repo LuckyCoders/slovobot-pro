@@ -155,7 +155,12 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         info!(api_url = %redact_proxy_url(api_url), "configuring custom Telegram Bot API URL");
         raw_bot = raw_bot.set_api_url(parsed);
     }
-    let bot: AppBot = raw_bot.throttle(ThrottleLimits::default());
+    // teloxide's default `messages_per_min_channel_or_supergroup` is 10, half of Telegram's
+    // actual 20/min supergroup limit; 18 leaves safety margin without throttling active chats early.
+    let bot: AppBot = raw_bot.throttle(ThrottleLimits {
+        messages_per_min_channel_or_supergroup: 18,
+        ..ThrottleLimits::default()
+    });
 
     // General HTTP client for anekdot.ru and Twemoji PNG fetching (direct by default; respects standard HTTPS_PROXY/NO_PROXY)
     let http = reqwest::Client::builder()

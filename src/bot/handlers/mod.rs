@@ -146,22 +146,16 @@ async fn get_cached_chat_cooldowns(
 }
 
 fn user_display_name(u: &teloxide::types::User) -> String {
-    match &u.last_name {
+    let base = match &u.last_name {
         Some(l) if !l.trim().is_empty() => format!("{} {}", u.first_name, l),
         _ => u.first_name.clone(),
-    }
-}
-
-fn user_mention(u: &teloxide::types::User) -> String {
-    match &u.username {
-        Some(un) if !un.trim().is_empty() => format!("@{un}"),
-        _ => user_display_name(u),
-    }
-}
-
-fn format_user_label(u: &teloxide::types::User) -> String {
-    match &u.username {
-        Some(un) if !un.trim().is_empty() => format!("{} [@{un}]", user_display_name(u)),
-        _ => user_display_name(u),
-    }
+    };
+    let clean = if !base.trim().is_empty() {
+        base
+    } else if let Some(un) = u.username.as_deref().filter(|un| !un.trim().is_empty()) {
+        un.to_owned()
+    } else {
+        format!("id:{}", u.id.0)
+    };
+    clean.replace('@', "＠")
 }

@@ -47,7 +47,7 @@ use crate::observability::record_span_error;
 
 use super::{
     get_cached_chat_cooldowns, get_cached_gif_enabled, get_cached_rep_triggers,
-    spawn_heavy_command, user_display_name, user_mention,
+    spawn_heavy_command, user_display_name,
 };
 
 const AI_UPSTREAM_ERROR_REPLIES: &[&str] = &[
@@ -133,30 +133,57 @@ async fn run_command(
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
             }
-            let text = if is_group {
-                &state.cfg.messages.group_help
+            if is_group {
+                send_html_with_collapse_title(
+                    bot,
+                    &state.metrics,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    &state.cfg.messages.group_help,
+                    None,
+                    collapse_thresholds(state),
+                )
+                .await?;
             } else {
-                &state.cfg.messages.private_help
-            };
-            send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), text).await?;
+                send_html(
+                    bot,
+                    &state.metrics,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    &state.cfg.messages.private_help,
+                )
+                .await?;
+            }
         }
         BotCommand::Service => {
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
             }
-            send_html(
-                bot,
-                &state.metrics,
-                chat_id,
-                thread_id,
-                Some(msg.id),
-                if is_group {
-                    &state.cfg.messages.group_service
-                } else {
-                    &state.cfg.messages.private_service
-                },
-            )
-            .await?;
+            if is_group {
+                send_html_with_collapse_title(
+                    bot,
+                    &state.metrics,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    &state.cfg.messages.group_service,
+                    None,
+                    collapse_thresholds(state),
+                )
+                .await?;
+            } else {
+                send_html(
+                    bot,
+                    &state.metrics,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    &state.cfg.messages.private_service,
+                )
+                .await?;
+            }
         }
         BotCommand::ChangelogPost | BotCommand::ChangelogStatus => {
             let text = if !is_group {
@@ -311,7 +338,7 @@ async fn run_command(
             let reply = match holder {
                 Some(uid) => {
                     let mention = match archive::get_user(state.db.pool(), uid).await? {
-                        Some(u) => u.mention_label(),
+                        Some(u) => u.safe_display_name(),
                         None => format!("id:{uid}"),
                     };
                     format!("Токсик чата: {} 🙊", escape_html(&mention))
@@ -1371,6 +1398,26 @@ async fn handle_cooldown_command(
             state
                 .chat_cooldowns
                 .insert(chat_id.0, Arc::new(updated.clone()));
+            match &edit_action {
+                CooldownCommandAction::ResetAll => {
+                    state.command_cooldowns.clear_chat(chat_id.0);
+                }
+                CooldownCommandAction::ResetCommand(target_cmd) => {
+                    state
+                        .command_cooldowns
+                        .clear_command(chat_id.0, *target_cmd);
+                }
+                CooldownCommandAction::ResetTargetUser {
+                    cmd: target_cmd, ..
+                } => {
+                    if let Some(target_uid) = resolved_target {
+                        state
+                            .command_cooldowns
+                            .clear_user(chat_id.0, target_uid, *target_cmd);
+                    }
+                }
+                _ => {}
+            }
             let labels = load_cooldown_user_labels(state, &updated).await?;
             let text = format_cooldown_settings(&state.cfg.cooldowns, &updated, &labels, true);
             send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), &text).await?;
@@ -1471,7 +1518,7 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
         }
     } else {
         let stat = db_stats::get_user_global_stats(state.db.pool(), user.id.0 as i64).await?;
-        let html = format_user_dm_me(&user_mention(user), &stat);
+        let html = format_user_dm_me(&user_display_name(user), &stat);
         send_html_with_collapse_title(
             bot,
             &state.metrics,
@@ -1544,14 +1591,14 @@ pub(super) async fn handle_toxic_nomination(
         toxic::ToxicNominationOutcome::Stolen { prev_toxic_id, .. } => {
             archive::get_user(state.db.pool(), *prev_toxic_id)
                 .await?
-                .map(|u| u.mention_label())
+                .map(|u| u.safe_display_name())
         }
         _ => None,
     };
 
     let reply = format_nomination_outcome(
-        &user_mention(actor),
-        &user_mention(target),
+        &user_display_name(actor),
+        &user_display_name(target),
         prev_mention.as_deref(),
         &outcome,
     );

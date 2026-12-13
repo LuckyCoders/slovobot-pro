@@ -17,17 +17,21 @@ pub struct UserRow {
 
 impl UserRow {
     pub fn display_name(&self) -> String {
-        match &self.last_name {
+        let base = match &self.last_name {
             Some(last) if !last.trim().is_empty() => format!("{} {}", self.first_name, last),
             _ => self.first_name.clone(),
+        };
+        if !base.trim().is_empty() {
+            base
+        } else if let Some(u) = self.username.as_deref().filter(|u| !u.trim().is_empty()) {
+            u.to_owned()
+        } else {
+            format!("id:{}", self.user_id)
         }
     }
 
-    pub fn mention_label(&self) -> String {
-        match &self.username {
-            Some(u) if !u.trim().is_empty() => format!("@{u}"),
-            _ => self.display_name(),
-        }
+    pub fn safe_display_name(&self) -> String {
+        self.display_name().replace('@', "＠")
     }
 }
 

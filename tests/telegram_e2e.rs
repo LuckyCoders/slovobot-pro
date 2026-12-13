@@ -2158,8 +2158,11 @@ async fn reputation_media_toxic_and_edited_nofuck() {
             .is_some_and(|s| s.contains("Ответьте на сообщение словом «Токсик»"))
     }));
     ctx.mock.take_requests();
-    ctx.send(reply(message(CHAT, 41, BOB, "Токсик"), original))
-        .await;
+    let mut bob_toxic = message(CHAT, 41, BOB, "Токсик");
+    bob_toxic["from"]["username"] = json!("bob_toxic_user");
+    let mut original_with_username = original;
+    original_with_username["from"]["username"] = json!("alice_toxic_user");
+    ctx.send(reply(bob_toxic, original_with_username)).await;
     let toxic: Option<i64> =
         sqlx::query_scalar("SELECT current_user_id FROM toxic_state WHERE chat_id = $1")
             .bind(CHAT)
@@ -2167,7 +2170,13 @@ async fn reputation_media_toxic_and_edited_nofuck() {
             .await
             .unwrap();
     assert_eq!(toxic, Some(ALICE));
-    assert!(!ctx.mock.requests("sendMessage").is_empty());
+    let toxic_notices = ctx.mock.requests("sendMessage");
+    assert!(!toxic_notices.is_empty());
+    let toxic_text = toxic_notices[0].fields["text"].as_str().unwrap();
+    assert!(
+        !toxic_text.contains('@'),
+        "toxic notice must not ping usernames: {toxic_text}"
+    );
 
     ctx.send(alice_message(50, "/nofuck_challenge")).await;
     assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
@@ -2188,6 +2197,7 @@ async fn reputation_media_toxic_and_edited_nofuck() {
     assert!(ctx.mock.requests("sendMessage").is_empty());
 
     let mut clean = alice_message(52, "Добрый день");
+    clean["from"]["username"] = json!("alice_nofuck_user");
     clean["date"] = json!(now);
     ctx.send(clean.clone()).await;
     let before = ctx
@@ -2203,11 +2213,11 @@ async fn reputation_media_toxic_and_edited_nofuck() {
     let responses = ctx.mock.requests("sendMessage");
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0].fields["chat_id"], CHAT);
+    let nofuck_text = responses[0].fields["text"].as_str().unwrap();
+    assert!(nofuck_text.contains("нарушил условия вызова"));
     assert!(
-        responses[0].fields["text"]
-            .as_str()
-            .unwrap()
-            .contains("нарушил условия вызова")
+        !nofuck_text.contains('@'),
+        "nofuck violation notice must not ping usernames: {nofuck_text}"
     );
     let dm_count = responses
         .iter()
@@ -2906,6 +2916,14 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
     // 9. Normal cooldown enforcement: standalone mention-free auto-deleted notice, silent repeat.
     ctx.mock.take_requests();
     ctx.send(message(GROUP, 21, USER_B, "/help")).await;
+    let help_msg = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        help_msg.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("<blockquote expandable>"),
+        "group /help should collapse into expandable blockquote"
+    );
     ctx.mock.take_requests();
     let mut spam = message(GROUP, 22, USER_B, "/help");
     spam["from"]["username"] = json!("user_b_nick");
@@ -2926,4 +2944,22 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
     ctx.send(message(GROUP, 23, USER_B, "/help")).await;
     ctx.drain().await;
     assert!(ctx.mock.take_requests().is_empty());
+
+    // 10. `/cooldown reset` must immediately clear active timers so re-enabling does not block.
+    ctx.send(message(GROUP, 24, ADMIN, "/cooldown reset")).await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 25, ADMIN, "/cooldown help 60"))
+        .await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 26, USER_B, "/help")).await;
+    ctx.drain().await;
+    let post_reset_help = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        post_reset_help.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Команды группы"),
+        "expected fresh /help after reset+re-enable, got: {}",
+        post_reset_help.fields["text"]
+    );
 }

@@ -30,6 +30,7 @@ fn invalidate_chat_caches(state: &AppState, chat_id: i64) {
     state.known_chats.invalidate(&chat_id);
     state.rep_triggers.invalidate(&chat_id);
     state.chat_cooldowns.invalidate(&chat_id);
+    state.command_cooldowns.clear_chat(chat_id);
     state.rating_enabled.invalidate(&chat_id);
     state.gif_enabled.invalidate(&chat_id);
     state.toxic_holders.invalidate(&chat_id);
