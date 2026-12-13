@@ -620,7 +620,7 @@ async fn full_postgres_integration_suite() {
             target_balance: 5,
             delta: 5,
             self_cost: 5,
-            cooldown_secs: 600,
+            cooldown_secs: 75,
         }
     ));
 
@@ -690,7 +690,7 @@ async fn full_postgres_integration_suite() {
             target_balance: 0,
             delta: -2,
             self_cost: 2,
-            cooldown_secs: 240,
+            cooldown_secs: 30,
         }
     ));
 
@@ -1560,6 +1560,7 @@ async fn full_postgres_integration_suite() {
     assert_eq!(stored_membership(pool, new_supergroup_id).await, membership);
     verify_message_edits(&bot, &state, chat_id, bob).await;
     verify_active_traffic_heals_membership(&bot, &state, chat_id, alice).await;
+    verify_word_stats_backfill(pool, chat_id, alice).await;
 }
 
 fn test_bot_state(db: &Database) -> (AppBot, AppState) {
@@ -2286,4 +2287,63 @@ async fn verify_active_traffic_heals_membership(
         .unwrap();
     assert_eq!(stored_membership(pool, chat_id).await.0, "active");
     assert!(state.active_nofuck.contains(&(chat_id, user_id)));
+}
+
+async fn verify_word_stats_backfill(pool: &PgPool, chat_id: i64, user_id: i64) {
+    // Pollute DM & user word tables as if pre-v1.1.1 rows existed, then run one-time backfill.
+    sqlx::query("DELETE FROM schema_maintenance")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO user_word_stats (user_id, word, cnt) VALUES ($1, 'мусорноеслово', 99) ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO word_stats (chat_id, user_id, word, cnt, last_used_at) VALUES ($1, $1, 'личноеслово', 5, NOW()) ON CONFLICT DO NOTHING",
+    )
+    .bind(user_id)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    assert!(
+        db_stats::backfill_word_stats_if_needed(pool, 4)
+            .await
+            .unwrap()
+    );
+    // Second startup call must be a no-op.
+    assert!(
+        !db_stats::backfill_word_stats_if_needed(pool, 4)
+            .await
+            .unwrap()
+    );
+
+    let user_words = db_stats::get_user_top_words(pool, user_id, 50)
+        .await
+        .unwrap();
+    assert!(user_words.iter().all(|w| w.word != "мусорноеслово"));
+    assert!(user_words.iter().all(|w| w.word != "личноеслово"));
+    let dm_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM word_stats WHERE chat_id > 0")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(dm_rows, 0);
+    let dm_counters: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM user_chat_counters WHERE chat_id > 0")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(dm_counters, 0);
+    let group_counted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND analytics_counted = TRUE",
+    )
+    .bind(chat_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(group_counted > 0);
 }

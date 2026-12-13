@@ -15,8 +15,9 @@ use crate::bot::quote_handler::{
     handle_quote_position, handle_quote_save, handle_sticker_top_command,
 };
 use crate::bot::telegram::{
-    EventNotice, is_group_chat, is_message_from_chat_admin, is_thread_not_found, send_chat_action,
-    send_event_notice, send_html, send_html_with_collapse_title,
+    CollapseThresholds, EventNotice, is_group_chat, is_message_from_chat_admin,
+    is_thread_not_found, send_chat_action, send_event_notice, send_html,
+    send_html_with_collapse_title,
 };
 use crate::bot::{AppBot, AppState, releases};
 use crate::db::archive;
@@ -174,6 +175,7 @@ async fn run_command(
                 Some(msg.id),
                 &releases::changelog_reply(),
                 Some("Последние релизы"),
+                collapse_thresholds(state),
             )
             .await?;
         }
@@ -214,6 +216,7 @@ async fn run_command(
                     Some(msg_id),
                     &format_chat_stat(&summary),
                     None,
+                    collapse_thresholds(&state_c),
                 )
                 .await?;
                 Ok(())
@@ -224,8 +227,8 @@ async fn run_command(
         }
         BotCommand::Top => {
             if is_group {
-                let words = db_stats::get_chat_top_words(state.db.pool(), chat_id.0, 100).await?;
-                let title = format!("Топ-100 слов чата {}", msg.chat.title().unwrap_or(""));
+                let words = db_stats::get_chat_top_words(state.db.pool(), chat_id.0, 20).await?;
+                let title = format!("Топ-20 слов чата {}", msg.chat.title().unwrap_or(""));
                 send_html_with_collapse_title(
                     bot,
                     &state.metrics,
@@ -234,19 +237,21 @@ async fn run_command(
                     Some(msg.id),
                     &format_top_words(&title, &words),
                     None,
+                    collapse_thresholds(state),
                 )
                 .await?;
             } else if let Some(user) = msg.from.as_ref() {
                 let words =
-                    db_stats::get_user_top_words(state.db.pool(), user.id.0 as i64, 100).await?;
+                    db_stats::get_user_top_words(state.db.pool(), user.id.0 as i64, 20).await?;
                 send_html_with_collapse_title(
                     bot,
                     &state.metrics,
                     chat_id,
                     None,
                     Some(msg.id),
-                    &format_top_words("Топ-100 ваших самых частых слов", &words),
+                    &format_top_words("Топ-20 ваших самых частых слов", &words),
                     None,
+                    collapse_thresholds(state),
                 )
                 .await?;
             }
@@ -369,6 +374,7 @@ async fn run_command(
                 Some(msg.id),
                 &text,
                 Some("Без мата"),
+                collapse_thresholds(state),
             )
             .await?;
         }
@@ -395,6 +401,7 @@ async fn run_command(
                 Some(msg.id),
                 &format_leaderboard(title, &entries),
                 None,
+                collapse_thresholds(state),
             )
             .await?;
         }
@@ -441,24 +448,9 @@ async fn run_command(
             }
             let enabled = nofuck::toggle_hardcore(state.db.pool(), chat_id.0).await?;
             let reply = if enabled {
-                "Хардкор-режим «Без мата» включён 💀 Мат в правке прерывает серию, даже если сообщение отправлено до её начала."
+                "Хардкор-режим «Без мата» включен 💀 Мат в правке прерывает серию, даже если сообщение отправлено до ее начала."
             } else {
-                "Хардкор-режим «Без мата» выключен. Правки сообщений, отправленных до начала серии, её не прерывают."
-            };
-            send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), reply).await?;
-        }
-        BotCommand::RatingMute => {
-            if !is_group {
-                return Ok(());
-            }
-            let Some(u) = msg.from.as_ref() else {
-                return Ok(());
-            };
-            let muted = rep::toggle_rating_mute(state.db.pool(), chat_id.0, u.id.0 as i64).await?;
-            let reply = if muted {
-                "Теперь бот не будет упоминать вас через @ при изменении репутации."
-            } else {
-                "Упоминания при изменении репутации снова включены."
+                "Хардкор-режим «Без мата» выключен. Правки сообщений, отправленных до начала серии, ее не прерывают."
             };
             send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), reply).await?;
         }
@@ -631,6 +623,7 @@ async fn run_command(
                     Some(msg_id),
                     &reply,
                     title,
+                    collapse_thresholds(&state_c),
                 )
                 .await?;
                 Ok(())
@@ -677,6 +670,7 @@ async fn run_command(
                             Some(msg_id),
                             &escape_html(&j),
                             Some("ИИ-анекдот"),
+                            collapse_thresholds(&state_c),
                         )
                         .await?;
                     }
@@ -1037,6 +1031,7 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
                     Some(msg.id),
                     &html,
                     Some("Моя статистика"),
+                    collapse_thresholds(state),
                 )
                 .await?;
             }
@@ -1063,10 +1058,18 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
             Some(msg.id),
             &html,
             Some("Моя статистика"),
+            collapse_thresholds(state),
         )
         .await?;
     }
     Ok(())
+}
+
+fn collapse_thresholds(state: &AppState) -> CollapseThresholds {
+    CollapseThresholds {
+        max_chars: state.cfg.telegram.collapse_max_chars,
+        max_lines: state.cfg.telegram.collapse_max_lines,
+    }
 }
 
 pub(super) async fn handle_toxic_nomination(

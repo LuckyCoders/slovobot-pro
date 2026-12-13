@@ -44,7 +44,9 @@ const LATIN_SAFE_EXACT: &[&str] = &[
     "ebay", "ebpf", "ebola", "ebony", "debian", "debug", "debate", "debut", "disable", "enable",
     "rebased", "reboot", "table", "public", "publish", "push", "build", "proxy", "script", "hub",
     "github", "hello", "hyper", "byte", "ruby", "python", "hue", "web", "pebble", "bubble", "stub",
-    "sub", "club", "pub", "cup", "hubs", "hu",
+    "sub", "club", "pub", "cup", "hubs", "hu", "hui", "hulu", "marchen", "arger", "bar", "uber",
+    "cafe", "naive", "resume", "base64", "sha256", "h264", "x86", "utf8", "ipv4", "ipv6", "mp4",
+    "k8s", "i18n", "l10n", "b2b", "7zip",
 ];
 const LATIN_SAFE_PREFIXES: &[&str] = &[
     "ebay", "ebpf", "ebola", "ebony", "debian", "debug", "debat", "debut", "publish",
@@ -79,21 +81,63 @@ static MAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
 
 static LATIN_MAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
     RegexSet::new([
-        r"^(?:na|po|pa|za|ni|ne|o|a)?k?hu(?:y[a-z]*|i(?:lo|nya|n[a-z]*))$",
-        r"^(?:(?:na|po|pa|o|a)k?|k)hui$",
-        r"^(?:o|a)hue[a-z]*$",
+        r"^(?:na|po|pa|za|ni|ne|o|a)?(?:kh|h|x)u(?:y[a-z]*|i(?:lo|nya|n[a-z]*))$",
+        r"^(?:(?:na|po|pa|o|a)(?:kh|h|x)?|kh|x)ui$",
+        r"^(?:na|po|pa|o|a)?xy[iu][a-z]*$",
+        r"^(?:o|a)(?:h|x)ue[a-z]*$",
+        r"^(?:k?h|x)uli[a-z]*$",
         r"^(?:o|a|za|na|po|pri|pro|pere|pod|vy|raz|ras|s|u)?p[ie]zd[a-z]*$",
-        r"^bl(?:ya|ia)(?:[dt][a-z]*)?$",
-        r"^(?:vy|za|na|o|ob|ot|pere|po|pod|pri|pro|raz|ras|s|u)bl(?:ya|ia)d[a-z]*$",
-        r"^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)?[yj']?eb(?:at[a-z]*|al[a-z]*|an[a-z]*|ash[a-z]*|uch[a-z]*|lan[a-z]*|lo|la|ut|is|ys|et|esh)$",
-        r"^pid[oa]r[a-z]*$",
+        r"^bl(?:ya|ia|ja)(?:[dt][a-z]*)?$",
+        r"^(?:vy|za|na|o|ob|ot|pere|po|pod|pri|pro|raz|ras|s|u)bl(?:ya|ia|ja)d[a-z]*$",
+        r"^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)[yj']?eb$",
+        r"^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)?[yj']?eb(?:at[a-z]*|al[a-z]*|an[a-z]*|ash[a-z]*|uch[a-z]*|lan[a-z]*|nut[a-z]*|nu[a-z]*|lo|la|ut|is|ys|et|esh)$",
+        r"^(?:ras|za|o)?pid[oa]?r[a-z]*$",
+        r"^pederast[a-z]*$",
         r"^g[ao]ndon[a-z]*$",
         r"^mud(?:ak|il|lo|ozvon)[a-z]*$",
         r"^zalup[a-z]*$",
-        r"^shl(?:yu|iu|u)kh[a-z]*$",
+        r"^shl(?:yu|iu|u)(?:kh|h)[a-z]*$",
     ])
     .expect("valid transliterated profanity regex set")
 });
+
+static PI_TAIL_CYR_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"^зд[аяеиоуыюцн][а-я]*$",
+        r"^сд(?:а$|ец|еж|и[тшл]|ю[кшл])[а-я]*$",
+        r"^стец[а-я]*$",
+        r"^д(?:ор(?:$|а$|у$|ы$|е$|ом$|ов$|ам$|ах$|ами$|ас|аз|ок|ня|ск|ил|ик)|ар(?:$|а$|у$|ы$|е$|ом$|ов$|ам$|ах$|ами$|ас|аз|ок|ня|ск|ил)|рас|рил)[а-я]*$",
+    ])
+    .expect("valid pi-prefix cyrillic tail regex")
+});
+
+static PI_TAIL_LATIN_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
+    RegexSet::new([
+        r"^zd[aeiouyc][a-z]*$",
+        r"^s(?:dec|dets|dezh|tec|tets)[a-z]*$",
+        r"^d(?:or(?:$|a$|u$|y$|e$|om$|ov$|am$|ah$|akh$|as|az|ok|nya|sk|il|ik)|ar(?:$|a$|u$|y$|e$|om$|ov$|am$|ah$|akh$|as|az|ok|nya|sk|il)|ras|ril)[a-z]*$",
+    ])
+    .expect("valid pi-prefix latin tail regex")
+});
+
+const PI_SAFE_LATIN_EXACT: &[&str] = &[
+    "door", "doors", "dork", "dorks", "dark", "dare", "dares", "dart", "darts", "dear", "deer",
+    "dora",
+];
+
+const PI_SAFE_CYR_PREFIXES: &[&str] = &["здан", "здесь", "здор"];
+const PI_SAFE_SPLIT_CYR_EXACT: &[&str] = &[
+    "дар",
+    "дара",
+    "дару",
+    "дары",
+    "даре",
+    "даром",
+    "даров",
+    "дарам",
+    "дарах",
+    "дарами",
+];
 
 static MASKED_MAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
     RegexSet::new([
@@ -138,16 +182,23 @@ pub fn contains_profanity(text: &str, skip_byte_ranges: &[(usize, usize)]) -> bo
 
         run.clear();
         for segment in stripped.split(MASKED_BOUNDARY) {
+            let mut prev_was_pi = false;
             for raw in segment
                 .split(|c: char| c.is_whitespace() || c == '\u{2800}')
                 .filter(|s| !s.is_empty())
             {
                 if is_url_or_mention(raw) {
+                    prev_was_pi = false;
                     if run.flush(candidate) {
                         return true;
                     }
                     continue;
                 }
+
+                if prev_was_pi && check_pi_tail(raw, candidate, true) {
+                    return true;
+                }
+                prev_was_pi = is_standalone_pi_number(raw);
 
                 if check_token(raw, candidate) {
                     return true;
@@ -380,6 +431,59 @@ fn is_cyrillic(c: char) -> bool {
     matches!(c, '\u{0400}'..='\u{052F}' | '\u{1C80}'..='\u{1C8F}' | '\u{A640}'..='\u{A69F}')
 }
 
+/// Canonical precomposed diacritic folding (UAX #15 subset) for Cyrillic and Latin
+/// lookalikes such as iOS long-press vowels, preserving `й` intact and mapping `ё -> е`.
+fn fold_diacritic(c: char) -> char {
+    match c {
+        // Precomposed Cyrillic diacritics (preserving `й`)
+        'ӑ' | 'ӓ' | 'ӕ' => 'а',
+        'ѐ' | 'ӗ' | 'ё' | 'є' => 'е',
+        'ѝ' | 'ӣ' | 'ӥ' | 'і' | 'ї' => 'и',
+        'ӧ' | 'ө' | 'ӫ' => 'о',
+        'ӯ' | 'ӱ' | 'ӳ' | 'ў' => 'у',
+        'ӹ' => 'ы',
+        'ӭ' => 'э',
+        'җ' | 'ӂ' | 'ӝ' => 'ж',
+        'ӟ' => 'з',
+        'қ' | 'ҝ' | 'ҡ' | 'ҟ' => 'к',
+        'ң' | 'ӈ' => 'н',
+        'ҳ' => 'х',
+        // Precomposed Latin diacritics
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' => 's',
+        'ţ' | 'ť' | 'ŧ' => 't',
+        'ź' | 'ż' | 'ž' => 'z',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'ķ' => 'k',
+        'ŵ' => 'w',
+        _ => c,
+    }
+}
+
+fn map_latin_leet(c: char) -> char {
+    match c {
+        '0' => 'o',
+        '1' | '!' | '|' => 'i',
+        '2' | '3' => 'z',
+        '4' | '@' => 'a',
+        '5' | '$' => 's',
+        '6' | '8' => 'b',
+        '7' => 't',
+        _ => c,
+    }
+}
+
 fn map_cyrillic_visual(c: char) -> char {
     match c {
         'R' => 'я',
@@ -390,22 +494,182 @@ fn map_cyrillic_visual(c: char) -> char {
         'α' | 'a' | '@' | 'ә' => 'а',
         'o' | '0' | 'ο' | 'ө' => 'о',
         'p' | 'ρ' => 'р',
-        'c' | 'ς' | 'ҫ' | 's' | '$' => 'с',
+        'c' | 'ς' | 'ҫ' | 's' | '$' | '5' => 'с',
         'x' | 'χ' | 'ҳ' => 'х',
         'k' | 'κ' | 'қ' => 'к',
         'm' | 'μ' => 'м',
         'h' | 'η' | 'һ' => 'н',
-        't' | 'τ' => 'т',
+        't' | 'τ' | '7' => 'т',
         'b' | '6' | 'β' => 'б',
+        'l' | 'ⅼ' => 'л',
         'n' => 'п',
         'd' => 'д',
-        'z' | '3' | 'ѕ' => 'з',
-        'v' => 'в',
+        'z' | '2' | '3' | 'ѕ' => 'з',
+        'v' | '8' => 'в',
         'w' => 'ш',
         '9' => 'я',
         '4' => 'ч',
         _ => c,
     }
+}
+
+fn map_cyrillic_visual_alt(c: char) -> char {
+    match c {
+        'u' => 'у',
+        'y' | 'j' | 'ј' => 'й',
+        '4' => 'а',
+        '8' => 'б',
+        '$' | 's' | '5' => 'з',
+        'b' => 'ь',
+        _ => map_cyrillic_visual(c),
+    }
+}
+
+fn is_standalone_pi_number(raw: &str) -> bool {
+    let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ',');
+    matches!(trimmed, "3.14" | "3,14" | "3.1415" | "3,1415")
+}
+
+fn is_safe_pi_cyr_tail(word: &str, split_token: bool) -> bool {
+    if PI_SAFE_CYR_PREFIXES.iter().any(|p| word.starts_with(p)) {
+        return true;
+    }
+    split_token && PI_SAFE_SPLIT_CYR_EXACT.contains(&word)
+}
+
+fn check_pi_tail(raw: &str, scratch: &mut CandidateScratch, split_token: bool) -> bool {
+    let trimmed = raw.trim_matches(|c: char| !fold_fancy_char(c).is_alphanumeric());
+    if trimmed.len() < 2 {
+        return false;
+    }
+    scratch.lowered.clear();
+    for c in trimmed.chars().map(fold_fancy_char) {
+        for lc in c.to_lowercase() {
+            scratch.lowered.push(fold_diacritic(lc));
+        }
+    }
+    let has_cyr = scratch.lowered.chars().any(is_cyrillic);
+    if has_cyr {
+        scratch.mapped.clear();
+        for c in scratch.lowered.chars() {
+            let ch = map_cyrillic_visual(c);
+            if is_cyrillic(ch) {
+                scratch.mapped.push(ch);
+            } else if c.is_alphanumeric() {
+                return false;
+            }
+        }
+        return matches_variants(
+            &scratch.mapped,
+            &mut scratch.collapsed1,
+            &mut scratch.collapsed2,
+            |w| !is_safe_pi_cyr_tail(w, split_token) && PI_TAIL_CYR_REGEX_SET.is_match(w),
+        );
+    }
+    scratch.mapped.clear();
+    for c in scratch.lowered.chars() {
+        let ch = map_latin_leet(c);
+        if ch.is_ascii_lowercase() {
+            scratch.mapped.push(ch);
+        } else if c.is_alphanumeric() {
+            return false;
+        }
+    }
+    if PI_SAFE_LATIN_EXACT.contains(&scratch.mapped.as_str()) {
+        return false;
+    }
+    matches_variants(
+        &scratch.mapped,
+        &mut scratch.collapsed1,
+        &mut scratch.collapsed2,
+        |w| PI_TAIL_LATIN_REGEX_SET.is_match(w),
+    )
+}
+
+fn check_pi_decimal_prefix(raw: &str, scratch: &mut CandidateScratch) -> bool {
+    let trimmed = raw.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != ',');
+    let Some(pi_idx) = trimmed.find("3.14").or_else(|| trimmed.find("3,14")) else {
+        return false;
+    };
+    let prefix = &trimmed[..pi_idx];
+    let after_pi = &trimmed[pi_idx + 4..];
+    // Skip optional extra digits of pi (e.g. 3.14159) only when followed by a letter tail.
+    let tail = after_pi.trim_start_matches(|c: char| c.is_ascii_digit());
+    if tail.len() < 2 || tail.starts_with('.') || tail.starts_with(',') {
+        return false;
+    }
+    if !prefix.is_empty() {
+        let tail_has_cyr = tail
+            .chars()
+            .map(fold_fancy_char)
+            .flat_map(char::to_lowercase)
+            .map(fold_diacritic)
+            .any(is_cyrillic);
+        let valid_prefix = if tail_has_cyr {
+            let pref_lower: String = prefix
+                .chars()
+                .map(fold_fancy_char)
+                .flat_map(char::to_lowercase)
+                .map(fold_diacritic)
+                .map(map_cyrillic_visual)
+                .collect();
+            matches!(
+                pref_lower.as_str(),
+                "о" | "а"
+                    | "об"
+                    | "от"
+                    | "до"
+                    | "за"
+                    | "на"
+                    | "по"
+                    | "при"
+                    | "про"
+                    | "пере"
+                    | "под"
+                    | "вы"
+                    | "вз"
+                    | "раз"
+                    | "рас"
+                    | "с"
+                    | "у"
+                    | "не"
+                    | "ни"
+                    | "в"
+            )
+        } else {
+            let pref_lower: String = prefix
+                .chars()
+                .map(fold_fancy_char)
+                .flat_map(char::to_lowercase)
+                .map(fold_diacritic)
+                .collect();
+            matches!(
+                pref_lower.as_str(),
+                "o" | "a"
+                    | "ob"
+                    | "ot"
+                    | "do"
+                    | "za"
+                    | "na"
+                    | "po"
+                    | "pri"
+                    | "pro"
+                    | "pere"
+                    | "pod"
+                    | "vy"
+                    | "raz"
+                    | "ras"
+                    | "s"
+                    | "u"
+                    | "ne"
+                    | "ni"
+            )
+        };
+        if !valid_prefix {
+            return false;
+        }
+    }
+    check_pi_tail(tail, scratch, false)
 }
 
 fn is_candidate_char(c: char) -> bool {
@@ -438,6 +702,9 @@ fn matches_mat(word: &str, has_cyrillic: bool) -> bool {
 }
 
 fn check_token(raw: &str, scratch: &mut CandidateScratch) -> bool {
+    if check_pi_decimal_prefix(raw, scratch) {
+        return true;
+    }
     if check_candidate(raw, scratch) {
         return true;
     }
@@ -459,12 +726,18 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> bool {
     }
     let token = token.trim_matches(|c: char| !fold_fancy_char(c).is_alphanumeric());
     let has_cyrillic = token.chars().any(is_cyrillic);
+    let mut has_umlaut_a = false;
     scratch.lowered.clear();
     for c in token.chars().map(fold_fancy_char) {
         if c == 'R' && has_cyrillic {
             scratch.lowered.push(c);
         } else {
-            scratch.lowered.extend(c.to_lowercase());
+            for lc in c.to_lowercase() {
+                if matches!(lc, 'ä' | 'ӓ') {
+                    has_umlaut_a = true;
+                }
+                scratch.lowered.push(fold_diacritic(lc));
+            }
         }
     }
     let lowered = &scratch.lowered;
@@ -473,21 +746,18 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> bool {
     }
 
     if !has_cyrillic {
-        let latin = if let Some(tail) = lowered.strip_prefix("6l") {
-            scratch.mapped.clear();
-            scratch.mapped.push_str("bl");
-            scratch.mapped.push_str(tail);
-            scratch.mapped.as_str()
-        } else {
-            lowered
-        };
-        let pure_latin = latin.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'');
+        let has_leet = lowered
+            .chars()
+            .any(|c| c.is_ascii_digit() || matches!(c, '@' | '!' | '|' | '$'));
+        let pure_latin = lowered
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'\'');
         if pure_latin {
-            if safe_latin(latin) {
+            if safe_latin(lowered) {
                 return false;
             }
             if matches_variants(
-                latin,
+                lowered,
                 &mut scratch.collapsed1,
                 &mut scratch.collapsed2,
                 |word| !safe_latin(word) && LATIN_MAT_REGEX_SET.is_match(word),
@@ -501,6 +771,35 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> bool {
                 .is_some_and(|middle| !middle.is_empty() && middle.bytes().all(|b| b == b'y'))
             {
                 return false;
+            }
+        } else if has_leet && !safe_latin(lowered) {
+            // Try Latin leetspeak normalization (e.g., p1zd4, p!zdec, 6lya7, e64t, g0nd0n).
+            scratch.mapped.clear();
+            let mut all_latin = true;
+            for c in lowered.chars() {
+                if is_wildcard(c) {
+                    all_latin = false;
+                    break;
+                }
+                let ch = map_latin_leet(c);
+                if ch.is_ascii_lowercase() || ch == '\'' {
+                    scratch.mapped.push(ch);
+                } else if c.is_alphanumeric() {
+                    all_latin = false;
+                    break;
+                }
+            }
+            if all_latin
+                && !scratch.mapped.is_empty()
+                && !safe_latin(&scratch.mapped)
+                && matches_variants(
+                    &scratch.mapped,
+                    &mut scratch.collapsed1,
+                    &mut scratch.collapsed2,
+                    |word| !safe_latin(word) && LATIN_MAT_REGEX_SET.is_match(word),
+                )
+            {
+                return true;
             }
         }
     }
@@ -538,31 +837,88 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> bool {
         return true;
     }
 
-    if has_cyrillic {
-        for (from, to) in [('u', 'у'), ('4', 'а'), ('$', 'з'), ('s', 'з')] {
-            if lowered.contains(from) {
-                mapped.clear();
-                mapped.extend(
-                    lowered
-                        .chars()
-                        .map(|c| {
-                            if c == from {
-                                to
-                            } else {
-                                map_cyrillic_visual(c)
-                            }
-                        })
-                        .filter(|&c| is_cyrillic(c)),
-                );
-                if matches_variants(
-                    mapped,
-                    &mut scratch.collapsed1,
-                    &mut scratch.collapsed2,
-                    |word| matches_mat(word, true),
-                ) {
-                    return true;
+    // In mixed/Cyrillic tokens with `ä`/`ӓ` (e.g. `блä`, `блäть`), also test `ä -> я`.
+    if has_cyrillic && has_umlaut_a {
+        mapped.clear();
+        for c in token.chars().map(fold_fancy_char) {
+            if c == 'R' {
+                mapped.push('я');
+                continue;
+            }
+            for lc in c.to_lowercase() {
+                let ch = if matches!(lc, 'ä' | 'ӓ') {
+                    'я'
+                } else {
+                    map_cyrillic_visual(fold_diacritic(lc))
+                };
+                if is_cyrillic(ch) {
+                    mapped.push(ch);
                 }
             }
+        }
+        if matches_variants(
+            mapped,
+            &mut scratch.collapsed1,
+            &mut scratch.collapsed2,
+            |word| matches_mat(word, true),
+        ) {
+            return true;
+        }
+    }
+
+    // Disambiguate ambiguous leet/visual chars individually and together.
+    let mut any_ambiguous = false;
+    for (from, to) in [
+        ('u', 'у'),
+        ('y', 'й'),
+        ('j', 'й'),
+        ('4', 'а'),
+        ('8', 'б'),
+        ('$', 'з'),
+        ('s', 'з'),
+        ('5', 'з'),
+        ('b', 'ь'),
+    ] {
+        if lowered.contains(from) {
+            any_ambiguous = true;
+            mapped.clear();
+            mapped.extend(
+                lowered
+                    .chars()
+                    .map(|c| {
+                        if c == from {
+                            to
+                        } else {
+                            map_cyrillic_visual(c)
+                        }
+                    })
+                    .filter(|&c| is_cyrillic(c)),
+            );
+            if matches_variants(
+                mapped,
+                &mut scratch.collapsed1,
+                &mut scratch.collapsed2,
+                |word| matches_mat(word, has_cyrillic),
+            ) {
+                return true;
+            }
+        }
+    }
+    if any_ambiguous {
+        mapped.clear();
+        mapped.extend(
+            lowered
+                .chars()
+                .map(map_cyrillic_visual_alt)
+                .filter(|&c| is_cyrillic(c)),
+        );
+        if matches_variants(
+            mapped,
+            &mut scratch.collapsed1,
+            &mut scratch.collapsed2,
+            |word| matches_mat(word, has_cyrillic),
+        ) {
+            return true;
         }
     }
     false
@@ -689,6 +1045,73 @@ mod tests {
             "еб",
             "паxуй",
             "пистец",
+            // Issue #24: precomposed & decomposed Cyrillic/Latin diacritics
+            "пиздӑ",
+            "пиздӓ",
+            "ПИЗДӒ!",
+            "пизда\u{0306}",
+            "пизда\u{0308}",
+            "пизда\u{0304}",
+            "бля\u{0301}",
+            "блä",
+            "блäть",
+            "БЛÄТЬ!",
+            "пиздä",
+            "blyát",
+            "pízděc",
+            "náhuy",
+            "pídor",
+            // Issue #24: mixed letters & full leetspeak digits
+            "бlя",
+            "бlять",
+            "шlюха",
+            "заlупа",
+            "хуy",
+            "хuy",
+            "нахуy",
+            "p1zd4",
+            "n1zd4",
+            "p!zdec",
+            "e64t",
+            "e8at",
+            "6lya7",
+            "бля7ь",
+            "е8ать",
+            "8ля",
+            "пи2дец",
+            "пи5дец",
+            "ебу4ий",
+            "g0nd0n",
+            "3alupa",
+            "xuy",
+            "xui",
+            "xyi",
+            "blja",
+            "bljat",
+            "zaeb",
+            "ebnut",
+            "huli",
+            "khuli",
+            "pidr",
+            "pidrila",
+            "shluha",
+            // Issue #24: 3.14 decimal prefix replacing "пи"
+            "3.14зда",
+            "3.14здец",
+            "3.14дор",
+            "3.14дарас",
+            "3.14даром",
+            "3.14дрила",
+            "3,14зда",
+            "3.1415здец",
+            "о3.14зденеть",
+            "3.14 здец",
+            "3.14 зда",
+            "3.14 дор",
+            "3.14 стец",
+            "3.14zda",
+            "3.14zdec",
+            "3.14dor",
         ];
         for s in obfuscated {
             assert!(contains_profanity(s, &[]), "missed {s:?}");
@@ -733,6 +1156,33 @@ mod tests {
             "х /command у й",
             "х \u{001E} у й",
             "х . у й",
+            // Issue #24 negative corpus: decimals, versions, tech tokens, foreign diacritics, URLs/mentions
+            "3.14",
+            "3.14159",
+            "3,14",
+            "3.14м",
+            "3.14 кг",
+            "3.14 метра и 3,14 рубля",
+            "3.14 здесь",
+            "3.14 здания",
+            "3.14 здоровый",
+            "3.14 сдал",
+            "3.14 сделал",
+            "3.14 дороже",
+            "3.14 друга",
+            "3.14 дерева",
+            "3.14 даром",
+            "3.14 door",
+            "3.14 drop",
+            "3.14 dark",
+            "v3.14drop",
+            "v3.14.2",
+            "Python 3.14.0 релиз",
+            "1.1.0 2026-12-13 1080p 4k 64bit",
+            "base64 sha256 h264 x86_64 utf8 ipv4 ipv6 mp4 k8s i18n l10n b2b 7zip",
+            "Märchen Ärger über café naïve résumé Müller José Björk",
+            "https://3.14zda.example/path @3.14dor_bot",
+            "hulu",
         ];
         for s in safe_sentences {
             assert!(

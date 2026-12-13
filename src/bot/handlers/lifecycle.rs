@@ -203,7 +203,7 @@ async fn retry_bot_membership(state: &AppState, chat_id: i64, seq: Option<u64>) 
     Ok(())
 }
 
-pub(super) async fn handle_chat_migration(
+pub(crate) async fn handle_chat_migration(
     state: &AppState,
     old_chat_id: i64,
     new_chat_id: i64,

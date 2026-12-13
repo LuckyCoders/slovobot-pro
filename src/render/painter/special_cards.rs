@@ -13,7 +13,7 @@ use crate::render::cards::{
     draw_voice_waveform, format_file_size, format_media_duration, rounded_rect_path,
 };
 
-use super::chrome::draw_avatar;
+use super::chrome::{draw_avatar, fill_clipped_accent_bar};
 use super::text::{
     STYLE_BOLD, attrs_from_style, build_plain_emoji_spans, draw_text_buffer, make_plain_buffer,
     measure_buffer_width, truncate_single_line,
@@ -935,13 +935,16 @@ pub(super) fn draw_special_card(
             ..
         } => {
             draw_subcard(pixmap, x, y, avail_w, *card_h);
-            if let Some(bar) = rounded_rect_path(x, y, 3.5 * s, *card_h, 2.0 * s, 0.0, 0.0, 2.0 * s)
-            {
-                let mut bp = Paint::default();
-                bp.set_color_rgba8(accent.0, accent.1, accent.2, 235);
-                bp.anti_alias = true;
-                pixmap.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), None);
-            }
+            fill_clipped_accent_bar(
+                pixmap,
+                x,
+                y,
+                avail_w,
+                *card_h,
+                10.0 * s,
+                3.5 * s,
+                (accent.0, accent.1, accent.2, 235),
+            );
             let ix = x + 11.0 * s;
             draw_text_buffer(
                 pixmap,

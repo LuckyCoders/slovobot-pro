@@ -36,7 +36,6 @@ const RU_STOP_WORDS: &[&str] = &[
     "какой",
     "когда",
     "конечно",
-    "котор",
     "которая",
     "которое",
     "которые",
@@ -84,6 +83,40 @@ const RU_STOP_WORDS: &[&str] = &[
     "эту",
 ];
 
+fn is_skipped_token(raw_part: &str) -> bool {
+    let trimmed = raw_part.trim_matches(|c: char| {
+        matches!(
+            c,
+            '(' | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '<'
+                | '>'
+                | '"'
+                | '\''
+                | '«'
+                | '»'
+                | ','
+                | ';'
+                | ':'
+                | '!'
+                | '?'
+        )
+    });
+    if trimmed.is_empty() || trimmed.starts_with('/') || trimmed.starts_with('@') {
+        return true;
+    }
+    let lower = trimmed.as_bytes();
+    let starts_ci = |prefix: &[u8]| {
+        lower
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
+    starts_ci(b"http://") || starts_ci(b"https://") || starts_ci(b"www.") || starts_ci(b"t.me/")
+}
+
 /// Tokenize text into normalized word counts (sorted BTreeMap for deadlock-free Postgres upserts).
 pub fn tokenize_words(text: &str, min_word_len: usize) -> (BTreeMap<String, i64>, i64) {
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
@@ -91,13 +124,7 @@ pub fn tokenize_words(text: &str, min_word_len: usize) -> (BTreeMap<String, i64>
     let mut normalized = String::with_capacity(48);
 
     for raw_part in text.split_whitespace() {
-        if raw_part.is_empty()
-            || raw_part.starts_with('/')
-            || raw_part.starts_with('@')
-            || raw_part.starts_with("http://")
-            || raw_part.starts_with("https://")
-            || raw_part.starts_with("t.me/")
-        {
+        if raw_part.is_empty() || is_skipped_token(raw_part) {
             continue;
         }
 
@@ -144,6 +171,25 @@ pub fn tokenize_words(text: &str, min_word_len: usize) -> (BTreeMap<String, i64>
     }
 
     (counts, total_words)
+}
+
+/// Extract normalized word frequencies, total words, character count, emoji count, and slash-command flag.
+pub fn extract_text_stats(
+    text: Option<&str>,
+    min_word_len: usize,
+) -> (BTreeMap<String, i64>, i64, i64, i64, bool) {
+    match text {
+        Some(t) => {
+            let is_cmd = t.trim_start().starts_with('/');
+            let (toks, wc) = if is_cmd {
+                (BTreeMap::new(), 0)
+            } else {
+                tokenize_words(t, min_word_len)
+            };
+            (toks, wc, t.chars().count() as i64, count_emojis(t), is_cmd)
+        }
+        None => (BTreeMap::new(), 0, 0, 0, false),
+    }
 }
 
 /// Count Unicode emoji graphemes in a message.
@@ -238,22 +284,27 @@ pub fn format_ru_duration(secs: i64) -> String {
 pub fn format_ru_duration_accusative(secs: i64) -> String {
     let secs = secs.max(0);
     if secs < 60 {
-        return format!(
-            "{} {}",
-            secs.max(1),
-            plural_ru(secs.max(1), "секунду", "секунды", "секунд")
-        );
+        let s = secs.max(1);
+        return format!("{s} {}", plural_ru(s, "секунду", "секунды", "секунд"));
     }
     let mins = secs / 60;
+    let rem_secs = secs % 60;
     if mins < 60 {
-        return format!("{} {}", mins, plural_ru(mins, "минуту", "минуты", "минут"));
+        let min_part = format!("{mins} {}", plural_ru(mins, "минуту", "минуты", "минут"));
+        if rem_secs == 0 {
+            return min_part;
+        }
+        return format!(
+            "{min_part} {rem_secs} {}",
+            plural_ru(rem_secs, "секунду", "секунды", "секунд")
+        );
     }
     let hours = mins / 60;
     if hours < 24 {
-        return format!("{} {}", hours, plural_ru(hours, "час", "часа", "часов"));
+        return format!("{hours} {}", plural_ru(hours, "час", "часа", "часов"));
     }
     let days = hours / 24;
-    format!("{} {}", days, plural_ru(days, "день", "дня", "дней"))
+    format!("{days} {}", plural_ru(days, "день", "дня", "дней"))
 }
 
 pub fn format_number(n: i64) -> String {
@@ -312,7 +363,7 @@ mod tests {
     #[test]
     fn tokenizes_russian_and_skips_urls_commands() {
         let (map, total) = tokenize_words(
-            "/stat Привет, привет! https://example.com @user Ёлка ёлка — супер-код",
+            "/stat Привет, привет! (https://example.com) (@user) www.site.ru Ёлка ёлка — супер-код",
             4,
         );
         assert_eq!(map.get("привет"), Some(&2));
@@ -320,6 +371,8 @@ mod tests {
         assert_eq!(map.get("супер-код"), Some(&1));
         assert!(!map.contains_key("stat"));
         assert!(!map.contains_key("user"));
+        assert!(!map.contains_key("example"));
+        assert!(!map.contains_key("site"));
         assert!(total >= 5);
     }
 
@@ -335,6 +388,10 @@ mod tests {
         assert_eq!(format_ru_duration(300), "5 минут");
         assert_eq!(format_ru_duration(4 * 86_400), "4 дня");
         assert_eq!(format_ru_duration(35 * 86_400), "месяц");
+        assert_eq!(format_ru_duration_accusative(15), "15 секунд");
+        assert_eq!(format_ru_duration_accusative(75), "1 минуту 15 секунд");
+        assert_eq!(format_ru_duration_accusative(120), "2 минуты");
+        assert_eq!(format_ru_duration_accusative(150), "2 минуты 30 секунд");
     }
 
     #[test]

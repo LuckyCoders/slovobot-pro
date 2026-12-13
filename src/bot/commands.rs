@@ -16,7 +16,6 @@ pub enum BotCommand {
     Rating,
     RatingCommands,
     RatingSwitch,
-    RatingMute,
     Anek,
     AiAnek,
     Gif,
@@ -38,7 +37,7 @@ pub enum BotCommand {
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 30] = [
         Self::Start,
         Self::Help,
         Self::Commands,
@@ -51,7 +50,6 @@ impl BotCommand {
         Self::Rating,
         Self::RatingCommands,
         Self::RatingSwitch,
-        Self::RatingMute,
         Self::Anek,
         Self::AiAnek,
         Self::Gif,
@@ -90,7 +88,6 @@ impl BotCommand {
             Self::Rating => "rating",
             Self::RatingCommands => "rating_commands",
             Self::RatingSwitch => "rating_switch",
-            Self::RatingMute => "rating_mute",
             Self::Anek => "anek",
             Self::AiAnek => "ia",
             Self::Gif => "gif",
@@ -158,7 +155,6 @@ pub fn parse_command(text: &str, bot_username: &str) -> Option<ParsedCommand> {
         "rating" => BotCommand::Rating,
         "rating_commands" => BotCommand::RatingCommands,
         "rating_switch" => BotCommand::RatingSwitch,
-        "rating_mute" => BotCommand::RatingMute,
         "anek" | "anekdot" | "анек" | "анекдот" => BotCommand::Anek,
         "ia" | "ianek" | "iianek" | "iianekdot" | "иа" | "ианек" | "иианек" | "иианекдот" => {
             BotCommand::AiAnek
@@ -349,6 +345,7 @@ mod tests {
         assert!(parse_command("/🔥", "mybot").is_none());
         assert!(parse_command("/hot", "mybot").is_none());
         assert!(parse_command("/rule", "mybot").is_none());
+        assert!(parse_command("/rating_mute", "mybot").is_none());
         assert_eq!(
             parse_command("/stat@mybot", "mybot"),
             Some(ParsedCommand {

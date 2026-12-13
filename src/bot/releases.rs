@@ -1,11 +1,11 @@
 use std::time::Duration;
 
 use sqlx::PgPool;
-use sqlx::postgres::{PgAdvisoryLock, PgAdvisoryLockKey};
 use teloxide::RequestError;
 use teloxide::types::{ChatId, MessageId};
 use tracing::warn;
 
+use crate::bot::handlers::handle_chat_migration;
 use crate::bot::telegram::send_html;
 use crate::bot::{AppBot, AppState};
 use crate::error::{AppError, AppResult};
@@ -191,22 +191,27 @@ pub async fn announce_releases(bot: &AppBot, state: &AppState) -> AppResult<bool
             append_release_notes(&mut reply, notes);
             reply.push_str(&format!("<a href=\"https://github.com/websanya/slovobot-pro/releases/tag/v{label}\">Релиз на GitHub</a> · {CHANGELOG_LINK}"));
 
-            // Use the same key as chat migration so it cannot copy a claim that Telegram rejects
-            // for the old group ID. The lock spans the committed claim and the bounded API call.
-            let lock = PgAdvisoryLock::with_key(PgAdvisoryLockKey::BigInt(chat_id));
-            let mut connection = lock.acquire(pool.acquire().await?).await?;
-            let claimed = sqlx::query(
-                "UPDATE chats SET release_notification_version = $2
-                 WHERE chat_id = $1 AND release_notifications AND bot_status NOT IN ('left', 'kicked')
-                 AND release_notification_version = $3",
-            )
-            .bind(chat_id)
-            .bind(&version[..])
-            .bind(&checkpoint)
-            .execute(&mut *connection)
-            .await?;
-            if claimed.rows_affected() == 0 {
-                connection.release_now().await?;
+            // Claim under transaction-scoped advisory lock, then commit before HTTP I/O.
+            let claimed_rows = {
+                let mut tx = pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(chat_id)
+                    .execute(&mut *tx)
+                    .await?;
+                let claimed = sqlx::query(
+                    "UPDATE chats SET release_notification_version = $2
+                     WHERE chat_id = $1 AND release_notifications AND bot_status NOT IN ('left', 'kicked')
+                     AND release_notification_version = $3",
+                )
+                .bind(chat_id)
+                .bind(&version[..])
+                .bind(&checkpoint)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                claimed.rows_affected()
+            };
+            if claimed_rows == 0 {
                 needs_retry = true;
                 break;
             }
@@ -216,12 +221,16 @@ pub async fn announce_releases(bot: &AppBot, state: &AppState) -> AppResult<bool
                 send_html(bot, &state.metrics, ChatId(chat_id), None, None, &reply),
             )
             .await;
-            let rejected = matches!(
+            let retry_after = matches!(
                 &result,
-                Ok(Err(AppError::Telegram(
-                    RequestError::MigrateToChatId(_) | RequestError::RetryAfter(_)
-                )))
+                Ok(Err(AppError::Telegram(RequestError::RetryAfter(_))))
             );
+            let migrated_to = match &result {
+                Ok(Err(AppError::Telegram(RequestError::MigrateToChatId(new_id)))) => {
+                    Some(new_id.0)
+                }
+                _ => None,
+            };
             match result {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => {
@@ -237,7 +246,52 @@ pub async fn announce_releases(bot: &AppBot, state: &AppState) -> AppResult<bool
                 }
                 Err(_) => warn!(chat_id, release = label, "release notification timed out"),
             }
-            if rejected {
+            if let Some(new_chat_id) = migrated_to {
+                // Roll back the undelivered version claim on both IDs (covers concurrent migration)
+                // and migrate the group row so the new supergroup inherits the subscription and post.
+                let mut tx = pool.begin().await?;
+                let (lock_a, lock_b) = if chat_id < new_chat_id {
+                    (chat_id, new_chat_id)
+                } else {
+                    (new_chat_id, chat_id)
+                };
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(lock_a)
+                    .execute(&mut *tx)
+                    .await?;
+                if lock_b != lock_a {
+                    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                        .bind(lock_b)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                sqlx::query(
+                    "UPDATE chats SET release_notification_version = $2
+                     WHERE chat_id = ANY($1) AND release_notification_version = $3",
+                )
+                .bind([chat_id, new_chat_id])
+                .bind(&checkpoint)
+                .bind(&version[..])
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                if let Err(err) = handle_chat_migration(state, chat_id, new_chat_id).await {
+                    warn!(
+                        old_chat_id = chat_id,
+                        new_chat_id,
+                        error_kind = err.kind_str(),
+                        "failed to migrate chat after MigrateToChatId during release post"
+                    );
+                }
+                needs_retry = true;
+                break;
+            }
+            if retry_after {
+                let mut tx = pool.begin().await?;
+                sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                    .bind(chat_id)
+                    .execute(&mut *tx)
+                    .await?;
                 sqlx::query(
                     "UPDATE chats SET release_notification_version = $2 WHERE chat_id = $1
                      AND release_notifications AND release_notification_version = $3",
@@ -245,13 +299,12 @@ pub async fn announce_releases(bot: &AppBot, state: &AppState) -> AppResult<bool
                 .bind(chat_id)
                 .bind(&checkpoint)
                 .bind(&version[..])
-                .execute(&mut *connection)
+                .execute(&mut *tx)
                 .await?;
-                connection.release_now().await?;
+                tx.commit().await?;
                 needs_retry = true;
                 break;
             }
-            connection.release_now().await?;
             checkpoint = version.to_vec();
         }
     }
@@ -276,14 +329,14 @@ mod tests {
     fn release_posts_keep_the_whole_section() {
         let long = "длинный пункт ".repeat(20);
         let notes = format!(
-            "\n### Добавлено\n\n- `/changelog` & <b>\n- {long}\n\n- третий\n- четвёртый\n- пятый\n- шестой\nПросто строка.\n\n\n[1.0.0]: https://example.com\n"
+            "\n### Добавлено\n\n- `/changelog` & <b>\n- {long}\n\n- третий\n- четвертый\n- пятый\n- шестой\nПросто строка.\n\n\n[1.0.0]: https://example.com\n"
         );
         let mut reply = String::new();
         append_release_notes(&mut reply, &notes);
         assert_eq!(
             reply,
             format!(
-                "<b>Добавлено</b>\n\n• <code>/changelog</code> &amp; &lt;b&gt;\n• {}\n\n• третий\n• четвёртый\n• пятый\n• шестой\nПросто строка.\n\n",
+                "<b>Добавлено</b>\n\n• <code>/changelog</code> &amp; &lt;b&gt;\n• {}\n\n• третий\n• четвертый\n• пятый\n• шестой\nПросто строка.\n\n",
                 long.trim_end()
             )
         );

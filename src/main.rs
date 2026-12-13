@@ -22,7 +22,7 @@ use slovobot_pro::bot::handlers::{
 use slovobot_pro::bot::quote_handler::flush_all_dm_batches;
 use slovobot_pro::bot::{AppBot, AppState, releases};
 use slovobot_pro::config::AppConfig;
-use slovobot_pro::db::{Database, media_pool, nofuck};
+use slovobot_pro::db::{Database, media_pool, nofuck, stats as db_stats};
 use slovobot_pro::features::jokes::{ANEKDOT_BASE_URL, anek_search_cache};
 use slovobot_pro::observability::otel::{OtelConfig, OtelLayer};
 use slovobot_pro::observability::{
@@ -108,13 +108,10 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let cfg = Arc::new(cfg);
 
     let db = Database::connect_and_migrate(&cfg.database).await?;
-    media_pool::reconcile_statuses(
-        &mut *db.pool().acquire().await?,
-        cfg.storage.gif_approval_score,
-    )
-    .await?;
     let db_pool_for_shutdown = db.pool().clone();
 
+    // Bind /livez, /healthz, /readyz, /metrics before one-time startup maintenance
+    // so deploy healthchecks see liveness while /readyz remains 503 until fully ready.
     let (http_shutdown_tx, http_shutdown_rx) = watch::channel(false);
     let http_server_task = if !cfg.observability.metrics_bind.trim().is_empty() {
         let bind = cfg.observability.metrics_bind.clone();
@@ -128,6 +125,15 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     } else {
         None
     };
+
+    media_pool::reconcile_statuses(
+        &mut *db.pool().acquire().await?,
+        cfg.storage.gif_approval_score,
+    )
+    .await?;
+    if db_stats::backfill_word_stats_if_needed(db.pool(), cfg.analytics.min_word_len).await? {
+        info!("rebuilt group word statistics from archived messages");
+    }
 
     // Build HTTP/2-capable reqwest client for Telegram (with optional HTTP/HTTPS/SOCKS5 proxy)
     let mut tg_client_builder = teloxide::net::default_reqwest_settings()
@@ -492,7 +498,7 @@ async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
         TgBotCommand::new("service", "Служебные команды"),
         TgBotCommand::new("stat", "Статистика чата"),
         TgBotCommand::new("me", "Моя активность и лексикон"),
-        TgBotCommand::new("top", "Топ-100 слов чата"),
+        TgBotCommand::new("top", "Топ-20 слов чата"),
         TgBotCommand::new("q", "Сделать цитату-стикер"),
         TgBotCommand::new("qtop", "Топ стикеров группы по использованию"),
         TgBotCommand::new("toxic", "Кто токсик чата"),
@@ -528,7 +534,7 @@ async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
         TgBotCommand::new("commands", "Список команд"),
         TgBotCommand::new("service", "Служебные команды"),
         TgBotCommand::new("me", "Моя глобальная статистика"),
-        TgBotCommand::new("top", "Мои топ-100 слов"),
+        TgBotCommand::new("top", "Мои топ-20 слов"),
         TgBotCommand::new("anek", "Анекдот с anekdot.ru"),
         TgBotCommand::new("ia", "Анекдот от нейросети"),
     ];

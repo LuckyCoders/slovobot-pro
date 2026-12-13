@@ -38,7 +38,6 @@ pub struct ChatMemberRow {
     pub is_tg_admin: bool,
     pub tg_admin_title: Option<String>,
     pub admin_checked_at: Option<DateTime<Utc>>,
-    pub rating_muted: bool,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -267,7 +266,7 @@ pub async fn get_chat_member(
 ) -> AppResult<Option<ChatMemberRow>> {
     let row = sqlx::query_as::<_, ChatMemberRow>(
         r#"
-        SELECT chat_id, user_id, is_tg_admin, tg_admin_title, admin_checked_at, rating_muted
+        SELECT chat_id, user_id, is_tg_admin, tg_admin_title, admin_checked_at
         FROM chat_members
         WHERE chat_id = $1 AND user_id = $2
         "#,
@@ -738,17 +737,16 @@ pub async fn migrate_chat_id(
         r#"
         INSERT INTO chat_members (
             chat_id, user_id, is_tg_admin, tg_admin_title,
-            admin_checked_at, rating_muted, last_seen_at
+            admin_checked_at, last_seen_at
         )
         SELECT $2, user_id, is_tg_admin, tg_admin_title,
-               admin_checked_at, rating_muted, last_seen_at
+               admin_checked_at, last_seen_at
         FROM chat_members
         WHERE chat_id = $1
         ON CONFLICT (chat_id, user_id) DO UPDATE SET
             is_tg_admin = chat_members.is_tg_admin OR EXCLUDED.is_tg_admin,
             tg_admin_title = COALESCE(chat_members.tg_admin_title, EXCLUDED.tg_admin_title),
             admin_checked_at = GREATEST(chat_members.admin_checked_at, EXCLUDED.admin_checked_at),
-            rating_muted = chat_members.rating_muted OR EXCLUDED.rating_muted,
             last_seen_at = GREATEST(chat_members.last_seen_at, EXCLUDED.last_seen_at)
         "#,
     )

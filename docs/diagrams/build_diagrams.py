@@ -319,14 +319,14 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
     )
 
     # Left half: Reputation
-    p.zone(30, 115, 600, 560, "Репутация (ответ на чужое сообщение)", role="zone")
+    p.zone(30, 115, 600, 560, "Репутация (ответ или реакция на чужое сообщение)", role="zone")
 
     rep_in = p.box(
         60,
         155,
         540,
         74,
-        ["Ответ участника в группе (не боту, не себе)", "Триггер: + / -, число -10..10, слово или эмодзи (/rating_commands)"],
+        ["Ответ или реакция в группе (не боту, не себе)", "Триггер: + / -, N/10 (-10/10..10/10), слово или эмодзи (/rating_commands)"],
         role="purple",
         font_size=13,
         padding=10,
@@ -336,7 +336,7 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         255,
         540,
         76,
-        ["Проверка кулдауна (транзакция FOR UPDATE)", "Формула: 120 * |delta|^1.6 сек", "+/-1: 2 мин | +/-3: 11,6 мин | +/-5: 26,3 мин | +/-10: 79,6 мин"],
+        ["Проверка кулдауна (транзакция FOR UPDATE)", "Формула: 15 * |delta| сек (линейно)", "+/-1: 15с | +/-3: 45с | +/-5: 1м 15с | +/-10: 2м 30с"],
         role="blue",
         font_size=13,
         padding=10,
@@ -347,7 +347,7 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         255,
         138,
         "Повышение (delta > 0)",
-        ["Цель получает +delta", "Свой баланс не тратится", "Пишется запись в rep_ledger"],
+        ["Цель получает +delta", "При delta >= 2 списывается у вас", "Пишется запись в rep_ledger"],
         role="teal",
         title_size=15,
         body_size=13,
@@ -359,7 +359,7 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         255,
         138,
         "Понижение (delta < 0)",
-        ["Цель теряет |delta|", "У инициатора списывается |delta|", "Баланс может уйти в минус"],
+        ["Цель теряет |delta| (пол >= 0)", "При |delta| >= 2 списывается у вас", "Отклоняется, если у цели < 0"],
         role="amber",
         title_size=15,
         body_size=13,
@@ -371,9 +371,9 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         540,
         112,
         [
-            "Уведомление в чат и таблица /rating",
-            "Отключается админом через /rating_switch (баллы все равно копятся)",
-            "Личное отключение @упоминания: /rating_mute",
+            "Уведомление отдельным постом и таблица /rating",
+            "Без @упоминаний обоих участников (ни давшего, ни цели)",
+            "Отключается админом через /rating_switch (баллы копятся)",
             "Блокировка строк в порядке min/max user_id (защита от deadlock)",
         ],
         role="slate",
@@ -408,7 +408,7 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         155,
         280,
         82,
-        ["Пассивные броски", "Любой обычный ответ", "текущему токсику чата"],
+        ["Пассивные броски", "После снижения репутации", "текущему токсику чата"],
         role="purple",
         font_size=13,
         padding=10,
@@ -737,8 +737,8 @@ def build_page_admin_deploy(presets_file: Path | None) -> DiagramPage:
         168,
         "Участник чата",
         [
-            "Аналитика (/stat, /me, /top)",
-            "Репутация, /rating, /rating_mute, /toxic",
+            "Аналитика (/stat, /me, /top 20)",
+            "Репутация, /rating, /toxic",
             "Вызов /nofuck_challenge, /anek, /ia",
             "Цитаты /q, /qtop (топ стикеров), пул медиа",
         ],
@@ -770,7 +770,7 @@ def build_page_admin_deploy(presets_file: Path | None) -> DiagramPage:
         168,
         "Администратор / владелец чата",
         [
-            "/rating_switch и /rating_commands (настройка)",
+            "/rating_switch, /rating_commands, /nofuck_hardcore",
             "/gif_off: отключение выдачи гифок в чате",
             "/qs, /qd, /qpos, /qpack (link/import/rename/use)",
             "/qsettings; резервный BOT_OWNER_USER_ID",

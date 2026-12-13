@@ -650,33 +650,3 @@ pub async fn is_rating_enabled(pool: &PgPool, chat_id: i64) -> AppResult<bool> {
             .unwrap_or(true);
     Ok(enabled)
 }
-
-pub async fn toggle_rating_mute(pool: &PgPool, chat_id: i64, user_id: i64) -> AppResult<bool> {
-    let muted = sqlx::query_scalar::<_, bool>(
-        r#"
-        INSERT INTO chat_members (chat_id, user_id, rating_muted, last_seen_at)
-        VALUES ($1, $2, TRUE, NOW())
-        ON CONFLICT (chat_id, user_id) DO UPDATE SET
-            rating_muted = NOT chat_members.rating_muted,
-            last_seen_at = NOW()
-        RETURNING rating_muted
-        "#,
-    )
-    .bind(chat_id)
-    .bind(user_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(muted)
-}
-
-pub async fn is_rating_muted(pool: &PgPool, chat_id: i64, user_id: i64) -> AppResult<bool> {
-    let muted = sqlx::query_scalar::<_, bool>(
-        "SELECT rating_muted FROM chat_members WHERE chat_id = $1 AND user_id = $2",
-    )
-    .bind(chat_id)
-    .bind(user_id)
-    .fetch_optional(pool)
-    .await?
-    .unwrap_or(false);
-    Ok(muted)
-}

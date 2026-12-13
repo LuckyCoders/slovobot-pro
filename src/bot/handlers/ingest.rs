@@ -27,7 +27,7 @@ use crate::db::toxic;
 use crate::error::AppResult;
 use crate::features::profanity::contains_profanity;
 use crate::features::reputation::{format_rep_outcome, match_rep_emoji, match_rep_trigger};
-use crate::features::text::{count_emojis, escape_html, format_ru_duration, tokenize_words};
+use crate::features::text::{escape_html, extract_text_stats, format_ru_duration};
 use crate::features::toxic::{format_passive_outcome, is_toxic_reply_trigger};
 use crate::observability::{HandlerKind, UpdateKind, record_span_error};
 use crate::render::QuoteEntity;
@@ -213,7 +213,7 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
                         RatingContext {
                             chat: &msg.chat,
                             thread_id,
-                            reply_to: msg.id,
+                            reply_to: Some(msg.id),
                             rated_id: replied.id,
                             rated_text: replied.text().or_else(|| replied.caption()),
                         },
@@ -259,6 +259,7 @@ pub async fn handle_message_reaction_count(
     reaction: teloxide::types::MessageReactionCountUpdated,
     state: AppState,
 ) -> ResponseResult<()> {
+    state.metrics.record_update(UpdateKind::MessageReaction);
     state
         .gif_cleanup
         .keep(reaction.chat.id, reaction.message_id);
@@ -355,7 +356,7 @@ async fn process_message_reaction(
             RatingContext {
                 chat: &reaction.chat,
                 thread_id: rated.message_thread_id.map(|id| ThreadId(MessageId(id))),
-                reply_to: reaction.message_id,
+                reply_to: None,
                 rated_id: reaction.message_id,
                 rated_text: rated.text.as_deref(),
             },
@@ -381,8 +382,9 @@ struct ReactionTarget {
 struct RatingContext<'a> {
     chat: &'a Chat,
     thread_id: Option<ThreadId>,
-    // Rejections and passive toxic events still reply to the triggering message.
-    reply_to: MessageId,
+    // Reply-based rejections and passive toxic events reply to the voter's message;
+    // reaction-based events stay standalone so they never ping the rated message author.
+    reply_to: Option<MessageId>,
     rated_id: MessageId,
     rated_text: Option<&'a str>,
 }
@@ -395,24 +397,22 @@ async fn report_rating(
     target: &User,
     outcome: rep::RepChangeOutcome,
 ) -> AppResult<()> {
-    state
-        .metrics
-        .rep_changes_total
-        .fetch_add(1, Ordering::Relaxed);
+    let applied = matches!(outcome, rep::RepChangeOutcome::Applied { .. });
+    if applied {
+        state
+            .metrics
+            .rep_changes_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
     let chat_id = context.chat.id;
     let thread_id = context.thread_id;
     let target_id = target.id.0 as i64;
     if get_cached_rating_enabled(state, chat_id.0).await? {
-        let muted = rep::is_rating_muted(state.db.pool(), chat_id.0, target_id).await?;
-        let target_label = if muted {
-            user_display_name(target)
-        } else {
-            format_user_label(target)
-        };
-        // Telegram also detects @mentions inside a user's display name.
+        // Reputation notices never ping either participant via @mentions or Telegram replies.
+        let target_label = user_display_name(target).replace('@', "＠");
         let giver = user_display_name(actor).replace('@', "＠");
         if let Some(mut text) = format_rep_outcome(&giver, &target_label, &outcome) {
-            let (kind, reply_to) = if matches!(outcome, rep::RepChangeOutcome::Applied { .. }) {
+            let (kind, reply_to) = if applied {
                 append_rating_context(
                     &mut text,
                     context.chat,
@@ -421,7 +421,7 @@ async fn report_rating(
                 );
                 (EventNotice::Reputation, None)
             } else {
-                (EventNotice::ReputationRejected, Some(context.reply_to))
+                (EventNotice::ReputationRejected, context.reply_to)
             };
             let _ = send_event_notice(bot, state, chat_id, thread_id, reply_to, kind, &text)
                 .await
@@ -756,12 +756,30 @@ async fn persist_message(
         created_at: msg.date,
     };
 
+    let non_bot_user_id = msg
+        .from
+        .as_ref()
+        .filter(|u| !u.is_bot)
+        .map(|u| u.id.0 as i64);
+    // Word and activity statistics count only regular (non-forwarded) user messages in groups.
+    let user_id_for_stats = if is_group_chat(&msg.chat) && msg.forward_origin().is_none() {
+        non_bot_user_id
+    } else {
+        None
+    };
+
     if let Some(edited_at) = edited_at {
         let edit = EditedMessage {
             message: new_msg,
             edited_at,
         };
-        return archive::apply_message_edit(pool, &edit).await;
+        return db_stats::apply_edited_message_and_analytics(
+            pool,
+            &edit,
+            user_id_for_stats,
+            state.cfg.analytics.min_word_len,
+        )
+        .await;
     }
 
     // Capture Forum topic names whenever topics are created or renamed
@@ -775,26 +793,10 @@ async fn persist_message(
         let _ = archive::upsert_forum_topic(pool, chat_id, tid, name).await;
     }
 
-    // Prepare analytics for non-bot users and commit atomically with message insert (1 round-trip, idempotent)
-    let user_id_for_stats = msg
-        .from
-        .as_ref()
-        .filter(|u| !u.is_bot)
-        .map(|u| u.id.0 as i64);
-
+    // Prepare analytics for non-bot users in regular group messages (1 round-trip, idempotent)
     let (tokens, inc) = if user_id_for_stats.is_some() {
-        let (tokens, word_count, char_count, emoji_count, is_command) = match text {
-            Some(t) => {
-                let is_cmd = t.trim_start().starts_with('/');
-                let (toks, wc) = if is_cmd {
-                    (std::collections::BTreeMap::new(), 0)
-                } else {
-                    tokenize_words(t, state.cfg.analytics.min_word_len)
-                };
-                (toks, wc, t.chars().count() as i64, count_emojis(t), is_cmd)
-            }
-            None => (std::collections::BTreeMap::new(), 0, 0, 0, false),
-        };
+        let (tokens, word_count, char_count, emoji_count, is_command) =
+            extract_text_stats(text, state.cfg.analytics.min_word_len);
         let inc = CounterIncrement {
             word_count,
             char_count,
@@ -802,7 +804,7 @@ async fn persist_message(
             is_command,
             media_type: media_type.to_owned(),
             is_reply: msg.reply_to_message().is_some(),
-            is_forward: msg.forward_origin().is_some(),
+            is_forward: false,
         };
         (tokens, inc)
     } else {
@@ -823,7 +825,7 @@ async fn persist_message(
             .fetch_add(1, Ordering::Relaxed);
 
         // Index GIFs & stickers from groups into the per-chat/shared media pool (only on first insert)
-        if let Some(uid) = user_id_for_stats
+        if let Some(uid) = non_bot_user_id
             && is_group_chat(&msg.chat)
         {
             if let Some(anim) = msg.animation() {

@@ -19,9 +19,11 @@ use crate::error::{AppError, AppResult};
 use crate::render::cards::{compose_album_collage, paint_backdrop, rounded_rect_path};
 use crate::render::encode::{pixmap_to_straight_rgba, resize_rgba, straight_rgba_to_pixmap};
 use crate::render::smart_crop::focal_crop_rect;
-use crate::render::{QuoteBubbleInput, QuoteOutputFormat, QuoteRenderJob, QuoteSpecialCard};
+use crate::render::{
+    QuoteBubbleInput, QuoteBubbleStyle, QuoteOutputFormat, QuoteRenderJob, QuoteSpecialCard,
+};
 
-use self::chrome::{draw_avatar, draw_bubble_chrome};
+use self::chrome::{draw_avatar, draw_bubble_chrome, fill_clipped_accent_bar};
 use self::special_cards::{PreparedSpecial, draw_special_card, prepare_special_card};
 use self::text::{
     STYLE_BOLD, attrs_from_style, build_plain_emoji_spans, build_rich_spans, draw_text_buffer,
@@ -130,6 +132,7 @@ impl Drop for WorkerLease {
 struct PreparedBubble<'a> {
     input: &'a QuoteBubbleInput,
     is_service: bool,
+    is_first_in_group: bool,
     is_last_in_group: bool,
     topic_buf: Option<Buffer>,
     topic_w: f32,
@@ -243,6 +246,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             prepared.push(PreparedBubble {
                 input: msg,
                 is_service: true,
+                is_first_in_group: true,
                 is_last_in_group: true,
                 topic_buf: None,
                 topic_w: 0.0,
@@ -608,6 +612,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
         prepared.push(PreparedBubble {
             input: msg,
             is_service: false,
+            is_first_in_group: is_first,
             is_last_in_group: is_last,
             topic_buf,
             topic_w,
@@ -723,14 +728,18 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
         let bh = pb.bubble_h;
         let accent = author_color_rgb(pb.input.sender_id);
 
-        // 1. Bubble surface (Glass vs Classic)
-        let r_tl = 16.0 * s;
-        let r_tr = 16.0 * s;
-        let r_br = 16.0 * s;
-        let r_bl = if pb.is_last_in_group {
-            5.0 * s
-        } else {
-            14.0 * s
+        // 1. Bubble surface (Telegram / QuotLy geometry: uniform corners + smooth speech tail in Glass)
+        let r = 16.0 * s;
+        let r_grouped = 6.0 * s;
+        let (r_tl, r_tr, r_br, r_bl, tail_size) = match job.style {
+            QuoteBubbleStyle::Glass => (
+                if pb.is_first_in_group { r } else { r_grouped },
+                r,
+                r,
+                if pb.is_last_in_group { r } else { r_grouped },
+                if pb.is_last_in_group { 7.5 * s } else { 0.0 },
+            ),
+            QuoteBubbleStyle::Classic => (r, r, r, r, 0.0),
         };
 
         draw_bubble_chrome(
@@ -743,6 +752,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             r_tr,
             r_br,
             r_bl,
+            tail_size,
             s,
             job.style,
         );
@@ -872,20 +882,23 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             let (rr, rg, rb) = author_color_rgb(rep.author_id);
             let box_w = bw - 2.0 * bubble_pad_x;
             let box_h = pb.reply_h;
-            let rad = 7.0 * s;
+            let rad = 8.0 * s;
             if let Some(rbox) = rounded_rect_path(cx, cy, box_w, box_h, rad, rad, rad, rad) {
                 let mut rp = Paint::default();
                 rp.set_color_rgba8(rr, rg, rb, 28);
                 rp.anti_alias = true;
                 pixmap.fill_path(&rbox, &rp, FillRule::Winding, Transform::identity(), None);
             }
-            if let Some(bar) = rounded_rect_path(cx, cy, 3.5 * s, box_h, 2.0 * s, 0.0, 0.0, 2.0 * s)
-            {
-                let mut bp = Paint::default();
-                bp.set_color_rgba8(rr, rg, rb, 238);
-                bp.anti_alias = true;
-                pixmap.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), None);
-            }
+            fill_clipped_accent_bar(
+                &mut pixmap,
+                cx,
+                cy,
+                box_w,
+                box_h,
+                rad,
+                3.5 * s,
+                (rr, rg, rb, 238),
+            );
             draw_text_buffer(
                 &mut pixmap,
                 font_system,
@@ -1012,7 +1025,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
         if let Some(ref qb) = pb.partial_quote_buf {
             let box_w = bw - 2.0 * bubble_pad_x;
             let box_h = pb.partial_quote_h;
-            let rad = 9.0 * s;
+            let rad = 8.0 * s;
             if let Some(qbox) = rounded_rect_path(cx, cy, box_w, box_h, rad, rad, rad, rad) {
                 let mut fill = Paint::default();
                 fill.set_color_rgba8(accent.0, accent.1, accent.2, 34);
@@ -1020,7 +1033,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                 pixmap.fill_path(&qbox, &fill, FillRule::Winding, Transform::identity(), None);
 
                 let mut rim = Paint::default();
-                rim.set_color_rgba8(accent.0, accent.1, accent.2, 92);
+                rim.set_color_rgba8(accent.0, accent.1, accent.2, 72);
                 rim.anti_alias = true;
                 pixmap.stroke_path(
                     &qbox,
@@ -1033,14 +1046,16 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                     None,
                 );
             }
-            if let Some(bar) =
-                rounded_rect_path(cx, cy, 3.8 * s, box_h, rad * 0.5, 0.0, 0.0, rad * 0.5)
-            {
-                let mut bp = Paint::default();
-                bp.set_color_rgba8(accent.0, accent.1, accent.2, 245);
-                bp.anti_alias = true;
-                pixmap.fill_path(&bar, &bp, FillRule::Winding, Transform::identity(), None);
-            }
+            fill_clipped_accent_bar(
+                &mut pixmap,
+                cx,
+                cy,
+                box_w,
+                box_h,
+                rad,
+                3.5 * s,
+                (accent.0, accent.1, accent.2, 245),
+            );
             // Small decorative double-quote bars in top-right corner of the quote frame
             let qmx = cx + box_w - 13.0 * s;
             let qmy = cy + 6.0 * s;

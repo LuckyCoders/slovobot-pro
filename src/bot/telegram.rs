@@ -22,14 +22,28 @@ use crate::render::{PollOptionCard, QuoteEntity, QuoteEntityKind, QuoteSpecialCa
 
 /// Safe per-chunk ceiling (Telegram enforces 4096 UTF-16 code units for text messages).
 const MAX_TELEGRAM_HTML_UTF16: usize = 3950;
-/// Long command output (jokes, tops, ratings, stats, changelog) longer than this collapses
-/// into a Telegram expandable blockquote so it does not flood the chat.
-const EXPANDABLE_HTML_MAX_CHARS: usize = 600;
-const EXPANDABLE_HTML_MAX_LINES: usize = 10;
+/// Default thresholds for collapsing long command replies into `<blockquote expandable>`.
+pub const DEFAULT_EXPANDABLE_HTML_MAX_CHARS: usize = 250;
+pub const DEFAULT_EXPANDABLE_HTML_MAX_LINES: usize = 6;
 const EXPANDABLE_BLOCKQUOTE_OPEN: &str = "<blockquote expandable>";
 const EXPANDABLE_BLOCKQUOTE_CLOSE: &str = "</blockquote>";
 const EXPANDABLE_WRAPPER_UTF16: usize =
     EXPANDABLE_BLOCKQUOTE_OPEN.len() + EXPANDABLE_BLOCKQUOTE_CLOSE.len();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CollapseThresholds {
+    pub max_chars: usize,
+    pub max_lines: usize,
+}
+
+impl Default for CollapseThresholds {
+    fn default() -> Self {
+        Self {
+            max_chars: DEFAULT_EXPANDABLE_HTML_MAX_CHARS,
+            max_lines: DEFAULT_EXPANDABLE_HTML_MAX_LINES,
+        }
+    }
+}
 
 /// Send an HTML text message preserving Telegram Forum `message_thread_id`,
 /// splitting cleanly on line boundaries when exceeding Telegram's 4096-char limit,
@@ -50,6 +64,7 @@ pub async fn send_html(
 /// collapses it into `<blockquote expandable>` above the thresholds and prepends
 /// `<b>{title}:</b>` when the message does not already start with its own single-line
 /// `<b>...</b>` heading. Short messages are sent unchanged without the title.
+#[allow(clippy::too_many_arguments)]
 pub async fn send_html_with_collapse_title(
     bot: &AppBot,
     metrics: &Metrics,
@@ -58,9 +73,14 @@ pub async fn send_html_with_collapse_title(
     reply_to: Option<teloxide::types::MessageId>,
     html: &str,
     collapse_title: Option<&str>,
+    thresholds: CollapseThresholds,
 ) -> AppResult<Message> {
-    let chunks =
-        format_telegram_html_chunks_with_title(html, collapse_title, MAX_TELEGRAM_HTML_UTF16);
+    let chunks = format_telegram_html_chunks_with_thresholds(
+        html,
+        collapse_title,
+        MAX_TELEGRAM_HTML_UTF16,
+        thresholds,
+    );
     send_html_chunks(bot, metrics, chat_id, thread_id, reply_to, &chunks).await
 }
 
@@ -246,7 +266,15 @@ pub async fn send_event_notice(
     .bind(sent.id.0)
     .execute(state.db.pool())
     .await?;
-    delete_event_notices(bot, &state.metrics, state.db.pool(), Some(chat_id)).await?;
+    if let Err(err) =
+        delete_event_notices(bot, &state.metrics, state.db.pool(), Some(chat_id)).await
+    {
+        warn!(
+            chat_id = chat_id.0,
+            error_kind = err.kind_str(),
+            "deferred cleanup of older bot notice failed"
+        );
+    }
     Ok(())
 }
 
@@ -269,7 +297,7 @@ pub async fn delete_event_notices(
                AND ($1::BIGINT IS NULL OR chat_id = $1)
              ORDER BY next_attempt_at LIMIT $2 FOR UPDATE SKIP LOCKED
          )
-         UPDATE bot_event_notice_deletions d SET next_attempt_at = NOW() + INTERVAL '1 minute'
+         UPDATE bot_event_notice_deletions d SET next_attempt_at = NOW() + INTERVAL '5 minutes'
          FROM due WHERE (d.chat_id, d.message_id) = (due.chat_id, due.message_id)
          RETURNING d.chat_id, d.message_id",
     )
@@ -288,9 +316,17 @@ pub async fn delete_event_notices(
         };
         match deleted {
             Ok(_)
+            | Err(teloxide::RequestError::MigrateToChatId(_))
             | Err(teloxide::RequestError::Api(
                 teloxide::ApiError::MessageToDeleteNotFound
-                | teloxide::ApiError::MessageCantBeDeleted,
+                | teloxide::ApiError::MessageCantBeDeleted
+                | teloxide::ApiError::BotKicked
+                | teloxide::ApiError::BotKickedFromSupergroup
+                | teloxide::ApiError::BotKickedFromChannel
+                | teloxide::ApiError::BotBlocked
+                | teloxide::ApiError::ChatNotFound
+                | teloxide::ApiError::GroupDeactivated
+                | teloxide::ApiError::UserDeactivated,
             )) => {
                 sqlx::query(
                     "DELETE FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = $2",
@@ -385,12 +421,13 @@ fn has_block_tag(html: &str) -> bool {
     lower.contains("<blockquote") || lower.contains("<pre")
 }
 
-fn should_collapse_html(html: &str) -> bool {
-    if has_block_tag(html) {
+fn should_collapse_html(html: &str, thresholds: CollapseThresholds) -> bool {
+    if has_block_tag(html) || (thresholds.max_chars == 0 && thresholds.max_lines == 0) {
         return false;
     }
     let (chars, lines) = visible_html_stats(html);
-    chars > EXPANDABLE_HTML_MAX_CHARS || lines > EXPANDABLE_HTML_MAX_LINES
+    (thresholds.max_chars > 0 && chars > thresholds.max_chars)
+        || (thresholds.max_lines > 0 && lines > thresholds.max_lines)
 }
 
 fn split_leading_bold_header(html: &str) -> Option<(&str, &str)> {
@@ -409,11 +446,14 @@ fn split_leading_bold_header(html: &str) -> Option<(&str, &str)> {
     Some((header, body))
 }
 
-/// Format an HTML message for Telegram: split on line boundaries within `max_utf16` and wrap
-/// long messages (> 600 visible chars or > 10 lines) in `<blockquote expandable>` so they do not
-/// flood the chat. A single-line leading `<b>...</b>` heading is kept above the collapsed quote.
+/// Format an HTML message for Telegram using default collapse thresholds (`250` chars / `6` lines).
 pub fn format_telegram_html_chunks(html: &str, max_utf16: usize) -> Vec<String> {
-    format_telegram_html_chunks_with_title(html, None, max_utf16)
+    format_telegram_html_chunks_with_thresholds(
+        html,
+        None,
+        max_utf16,
+        CollapseThresholds::default(),
+    )
 }
 
 /// Like [`format_telegram_html_chunks`], but when the message is collapsed and does not already
@@ -423,8 +463,22 @@ pub fn format_telegram_html_chunks_with_title(
     collapse_title: Option<&str>,
     max_utf16: usize,
 ) -> Vec<String> {
+    format_telegram_html_chunks_with_thresholds(
+        html,
+        collapse_title,
+        max_utf16,
+        CollapseThresholds::default(),
+    )
+}
+
+pub fn format_telegram_html_chunks_with_thresholds(
+    html: &str,
+    collapse_title: Option<&str>,
+    max_utf16: usize,
+    thresholds: CollapseThresholds,
+) -> Vec<String> {
     let max_utf16 = max_utf16.max(64);
-    if !should_collapse_html(html) || max_utf16 <= EXPANDABLE_WRAPPER_UTF16 + 16 {
+    if !should_collapse_html(html, thresholds) || max_utf16 <= EXPANDABLE_WRAPPER_UTF16 + 16 {
         return split_telegram_html(html, max_utf16);
     }
 
@@ -1322,7 +1376,7 @@ mod tests {
             vec![short_toxic]
         );
 
-        let at_limit_lines = ["строка"; EXPANDABLE_HTML_MAX_LINES].join("\n");
+        let at_limit_lines = ["строка"; DEFAULT_EXPANDABLE_HTML_MAX_LINES].join("\n");
         assert_eq!(
             format_telegram_html_chunks(&at_limit_lines, MAX_TELEGRAM_HTML_UTF16),
             vec![at_limit_lines]
@@ -1330,7 +1384,7 @@ mod tests {
 
         let exact_limit_with_tags = format!(
             "<b>{}</b> <a href=\"https://www.anekdot.ru/id/123456/\">.</a>",
-            "&lt;".repeat(EXPANDABLE_HTML_MAX_CHARS - 2)
+            "&lt;".repeat(DEFAULT_EXPANDABLE_HTML_MAX_CHARS - 2)
         );
         let chunks = format_telegram_html_chunks(&exact_limit_with_tags, MAX_TELEGRAM_HTML_UTF16);
         assert_eq!(chunks, vec![exact_limit_with_tags]);
@@ -1340,7 +1394,7 @@ mod tests {
     fn collapses_long_plain_messages_like_jokes_by_chars_or_lines() {
         let long_joke = format!(
             "{} <a href=\"https://www.anekdot.ru/id/42/\">.</a>",
-            "а".repeat(EXPANDABLE_HTML_MAX_CHARS + 1)
+            "а".repeat(DEFAULT_EXPANDABLE_HTML_MAX_CHARS + 1)
         );
         let chunks = format_telegram_html_chunks(&long_joke, MAX_TELEGRAM_HTML_UTF16);
         assert_eq!(chunks.len(), 1);
@@ -1349,32 +1403,44 @@ mod tests {
             chunks[0].ends_with("<a href=\"https://www.anekdot.ru/id/42/\">.</a></blockquote>")
         );
 
-        let over_limit_lines = ["— Привет"; EXPANDABLE_HTML_MAX_LINES + 1].join("\n");
+        let over_limit_lines = ["Привет"; DEFAULT_EXPANDABLE_HTML_MAX_LINES + 1].join("\n");
         let chunks = format_telegram_html_chunks(&over_limit_lines, MAX_TELEGRAM_HTML_UTF16);
         assert_eq!(chunks.len(), 1);
         assert_eq!(
             chunks[0],
             format!("<blockquote expandable>{over_limit_lines}</blockquote>")
         );
+
+        // Zero thresholds disable collapsing cleanly.
+        let disabled = format_telegram_html_chunks_with_thresholds(
+            &long_joke,
+            Some("Анекдот"),
+            MAX_TELEGRAM_HTML_UTF16,
+            CollapseThresholds {
+                max_chars: 0,
+                max_lines: 0,
+            },
+        );
+        assert_eq!(disabled, vec![long_joke]);
     }
 
     #[test]
     fn keeps_leading_bold_header_outside_expandable_blockquote() {
         let mut rating = String::from("<b>Рейтинг чата</b>\n\n");
         for i in 1..=10 {
-            rating.push_str(&format!("{i}. Участник {i} — {}\n", 100 - i));
+            rating.push_str(&format!("{i}. Участник {i}: {}\n", 100 - i));
         }
         let chunks = format_telegram_html_chunks(&rating, MAX_TELEGRAM_HTML_UTF16);
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].starts_with("<b>Рейтинг чата</b>\n<blockquote expandable>1. Участник 1"));
-        assert!(chunks[0].ends_with("10. Участник 10 — 90</blockquote>"));
+        assert!(chunks[0].ends_with("10. Участник 10: 90</blockquote>"));
     }
 
     #[test]
     fn never_double_wraps_existing_blockquote_or_pre() {
         let existing = format!(
             "<blockquote expandable>{}</blockquote>",
-            "а".repeat(EXPANDABLE_HTML_MAX_CHARS + 50)
+            "а".repeat(DEFAULT_EXPANDABLE_HTML_MAX_CHARS + 50)
         );
         assert_eq!(
             format_telegram_html_chunks(&existing, MAX_TELEGRAM_HTML_UTF16),
@@ -1390,13 +1456,13 @@ mod tests {
 
     #[test]
     fn multi_chunk_collapsible_messages_keep_balanced_tags_within_utf16_limit() {
-        let mut big_top = String::from("<b>Топ-100 слов чата</b>\n\n");
+        let mut big_top = String::from("<b>Топ-20 слов чата</b>\n\n");
         for i in 1..=100 {
             big_top.push_str(&format!("{i}. Программирование 🚀 ({})\n", 1000 - i));
         }
         let chunks = format_telegram_html_chunks(&big_top, 500);
         assert!(chunks.len() > 2);
-        assert!(chunks[0].starts_with("<b>Топ-100 слов чата</b>\n<blockquote expandable>"));
+        assert!(chunks[0].starts_with("<b>Топ-20 слов чата</b>\n<blockquote expandable>"));
         for (idx, chunk) in chunks.iter().enumerate() {
             assert!(
                 chunk.encode_utf16().count() <= 500,
@@ -1420,7 +1486,7 @@ mod tests {
             vec![short_joke]
         );
 
-        let long_joke = "а".repeat(EXPANDABLE_HTML_MAX_CHARS + 10);
+        let long_joke = "а".repeat(DEFAULT_EXPANDABLE_HTML_MAX_CHARS + 10);
         let chunks = format_telegram_html_chunks_with_title(
             &long_joke,
             Some("Анекдот <1>"),
@@ -1435,7 +1501,7 @@ mod tests {
 
         let with_own_header = format!(
             "<b>Свой заголовок</b>\n\n{}",
-            "б".repeat(EXPANDABLE_HTML_MAX_CHARS + 20)
+            "б".repeat(DEFAULT_EXPANDABLE_HTML_MAX_CHARS + 20)
         );
         let chunks = format_telegram_html_chunks_with_title(
             &with_own_header,

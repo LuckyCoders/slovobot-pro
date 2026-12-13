@@ -28,7 +28,7 @@ pub struct AppConfig {
     pub analytics: AnalyticsConfig,
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct TelegramConfig {
     #[serde(default)]
     pub token: String,
@@ -38,6 +38,23 @@ pub struct TelegramConfig {
     pub owner_user_id: Option<i64>,
     #[serde(default)]
     pub gif_batch_cleanup_secs: u64,
+    #[serde(default = "default_collapse_max_chars")]
+    pub collapse_max_chars: usize,
+    #[serde(default = "default_collapse_max_lines")]
+    pub collapse_max_lines: usize,
+}
+
+impl Default for TelegramConfig {
+    fn default() -> Self {
+        Self {
+            token: String::new(),
+            proxy_url: None,
+            owner_user_id: None,
+            gif_batch_cleanup_secs: 0,
+            collapse_max_chars: default_collapse_max_chars(),
+            collapse_max_lines: default_collapse_max_lines(),
+        }
+    }
 }
 
 impl fmt::Debug for TelegramConfig {
@@ -47,6 +64,8 @@ impl fmt::Debug for TelegramConfig {
             .field("proxy_url", &self.proxy_url.as_ref().map(|_| "[REDACTED]"))
             .field("owner_user_id", &self.owner_user_id)
             .field("gif_batch_cleanup_secs", &self.gif_batch_cleanup_secs)
+            .field("collapse_max_chars", &self.collapse_max_chars)
+            .field("collapse_max_lines", &self.collapse_max_lines)
             .finish()
     }
 }
@@ -330,6 +349,14 @@ impl AppConfig {
             "telegram.gif_batch_cleanup_secs must be less than 48 hours"
         );
         anyhow::ensure!(
+            self.telegram.collapse_max_chars <= 10_000,
+            "telegram.collapse_max_chars must be <= 10000"
+        );
+        anyhow::ensure!(
+            self.telegram.collapse_max_lines <= 500,
+            "telegram.collapse_max_lines must be <= 500"
+        );
+        anyhow::ensure!(
             !self.telegram.token.trim().is_empty(),
             "TELOXIDE_TOKEN (or telegram.token) must be set"
         );
@@ -383,6 +410,12 @@ fn default_cache_dir() -> PathBuf {
 fn default_twemoji_base_url() -> String {
     "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72".to_owned()
 }
+fn default_collapse_max_chars() -> usize {
+    250
+}
+fn default_collapse_max_lines() -> usize {
+    6
+}
 fn default_media_pool_scope() -> String {
     "chat".to_owned()
 }
@@ -408,7 +441,7 @@ fn default_true() -> bool {
     true
 }
 fn default_base_cooldown_secs() -> u64 {
-    120
+    15
 }
 fn default_backfire_bps() -> u16 {
     1500

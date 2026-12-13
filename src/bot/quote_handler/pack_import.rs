@@ -1,5 +1,9 @@
-use crate::observability::{StickerPackOp, StickerPackOutcome};
+use std::sync::LazyLock;
 use std::time::Duration;
+
+use tokio::sync::Semaphore;
+
+use crate::observability::{StickerPackOp, StickerPackOutcome};
 
 use futures_util::stream::{self, StreamExt};
 use rand::RngExt;
@@ -30,6 +34,10 @@ pub struct PendingPackImport {
 
 const MAX_CREATE_STICKER_SET_BATCH: usize = 50;
 
+/// Bounds concurrent pack imports independently so slow `addStickerToSet` API loops
+/// never starve the global quote-renderer admission semaphore.
+static PACK_IMPORT_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(1));
+
 pub(super) struct PackImportReport {
     pack: StickerPackRow,
     source_pack_name: String,
@@ -56,7 +64,7 @@ pub(super) async fn import_external_pack_locked(
     source_pack_name: &str,
     caller_uid: Option<u64>,
 ) -> Result<PackImportReport, PackImportError> {
-    let _permit = state.renderer.try_admit().map_err(|_| {
+    let _import_permit = PACK_IMPORT_SLOTS.try_acquire().map_err(|_| {
         PackImportError::Friendly(format!(
             "{} Для повтора отправьте <code>/qpack import {}</code>.",
             super::render::QUOTE_BUSY,

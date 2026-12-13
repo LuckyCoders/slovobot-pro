@@ -251,9 +251,10 @@ pub struct QuoteRenderer {
 
 impl QuoteRenderer {
     pub fn new(max_workers: usize) -> Self {
+        let workers = max_workers.max(1);
         Self {
-            semaphore: Arc::new(Semaphore::new(max_workers.max(1))),
-            admission: Arc::new(Semaphore::new(2)),
+            semaphore: Arc::new(Semaphore::new(workers)),
+            admission: Arc::new(Semaphore::new(workers.max(2))),
         }
     }
 

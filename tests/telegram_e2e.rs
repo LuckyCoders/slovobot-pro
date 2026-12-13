@@ -1066,15 +1066,11 @@ async fn successful_votes_quote_or_link_the_rated_post_without_pinging_the_voter
         ),
     ] {
         target["from"]["username"] = json!("recipient_name");
+        target["from"]["first_name"] = json!("Мария @recipient_name");
         target["chat"]["is_forum"] = json!(true);
         target["message_thread_id"] = json!(21);
         target["is_topic_message"] = json!(true);
         ctx.send(target.clone()).await;
-        if id == 202 {
-            slovobot_pro::db::rep::toggle_rating_mute(ctx.pool(), GROUP, TARGET)
-                .await
-                .unwrap();
-        }
         sqlx::query("DELETE FROM rep_cooldowns WHERE chat_id = $1")
             .bind(GROUP)
             .execute(ctx.pool())
@@ -1091,8 +1087,9 @@ async fn successful_votes_quote_or_link_the_rated_post_without_pinging_the_voter
         let post = only_request(&ctx.mock, "sendMessage");
         let text = post.fields["text"].as_str().unwrap();
         assert!(text.contains("Иван &lt;А&gt;"));
-        assert!(!text.contains("@voter_name") && !text.contains("tg://user"));
-        assert_eq!(text.contains("@recipient_name"), id == 201);
+        assert!(text.contains("Мария ＠recipient_name"));
+        assert!(!text.contains("@voter_name") && !text.contains("@recipient_name"));
+        assert!(!text.contains("tg://user"));
         assert_eq!(text.split_once('\n').unwrap().1, expected);
         assert_eq!(post.fields["chat_id"], GROUP);
         assert_eq!(post.fields["parse_mode"], "HTML");
@@ -1352,6 +1349,65 @@ async fn release_announcements_respect_opt_in_and_concurrent_startup() {
             .await
             .unwrap();
     assert!(!enabled);
+
+    // MigrateToChatId during release announcement must migrate the chat, preserve the
+    // subscription, roll back the undelivered version, and deliver to the new supergroup.
+    const OLD_BASIC_GROUP: i64 = -8880244;
+    const NEW_SUPERGROUP: i64 = -1008880244;
+    let Some(mig_ctx) = TestContext::new(&[OLD_BASIC_GROUP, NEW_SUPERGROUP], &[ADMIN]).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO chats (chat_id, chat_type, bot_status, release_notifications, release_notification_version)
+         VALUES ($1, 'group', 'administrator', TRUE, $2)
+         ON CONFLICT (chat_id) DO UPDATE SET
+             bot_status = 'administrator',
+             release_notifications = TRUE,
+             release_notification_version = EXCLUDED.release_notification_version",
+    )
+    .bind(OLD_BASIC_GROUP)
+    .bind(&previous)
+    .execute(mig_ctx.pool())
+    .await
+    .unwrap();
+    mig_ctx.mock.enqueue(
+        "sendMessage",
+        400,
+        json!({
+            "ok": false,
+            "error_code": 400,
+            "description": "Bad Request: group chat was upgraded to a supergroup chat",
+            "parameters": {"migrate_to_chat_id": NEW_SUPERGROUP}
+        }),
+    );
+    let needs_retry = announce_releases(&mig_ctx.bot, &mig_ctx.state)
+        .await
+        .unwrap();
+    assert!(needs_retry);
+    let old_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chats WHERE chat_id = $1)")
+            .bind(OLD_BASIC_GROUP)
+            .fetch_one(mig_ctx.pool())
+            .await
+            .unwrap();
+    assert!(!old_exists);
+    mig_ctx.mock.take_requests();
+    let second_retry = announce_releases(&mig_ctx.bot, &mig_ctx.state)
+        .await
+        .unwrap();
+    assert!(!second_retry);
+    let migrated_post = only_request(&mig_ctx.mock, "sendMessage");
+    assert_eq!(
+        migrated_post.fields["chat_id"].as_i64(),
+        Some(NEW_SUPERGROUP)
+    );
+    let still_subscribed: bool =
+        sqlx::query_scalar("SELECT release_notifications FROM chats WHERE chat_id = $1")
+            .bind(NEW_SUPERGROUP)
+            .fetch_one(mig_ctx.pool())
+            .await
+            .unwrap();
+    assert!(still_subscribed);
 }
 
 #[tokio::test]
@@ -2205,7 +2261,7 @@ async fn nofuck_hardcore_counts_edits_of_older_messages() {
         only_request(&ctx.mock, "sendMessage").fields["text"]
             .as_str()
             .unwrap()
-            .starts_with("Хардкор-режим «Без мата» включён")
+            .starts_with("Хардкор-режим «Без мата» включен")
     );
     ctx.mock.take_requests();
     older["edit_date"] = json!(now + 1);
@@ -2216,6 +2272,181 @@ async fn nofuck_hardcore_counts_edits_of_older_messages() {
             .as_str()
             .is_some_and(|text| text.contains("нарушил условия вызова"))
     }));
+}
+
+#[tokio::test]
+async fn rating_old_profane_message_preserves_archive_and_nofuck_streak() {
+    const CHAT: i64 = -1008880225;
+    const ALICE: i64 = 880225;
+    const BOB: i64 = 880226;
+    let Some(ctx) = TestContext::new(&[CHAT], &[ALICE, BOB]).await else {
+        return;
+    };
+
+    let now = chrono::Utc::now().timestamp();
+    let mut old_profane = message(CHAT, 10, ALICE, "ну и пиздец");
+    old_profane["date"] = json!(now - 300);
+    old_profane["from"]["username"] = json!("alice_user");
+    ctx.send(old_profane.clone()).await;
+
+    let (before_created, before_edited): (
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT created_at, edited_at FROM messages WHERE chat_id = $1 AND message_id = 10",
+    )
+    .bind(CHAT)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+
+    // Start Alice's challenge after the old profane message.
+    ctx.send(message(CHAT, 11, ALICE, "/nofuck_challenge"))
+        .await;
+    assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
+    let started_before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
+        "SELECT started_at FROM nofuck_challenges WHERE chat_id = $1 AND user_id = $2",
+    )
+    .bind(CHAT)
+    .bind(ALICE)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+
+    // Configure positive and negative emoji triggers.
+    ctx.mock
+        .set_response("getChatMember", member(ALICE, "administrator"));
+    ctx.send(message(CHAT, 12, ALICE, "/rating_commands emoji + add 👍"))
+        .await;
+    ctx.mock
+        .set_response("getChatMember", member(ALICE, "administrator"));
+    ctx.send(message(CHAT, 13, ALICE, "/rating_commands emoji - add 👎"))
+        .await;
+
+    // 1. Reply "+" on Alice's old profane post + redelivery of same update.
+    ctx.mock.take_requests();
+    let mut plus_reply = message(CHAT, 14, BOB, "+");
+    plus_reply["from"]["username"] = json!("bob_voter");
+    ctx.send(reply(plus_reply.clone(), old_profane.clone()))
+        .await;
+    let notice = only_request(&ctx.mock, "sendMessage");
+    let notice_text = notice.fields["text"].as_str().unwrap();
+    assert!(!notice_text.contains("@alice_user") && !notice_text.contains("@bob_voter"));
+    assert!(!notice_text.contains("нарушил"));
+    assert!(notice.fields.get("reply_parameters").is_none());
+
+    // Redelivery of the exact same reply vote must not change reputation again.
+    ctx.mock.take_requests();
+    ctx.send(reply(plus_reply, old_profane.clone())).await;
+    let balance_after_reply: i64 =
+        sqlx::query_scalar("SELECT balance FROM rep_balances WHERE chat_id = $1 AND user_id = $2")
+            .bind(CHAT)
+            .bind(ALICE)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert_eq!(balance_after_reply, 1);
+
+    // 2. Reaction rejection while Bob is on cooldown must NOT reply to Alice's post!
+    let make_reaction = |emoji: &str| {
+        let payload = json!({
+            "chat": old_profane["chat"],
+            "message_id": 10,
+            "user": {"id": BOB, "is_bot": false, "first_name": "Bob", "username": "bob_voter"},
+            "date": now,
+            "old_reaction": [],
+            "new_reaction": [{"type": "emoji", "emoji": emoji}],
+        });
+        let update: Update = serde_json::from_str(&format!(
+            r#"{{"update_id":99,"message_reaction":{payload}}}"#
+        ))
+        .unwrap();
+        let teloxide::types::UpdateKind::MessageReaction(reaction) = update.kind else {
+            panic!("expected reaction");
+        };
+        reaction
+    };
+
+    ctx.mock.take_requests();
+    handle_message_reaction(ctx.bot.clone(), make_reaction("👍"), ctx.state.clone())
+        .await
+        .unwrap();
+    let cooldown_notice = only_request(&ctx.mock, "sendMessage");
+    assert!(cooldown_notice.fields.get("reply_parameters").is_none());
+    assert!(
+        cooldown_notice.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("секунд")
+    );
+
+    // Clear cooldown, test negative reaction on old profane post + redelivery.
+    sqlx::query("DELETE FROM rep_cooldowns WHERE chat_id = $1")
+        .bind(CHAT)
+        .execute(ctx.pool())
+        .await
+        .unwrap();
+    ctx.mock.take_requests();
+    handle_message_reaction(ctx.bot.clone(), make_reaction("👎"), ctx.state.clone())
+        .await
+        .unwrap();
+    let neg_notice = only_request(&ctx.mock, "sendMessage");
+    assert!(neg_notice.fields.get("reply_parameters").is_none());
+    let neg_text = neg_notice.fields["text"].as_str().unwrap();
+    assert!(!neg_text.contains("@alice_user") && !neg_text.contains("@bob_voter"));
+
+    // Redelivery of the exact same negative reaction must be deduplicated without changing balance.
+    sqlx::query("DELETE FROM rep_cooldowns WHERE chat_id = $1")
+        .bind(CHAT)
+        .execute(ctx.pool())
+        .await
+        .unwrap();
+    ctx.mock.take_requests();
+    handle_message_reaction(ctx.bot.clone(), make_reaction("👎"), ctx.state.clone())
+        .await
+        .unwrap();
+    assert!(ctx.mock.requests("sendMessage").is_empty());
+    let balance_after_dup_reaction: i64 =
+        sqlx::query_scalar("SELECT balance FROM rep_balances WHERE chat_id = $1 AND user_id = $2")
+            .bind(CHAT)
+            .bind(ALICE)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert_eq!(balance_after_dup_reaction, 0);
+
+    // Verify Alice's streak, started_at, and archive timestamps are completely untouched.
+    assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
+    let (active_after, started_after): (bool, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "SELECT active, started_at FROM nofuck_challenges WHERE chat_id = $1 AND user_id = $2",
+    )
+    .bind(CHAT)
+    .bind(ALICE)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert!(active_after);
+    assert_eq!(started_after, started_before);
+
+    let (after_created, after_edited): (
+        chrono::DateTime<chrono::Utc>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = sqlx::query_as(
+        "SELECT created_at, edited_at FROM messages WHERE chat_id = $1 AND message_id = 10",
+    )
+    .bind(CHAT)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(after_created, before_created);
+    assert_eq!(after_edited, before_edited);
+
+    // Control check: a genuinely new profane message by Alice DOES break her streak.
+    ctx.mock.take_requests();
+    let mut new_profane = message(CHAT, 20, ALICE, "блять");
+    new_profane["date"] = json!(now + 10);
+    ctx.send(new_profane).await;
+    assert!(!ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
 }
 
 #[tokio::test]
@@ -2336,4 +2567,172 @@ async fn otlp_exports_correlated_spans_without_private_fields() {
     assert!(!serialized.contains("private text"));
     assert!(!serialized.contains("chat_id"));
     assert!(!serialized.contains("user_id"));
+}
+
+#[tokio::test]
+async fn word_stats_exclude_forwards_and_dms_track_edits_and_cap_top_at_20() {
+    const GROUP_X: i64 = -1008880231;
+    const GROUP_Y: i64 = -1008880232;
+    const ALICE: i64 = 880231;
+    const BOB: i64 = 880232;
+    let Some(ctx) = TestContext::new(&[GROUP_X, GROUP_Y, ALICE], &[ALICE, BOB]).await else {
+        return;
+    };
+
+    // Group X: Alice regular message + duplicate redelivery + Bob regular message.
+    let alice_msg = message(GROUP_X, 1, ALICE, "компилятор компилятор");
+    ctx.send(alice_msg.clone()).await;
+    ctx.send(alice_msg.clone()).await; // redelivery must not double-count
+    ctx.send(message(GROUP_X, 2, BOB, "паяльник паяльник паяльник"))
+        .await;
+
+    // Group X: forwarded message by Alice MUST NOT count toward /me or group /top.
+    let mut fwd = message(GROUP_X, 3, ALICE, "пересылка пересылка пересылка");
+    fwd["forward_origin"] =
+        json!({"type": "hidden_user", "date": 1_767_100_000, "sender_user_name": "Someone"});
+    ctx.send(fwd).await;
+
+    // Group Y: Alice regular message.
+    ctx.send(message(
+        GROUP_Y,
+        1,
+        ALICE,
+        "телеметрия телеметрия телеметрия телеметрия",
+    ))
+    .await;
+
+    // DM messages & DM forwards by Alice MUST NOT count toward global /me or DM /top.
+    ctx.send(message(
+        ALICE,
+        1,
+        ALICE,
+        "личное личное личное личное личное",
+    ))
+    .await;
+
+    // Check Group X /me for Alice.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP_X, 4, ALICE, "/me")).await;
+    let group_me = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(group_me.contains("Компилятор (2)"));
+    assert!(!group_me.contains("Паяльник"));
+    assert!(!group_me.contains("Телеметрия"));
+    assert!(!group_me.contains("Пересылка"));
+    assert!(!group_me.contains("Личное"));
+
+    // Check DM /me and /start me for Alice.
+    ctx.mock.take_requests();
+    ctx.send(message(ALICE, 2, ALICE, "/me")).await;
+    let dm_me = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(dm_me.contains("Телеметрия (4)"));
+    assert!(dm_me.contains("Компилятор (2)"));
+    assert!(dm_me.contains("Топ-20 ваших частых слов: /top"));
+    assert!(!dm_me.contains("Пересылка"));
+    assert!(!dm_me.contains("Личное"));
+
+    ctx.mock.take_requests();
+    ctx.send(message(ALICE, 3, ALICE, "/start me")).await;
+    let start_me = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(start_me.contains("Телеметрия (4)"));
+    assert!(start_me.contains("Компилятор (2)"));
+
+    // Edit Alice's message in Group X: old count replaced by new text; redelivery idempotent.
+    let mut edited = alice_msg.clone();
+    edited["text"] = json!("компилятор интерпретатор");
+    edited["edit_date"] = json!(1_767_100_100);
+    ctx.edit(edited.clone()).await;
+    ctx.edit(edited).await;
+
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP_X, 5, ALICE, "/me")).await;
+    let group_me_edited = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(group_me_edited.contains("Компилятор (1)"));
+    assert!(group_me_edited.contains("Интерпретатор (1)"));
+
+    // Add 25 distinct words in Group X and confirm /top caps at 20.
+    let letters: Vec<char> = "абвгдежзийклмнопрстуфхцчш".chars().collect();
+    let many_words: String = letters
+        .iter()
+        .map(|ch| format!("словотест{ch}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    ctx.send(message(GROUP_X, 6, BOB, &many_words)).await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP_X, 7, BOB, "/top")).await;
+    let top_text = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(top_text.contains("Топ-20 слов чата"));
+    assert!(top_text.contains("<blockquote expandable>"));
+    let word_lines = top_text
+        .lines()
+        .map(|line| {
+            line.trim_start_matches("<blockquote expandable>")
+                .trim_end_matches("</blockquote>")
+        })
+        .filter(|line| line.ends_with(')'))
+        .filter(|line| {
+            line.chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || matches!(c, '🥇' | '🥈' | '🥉'))
+        })
+        .count();
+    assert_eq!(
+        word_lines, 20,
+        "expected exactly 20 lines in /top: {top_text}"
+    );
+
+    // Edit Alice's message again so both previous words drop to 0 and confirm rows are deleted.
+    let mut edited2 = alice_msg;
+    edited2["text"] = json!("ассемблер");
+    edited2["edit_date"] = json!(1_767_100_200);
+    ctx.edit(edited2).await;
+
+    let leftover_ws: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM word_stats WHERE chat_id = $1 AND user_id = $2 AND word IN ('компилятор', 'интерпретатор')",
+    )
+    .bind(GROUP_X)
+    .bind(ALICE)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    let leftover_cws: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM chat_word_stats WHERE chat_id = $1 AND word IN ('компилятор', 'интерпретатор')",
+    )
+    .bind(GROUP_X)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    let leftover_uws: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_word_stats WHERE user_id = $1 AND word IN ('компилятор', 'интерпретатор')",
+    )
+    .bind(ALICE)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(leftover_ws, 0);
+    assert_eq!(leftover_cws, 0);
+    assert_eq!(leftover_uws, 0);
+    let user_top = slovobot_pro::db::stats::get_user_top_words(ctx.pool(), ALICE, 20)
+        .await
+        .unwrap();
+    assert!(user_top.iter().any(|w| w.word == "ассемблер" && w.cnt == 1));
+    assert!(
+        user_top
+            .iter()
+            .any(|w| w.word == "телеметрия" && w.cnt == 4)
+    );
 }
