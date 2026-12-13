@@ -59,6 +59,8 @@ struct CliArgs {
 
 impl CliArgs {
     fn parse() -> Self {
+        // Skip argv[0]. Local loadgen CLI switches are not used for security decisions.
+        // nosemgrep: rust.lang.security.args.args
         let mut args = env::args().skip(1);
         let mut bind = "0.0.0.0:18081".to_owned();
         let mut metrics_addr = "127.0.0.1:19095".to_owned();

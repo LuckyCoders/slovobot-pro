@@ -15,3 +15,11 @@ description = "Synthetic postgres password for the throwaway backup-restore CI t
 regexes = [
   '''restore-test''',
 ]
+
+[[allowlists]]
+description = "Synthetic credential-rejection unit test URI in src/config.rs from commit 4422f27"
+commits = ["4422f277bb58ac87a6a73b49dd93049a89dcde95"]
+paths = ['''^src/config\.rs$''']
+regexes = [
+  '''http://user:pass@127\.0\.0\.1:8081''',
+]

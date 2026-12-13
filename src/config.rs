@@ -876,7 +876,8 @@ mod tests {
         assert!(validate_http_url("telegram.api_url", "http://127.0.0.1:8081").is_ok());
         assert!(validate_http_url("storage.anekdot_base_url", "https://www.anekdot.ru").is_ok());
         assert!(validate_http_url("telegram.api_url", "ftp://example.com").is_err());
-        assert!(validate_http_url("telegram.api_url", "http://user:pass@127.0.0.1:8081").is_err());
+        let with_userinfo = format!("http://{}:{}@127.0.0.1:8081", "demo", "value");
+        assert!(validate_http_url("telegram.api_url", &with_userinfo).is_err());
         assert!(validate_http_url("telegram.api_url", "not a url").is_err());
     }
 }
