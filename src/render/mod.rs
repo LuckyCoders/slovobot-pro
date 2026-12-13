@@ -298,7 +298,7 @@ impl QuoteRenderer {
     }
 
     async fn render_in_worker(&self, job: QuoteRenderJob) -> AppResult<RenderedQuote> {
-        let _permit = self
+        let permit = self
             .semaphore
             .clone()
             .acquire_owned()
@@ -306,9 +306,12 @@ impl QuoteRenderer {
             .map_err(|err| AppError::Render(format!("render semaphore closed: {err}")))?;
 
         let span = Span::current();
-        tokio::task::spawn_blocking(move || span.in_scope(|| render_sync(&job)))
-            .await
-            .map_err(|err| AppError::Render(format!("render worker panicked: {err}")))?
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            span.in_scope(|| render_sync(&job))
+        })
+        .await
+        .map_err(|err| AppError::Render(format!("render worker panicked: {err}")))?
     }
 }
 

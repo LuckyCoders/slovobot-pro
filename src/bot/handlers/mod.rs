@@ -11,20 +11,20 @@ pub use lifecycle::{PendingBotMembership, handle_my_chat_member};
 use std::sync::Arc;
 use std::time::Instant;
 
+use futures_util::FutureExt;
 use teloxide::prelude::*;
 use tracing::instrument::WithSubscriber;
-use tracing::{Instrument, Span, field, info_span, warn};
+use tracing::{Instrument, Span, error, field, info_span, warn};
 
+use crate::bot::commands::BotCommand;
 use crate::bot::quote_handler::{
     handle_qpack_callback, handle_qsettings_callback, handle_qtop_callback,
 };
 use crate::bot::telegram::{chat_type_str, is_forum_chat};
 use crate::bot::{AppBot, AppState};
 use crate::config::ChatCooldownSettings;
-use crate::db::cooldowns as db_cooldowns;
-use crate::db::media_pool;
-use crate::db::rep::{self, ChatRepTriggers};
-use crate::error::AppResult;
+use crate::db::rep::ChatRepTriggers;
+use crate::error::{AppError, AppResult};
 use crate::observability::{HandlerKind, UpdateKind, record_span_error};
 
 // Keep tracing filters on the original module target.
@@ -35,6 +35,7 @@ pub async fn handle_callback_query(
     q: CallbackQuery,
     state: AppState,
 ) -> ResponseResult<()> {
+    state.metrics.record_poll_ok();
     state.metrics.record_update(UpdateKind::CallbackQuery);
     let span = update_span("callback_query", q.regular_message().map(|msg| &msg.chat));
     async {
@@ -72,6 +73,7 @@ fn update_span(kind: &'static str, chat: Option<&teloxide::types::Chat>) -> Span
 
 fn spawn_heavy_command<F>(
     state: &AppState,
+    cmd: BotCommand,
     chat_id: i64,
     msg_id: i32,
     started: &mut Option<Instant>,
@@ -85,11 +87,24 @@ fn spawn_heavy_command<F>(
         .take()
         .expect("a command dispatches at most one future");
     let metrics = Arc::clone(&state.metrics);
-    state.tasks.spawn(
+    state.command_tasks.spawn(
         async move {
             async move {
-                let result = fut.await;
-                metrics.record_command_duration_ms(started.elapsed().as_millis() as u64);
+                let result = match std::panic::AssertUnwindSafe(fut).catch_unwind().await {
+                    Ok(res) => res,
+                    Err(_) => {
+                        error!(
+                            chat_id,
+                            msg_id,
+                            command = cmd.metric_name(),
+                            "offloaded command task panicked; isolated from process"
+                        );
+                        Err(AppError::Other(anyhow::anyhow!(
+                            "offloaded command panicked"
+                        )))
+                    }
+                };
+                metrics.record_command_duration_for(cmd, started.elapsed().as_millis() as u64);
                 if let Err(err) = result {
                     record_span_error(&err);
                     metrics.record_handler_error(HandlerKind::OffloadedCommand, &err);
@@ -107,42 +122,26 @@ async fn get_cached_rep_triggers(
     state: &AppState,
     chat_id: i64,
 ) -> AppResult<Arc<ChatRepTriggers>> {
-    if let Some(cached) = state.rep_triggers.get(&chat_id) {
-        return Ok(cached);
-    }
-    let loaded = Arc::new(rep::get_chat_triggers(state.db.pool(), chat_id).await?);
-    state.rep_triggers.insert(chat_id, Arc::clone(&loaded));
-    Ok(loaded)
+    state.reputation().triggers(chat_id).await
 }
 
 async fn get_cached_rating_enabled(state: &AppState, chat_id: i64) -> AppResult<bool> {
-    if let Some(cached) = state.rating_enabled.get(&chat_id) {
-        return Ok(cached);
-    }
-    let enabled = rep::is_rating_enabled(state.db.pool(), chat_id).await?;
-    state.rating_enabled.insert(chat_id, enabled);
-    Ok(enabled)
+    state.reputation().notifications_enabled(chat_id).await
 }
 
 async fn get_cached_gif_enabled(state: &AppState, chat_id: i64) -> AppResult<bool> {
-    if let Some(cached) = state.gif_enabled.get(&chat_id) {
-        return Ok(cached);
-    }
-    let enabled = media_pool::is_gif_enabled(state.db.pool(), chat_id).await?;
-    state.gif_enabled.insert(chat_id, enabled);
-    Ok(enabled)
+    state.chat_settings().gif_enabled(chat_id).await
 }
 
 async fn get_cached_chat_cooldowns(
     state: &AppState,
     chat_id: i64,
 ) -> AppResult<Arc<ChatCooldownSettings>> {
-    if let Some(cached) = state.chat_cooldowns.get(&chat_id) {
-        return Ok(cached);
-    }
-    let loaded = Arc::new(db_cooldowns::get_chat_cooldowns(state.db.pool(), chat_id).await?);
-    state.chat_cooldowns.insert(chat_id, Arc::clone(&loaded));
-    Ok(loaded)
+    state.chat_settings().chat_cooldowns(chat_id).await
+}
+
+async fn get_cached_archive_texts(state: &AppState, chat_id: i64) -> AppResult<bool> {
+    state.chat_settings().archive_texts_enabled(chat_id).await
 }
 
 fn user_display_name(u: &teloxide::types::User) -> String {

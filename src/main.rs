@@ -19,15 +19,14 @@ use slovobot_pro::bot::handlers::{
     handle_callback_query, handle_edited_message, handle_message, handle_message_reaction,
     handle_message_reaction_count, handle_my_chat_member,
 };
+use slovobot_pro::bot::outbound::OutboundSender;
 use slovobot_pro::bot::quote_handler::flush_all_dm_batches;
 use slovobot_pro::bot::{AppBot, AppState, releases};
 use slovobot_pro::config::AppConfig;
-use slovobot_pro::db::{Database, media_pool, nofuck, stats as db_stats};
+use slovobot_pro::db::{Database, archive, media_pool, nofuck, stats as db_stats};
 use slovobot_pro::features::jokes::{ANEKDOT_BASE_URL, anek_search_cache};
 use slovobot_pro::observability::otel::{OtelConfig, OtelLayer};
-use slovobot_pro::observability::{
-    Metrics, RuntimeSnapshot, init_tracing, run_healthcheck_probe, run_http_server,
-};
+use slovobot_pro::observability::{Metrics, init_tracing, run_healthcheck_probe, run_http_server};
 use slovobot_pro::render::QuoteRenderer;
 use slovobot_pro::render::assets::AssetCache;
 
@@ -222,8 +221,12 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         }
     }
 
+    let command_tasks = TaskTracker::new();
     let tasks = TaskTracker::new();
     let shutdown = CancellationToken::new();
+
+    // Fail fast on startup if embedded profanity rules TOML fails to compile.
+    slovobot_pro::features::profanity::warmup();
 
     // Periodic maintenance GC (runs once at startup, then every 24h until shutdown)
     let gc_assets = assets.clone();
@@ -233,7 +236,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let cleanup_metrics = Arc::clone(&metrics);
     let cleanup_pool = db.pool().clone();
     let cleanup_cancel = shutdown.clone();
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(60));
         loop {
             tokio::select! {
@@ -246,7 +249,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
             }
         }
     });
-    tokio::spawn(async move {
+    tasks.spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(24 * 3600));
         loop {
             tokio::select! {
@@ -263,9 +266,57 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         }
     });
 
+    if cfg.storage.message_text_retention_days > 0 {
+        let retention_days = cfg.storage.message_text_retention_days;
+        let retention_pool = db.pool().clone();
+        let retention_cancel = shutdown.clone();
+        tasks.spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(6 * 3600));
+            loop {
+                tokio::select! {
+                    _ = retention_cancel.cancelled() => break,
+                    _ = interval.tick() => {
+                        match archive::redact_expired_message_texts_until(&retention_pool, retention_days, Some(&retention_cancel)).await {
+                            Ok(n) if n > 0 => info!(redacted_rows = n, retention_days, "redacted expired archived message texts"),
+                            Ok(_) => {}
+                            Err(err) => warn!(error = %err, retention_days, "failed redacting expired archived message texts"),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Zero-overhead polling health recovery probe: stays completely idle while polling is healthy,
+    // and only calls `getMe` every 10s after a polling error so a quiet bot recovers `/readyz`
+    // automatically when Telegram comes back even with zero incoming messages.
+    let probe_bot = bot.clone();
+    let probe_metrics = Arc::clone(&metrics);
+    let probe_cancel = shutdown.clone();
+    tasks.spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(10));
+        loop {
+            tokio::select! {
+                _ = probe_cancel.cancelled() => break,
+                _ = interval.tick() => {
+                    if probe_metrics.poll_error_streak() > 0
+                        && !probe_metrics.has_poll_conflict()
+                        && probe_bot.get_me().await.is_ok()
+                    {
+                        probe_metrics.record_poll_probe_ok();
+                    }
+                }
+            }
+        }
+    });
+
     let llm_cooldowns = SyncCache::builder()
         .max_capacity(10_000)
         .time_to_live(Duration::from_secs(cfg.llm.user_cooldown_secs.max(1)))
+        .build();
+    let llm_daily_usage = SyncCache::builder()
+        .max_capacity(2_000)
+        .time_to_live(Duration::from_secs(48 * 3600))
         .build();
     let command_cooldowns = slovobot_pro::bot::cooldowns::CommandCooldowns::new(&cfg.cooldowns);
     let known_chats = SyncCache::builder()
@@ -292,12 +343,20 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .max_capacity(1_000)
         .time_to_live(Duration::from_secs(600))
         .build();
+    let archive_texts = SyncCache::builder()
+        .max_capacity(1_000)
+        .time_to_live(Duration::from_secs(600))
+        .build();
     let toxic_holders = SyncCache::builder()
         .max_capacity(1_000)
         .time_to_live(Duration::from_secs(300))
         .build();
     let chat_ranks = SyncCache::builder()
         .max_capacity(1_000)
+        .time_to_live(Duration::from_secs(120))
+        .build();
+    let chat_ranks_table = SyncCache::builder()
+        .max_capacity(4)
         .time_to_live(Duration::from_secs(120))
         .build();
     let pending_pack_creations = SyncCache::builder()
@@ -308,6 +367,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .max_capacity(32)
         .time_to_live(Duration::from_secs(900))
         .build();
+    let outbound = OutboundSender::new(Arc::clone(&metrics), shutdown.clone());
 
     let state = AppState {
         cfg: Arc::clone(&cfg),
@@ -317,6 +377,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         renderer: QuoteRenderer::new(cfg.quotes.max_render_workers),
         assets,
         metrics: Arc::clone(&metrics),
+        outbound,
         bot_username: Arc::new(bot_username),
         bot_user_id,
         anekdot_base_url: cfg
@@ -327,8 +388,10 @@ async fn async_main(healthcheck: bool) -> Result<()> {
             .into(),
         anek_searches: anek_search_cache(),
         llm_cooldowns,
+        llm_daily_usage,
         command_cooldowns,
         dm_forward_batches: Arc::new(DashMap::new()),
+        command_tasks: command_tasks.clone(),
         tasks: tasks.clone(),
         shutdown: shutdown.clone(),
         active_nofuck,
@@ -339,9 +402,11 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         chat_cooldowns,
         rating_enabled,
         gif_enabled,
+        archive_texts,
         gif_cleanup: Default::default(),
         toxic_holders,
         chat_ranks,
+        chat_ranks_table,
         pack_locks: Arc::new(DashMap::new()),
         pending_pack_creations,
         pending_pack_imports,
@@ -349,44 +414,8 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let bot_for_shutdown = bot.clone();
     let state_for_shutdown = state.clone();
     {
-        let active_nofuck = state.active_nofuck.clone();
-        let dm_forward_batches = state.dm_forward_batches.clone();
-        let tasks = state.tasks.clone();
-        let known_chats = state.known_chats.clone();
-        let known_users = state.known_users.clone();
-        let rep_triggers = state.rep_triggers.clone();
-        let chat_cooldowns = state.chat_cooldowns.clone();
-        let rating_enabled = state.rating_enabled.clone();
-        let gif_enabled = state.gif_enabled.clone();
-        let toxic_holders = state.toxic_holders.clone();
-        let chat_ranks = state.chat_ranks.clone();
-        let anek_searches = state.anek_searches.clone();
-        let llm_cooldowns = state.llm_cooldowns.clone();
-        let command_cooldowns = state.command_cooldowns.clone();
-        let pending_pack_creations = state.pending_pack_creations.clone();
-        let pending_pack_imports = state.pending_pack_imports.clone();
-        let assets = state.assets.clone();
-        metrics.set_runtime_probe(Arc::new(move || RuntimeSnapshot {
-            in_flight_tasks: tasks.len(),
-            dm_batches_pending: dm_forward_batches.len(),
-            active_nofuck_participants: active_nofuck.len(),
-            known_chats: known_chats.entry_count() as usize,
-            known_users: known_users.entry_count() as usize,
-            rep_triggers: rep_triggers.entry_count() as usize,
-            chat_cooldowns: chat_cooldowns.entry_count() as usize,
-            rating_enabled: rating_enabled.entry_count() as usize,
-            gif_enabled: gif_enabled.entry_count() as usize,
-            toxic_holders: toxic_holders.entry_count() as usize,
-            chat_ranks: chat_ranks.entry_count() as usize,
-            anek_searches: anek_searches.entry_count() as usize,
-            llm_cooldowns: llm_cooldowns.entry_count() as usize,
-            command_user_cooldowns: command_cooldowns.user_entry_count(),
-            command_global_cooldowns: command_cooldowns.global_entry_count(),
-            pending_pack_creations: pending_pack_creations.entry_count() as usize,
-            pending_pack_imports: pending_pack_imports.entry_count() as usize,
-            ram_images: assets.ram_cache_entries(),
-            ram_image_cache_bytes: assets.ram_cache_weighted_bytes(),
-        }));
+        let snapshot_state = state.clone();
+        metrics.set_runtime_probe(Arc::new(move || snapshot_state.runtime_snapshot()));
     }
 
     match bot.get_webhook_info().await {
@@ -442,11 +471,13 @@ async fn async_main(healthcheck: bool) -> Result<()> {
             }
         }
     });
+    let shutdown_for_drain = shutdown.clone();
     let shutdown_task = tokio::spawn(async move {
         wait_for_shutdown_signal().await;
-        shutdown_metrics.set_ready(false);
-        info!("shutdown signal received; draining Telegram dispatcher, tasks, and HTTP server");
-        shutdown.cancel();
+        shutdown_metrics.mark_shutting_down();
+        info!(
+            "shutdown signal received; draining Telegram dispatcher, outbound queue, tasks, and HTTP server"
+        );
         stop_polling.stop();
     });
 
@@ -457,30 +488,56 @@ async fn async_main(healthcheck: bool) -> Result<()> {
             listener,
             Arc::new(move |err: teloxide::RequestError| {
                 polling_metrics.record_telegram_error(&err);
+                if matches!(
+                    err,
+                    teloxide::RequestError::Api(teloxide::ApiError::TerminatedByOtherGetUpdates)
+                ) {
+                    polling_metrics.record_poll_conflict();
+                } else {
+                    polling_metrics.record_poll_error();
+                }
                 gif_cleanup.cancel_all();
                 async move { warn!(error = %err, "Telegram polling error") }
             }),
         )
         .await;
-    metrics.set_ready(false);
+    metrics.mark_shutting_down();
     state_for_shutdown.gif_cleanup.cancel_all();
     shutdown_task.abort();
     if let Err(err) = &dispatch_result {
         metrics.record_telegram_error(err);
     }
 
-    // Flush any pending DM forwarded quote batches and drain in-flight background commands
+    // 1. Flush pending DM forwarded quote batches and let in-flight offloaded commands finish
+    //    producing outbound replies BEFORE draining the outbound queue and cancelling timers.
+    //    Total bounded shutdown budget: 6 + 10 + 12 + 4 + 2 + 2 + 4 = 40s (<= 50s stop_grace_period).
     let _ = tokio::time::timeout(
-        Duration::from_secs(10),
+        Duration::from_secs(6),
         flush_all_dm_batches(&bot_for_shutdown, &state_for_shutdown),
     )
     .await;
-    tasks.close();
-    if tokio::time::timeout(Duration::from_secs(20), tasks.wait())
+    command_tasks.close();
+    if tokio::time::timeout(Duration::from_secs(10), command_tasks.wait())
         .await
         .is_err()
     {
-        warn!("timed out waiting for background tasks to finish during shutdown");
+        warn!("timed out waiting for offloaded command tasks to finish during shutdown");
+    }
+    if tokio::time::timeout(Duration::from_secs(12), state_for_shutdown.outbound.drain())
+        .await
+        .is_err()
+    {
+        warn!("timed out waiting for outbound message queue to drain during shutdown");
+    }
+    // 2. Now cancel shutdown so long-lived timers (auto-delete, GIF cleanup, release announcer,
+    //    retention sweeper, poll probe) exit promptly before closing the PostgreSQL pool.
+    shutdown_for_drain.cancel();
+    tasks.close();
+    if tokio::time::timeout(Duration::from_secs(4), tasks.wait())
+        .await
+        .is_err()
+    {
+        warn!("timed out waiting for background timer tasks to finish during shutdown");
     }
 
     if let Some(handle) = otel_handle {
@@ -489,9 +546,9 @@ async fn async_main(healthcheck: bool) -> Result<()> {
 
     let _ = http_shutdown_tx.send(true);
     if let Some(task) = http_server_task {
-        let _ = tokio::time::timeout(Duration::from_secs(3), task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
     }
-    db_pool_for_shutdown.close().await;
+    let _ = tokio::time::timeout(Duration::from_secs(4), db_pool_for_shutdown.close()).await;
 
     info!("slovobot-pro shut down cleanly");
     dispatch_result.context("failed to initialize Telegram dispatcher")
@@ -537,6 +594,8 @@ async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
         TgBotCommand::new("gfi", "Гифка для голосования"),
         TgBotCommand::new("sfi", "Неоцененный стикер"),
         TgBotCommand::new("sif", "Часто используемый стикер"),
+        TgBotCommand::new("privacy", "Настройки приватности чата"),
+        TgBotCommand::new("forget_me", "Удалить свои сохраненные тексты"),
     ];
 
     if let Err(err) = bot
@@ -548,8 +607,13 @@ async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
         warn!(error = %err, "failed registering group bot commands");
     }
 
+    let mut admin_cmds = group_cmds;
+    admin_cmds.push(TgBotCommand::new(
+        "nofuck_pardon",
+        "Отменить сброс «Без мата»",
+    ));
     if let Err(err) = bot
-        .set_my_commands(group_cmds)
+        .set_my_commands(admin_cmds)
         .scope(BotCommandScope::AllChatAdministrators)
         .await
     {

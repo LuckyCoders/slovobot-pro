@@ -1,0 +1,869 @@
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
+use futures_util::FutureExt;
+use teloxide::payloads::{SendAnimationSetters, SendMessageSetters, SendStickerSetters};
+use teloxide::prelude::*;
+use teloxide::types::{
+    ChatId, InlineKeyboardMarkup, InputFile, LinkPreviewOptions, MessageId, ParseMode,
+    ReplyParameters, ThreadId,
+};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use tracing::{Instrument, debug, error, info_span, warn};
+
+use crate::bot::telegram::{
+    CollapseThresholds, EventNotice, is_thread_not_found, send_event_notice, send_html,
+    send_html_with_collapse_title,
+};
+use crate::bot::{AppBot, AppState};
+use crate::db::media_pool;
+use crate::error::AppError;
+use crate::observability::{HandlerKind, Metrics, OutboundDropReason};
+
+const PER_CHAT_QUEUE_CAP: usize = 32;
+const MAX_GLOBAL_QUEUED: usize = 2048;
+const GLOBAL_SEND_CONCURRENCY: usize = 32;
+
+pub const DEFAULT_INTERACTIVE_TTL: Duration = Duration::from_secs(30);
+pub const DEFAULT_BACKGROUND_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum OutboundPriority {
+    Background = 0,
+    Interactive = 1,
+}
+
+#[derive(Clone, Debug)]
+pub enum OutboundJob {
+    Html {
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: String,
+        collapse: Option<(Option<String>, CollapseThresholds)>,
+    },
+    AutoDeleteHtml {
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        html: String,
+        delete_after: Duration,
+    },
+    EventNotice {
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        kind: EventNotice,
+        html: String,
+    },
+    HtmlWithMarkup {
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: String,
+        markup: InlineKeyboardMarkup,
+    },
+    MediaBatch {
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        is_gif: bool,
+        items: Vec<(i64, String)>,
+    },
+}
+
+impl OutboundJob {
+    fn chat_id(&self) -> i64 {
+        match self {
+            Self::Html { chat_id, .. }
+            | Self::AutoDeleteHtml { chat_id, .. }
+            | Self::EventNotice { chat_id, .. }
+            | Self::HtmlWithMarkup { chat_id, .. }
+            | Self::MediaBatch { chat_id, .. } => chat_id.0,
+        }
+    }
+}
+
+struct GlobalSlotGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl GlobalSlotGuard {
+    fn try_reserve(counter: &Arc<AtomicUsize>, cap: usize) -> Option<Self> {
+        let mut cur = counter.load(Ordering::Acquire);
+        while cur < cap {
+            match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {
+                    return Some(Self {
+                        counter: Arc::clone(counter),
+                    });
+                }
+                Err(next) => cur = next,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for GlobalSlotGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct QueuedJob {
+    priority: OutboundPriority,
+    enqueued_at: Instant,
+    expires_at: Instant,
+    job: OutboundJob,
+    _global_slot: GlobalSlotGuard,
+}
+
+struct ChatQueueState {
+    deque: VecDeque<QueuedJob>,
+    worker_running: bool,
+}
+
+struct ChatQueue {
+    state: Mutex<ChatQueueState>,
+}
+
+impl ChatQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ChatQueueState {
+                deque: VecDeque::new(),
+                worker_running: false,
+            }),
+        }
+    }
+}
+
+/// Bounded per-chat outbound dispatcher that decouples Telegram HTTP + `Throttle` waits
+/// from `teloxide::Dispatcher` so a slow or rate-limited chat never stalls message ingest
+/// or sibling chats.
+#[derive(Clone)]
+pub struct OutboundSender {
+    queues: Arc<DashMap<i64, Arc<ChatQueue>>>,
+    queued_depth: Arc<AtomicUsize>,
+    send_slots: Arc<Semaphore>,
+    metrics: Arc<Metrics>,
+    worker_tasks: TaskTracker,
+    shutdown: CancellationToken,
+}
+
+impl OutboundSender {
+    pub fn new(metrics: Arc<Metrics>, shutdown: CancellationToken) -> Self {
+        Self {
+            queues: Arc::new(DashMap::new()),
+            queued_depth: Arc::new(AtomicUsize::new(0)),
+            send_slots: Arc::new(Semaphore::new(GLOBAL_SEND_CONCURRENCY)),
+            metrics,
+            worker_tasks: TaskTracker::new(),
+            shutdown,
+        }
+    }
+
+    pub fn queue_depth(&self) -> usize {
+        self.queued_depth.load(Ordering::Relaxed)
+    }
+
+    pub fn active_workers(&self) -> usize {
+        self.worker_tasks.len()
+    }
+
+    /// Wait for all currently queued outbound chat workers to finish delivering.
+    pub async fn drain(&self) {
+        self.worker_tasks.close();
+        self.worker_tasks.wait().await;
+        self.worker_tasks.reopen();
+    }
+
+    pub fn enqueue_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::Html {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                collapse: None,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_collapsible_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+        collapse_title: Option<&str>,
+        thresholds: CollapseThresholds,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::Html {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                collapse: Some((collapse_title.map(str::to_owned), thresholds)),
+            },
+        )
+    }
+
+    pub fn enqueue_auto_delete_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        html: impl Into<String>,
+        delete_after: Duration,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            Duration::from_secs(15),
+            OutboundJob::AutoDeleteHtml {
+                chat_id,
+                thread_id,
+                html: html.into(),
+                delete_after,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_event_notice(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        kind: EventNotice,
+        html: impl Into<String>,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Background,
+            DEFAULT_BACKGROUND_TTL,
+            OutboundJob::EventNotice {
+                chat_id,
+                thread_id,
+                reply_to,
+                kind,
+                html: html.into(),
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_markup_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+        markup: InlineKeyboardMarkup,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::HtmlWithMarkup {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                markup,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_media_batch(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        is_gif: bool,
+        items: Vec<(i64, String)>,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Background,
+            DEFAULT_BACKGROUND_TTL,
+            OutboundJob::MediaBatch {
+                chat_id,
+                thread_id,
+                reply_to,
+                is_gif,
+                items,
+            },
+        )
+    }
+
+    /// Enqueue an outbound Telegram send without blocking the caller.
+    /// Returns `true` if accepted into the chat's bounded queue, `false` if dropped.
+    pub fn enqueue(
+        &self,
+        bot: AppBot,
+        state: AppState,
+        priority: OutboundPriority,
+        ttl: Duration,
+        job: OutboundJob,
+    ) -> bool {
+        if self.shutdown.is_cancelled() {
+            self.metrics
+                .record_outbound_drop(OutboundDropReason::Closed);
+            return false;
+        }
+        let chat_id = job.chat_id();
+        let now = Instant::now();
+
+        // Atomically reserve a global slot BEFORE inserting into DashMap so saturation never
+        // exceeds `MAX_GLOBAL_QUEUED` and never leaves orphan empty per-chat entries behind.
+        let mut slot = GlobalSlotGuard::try_reserve(&self.queued_depth, MAX_GLOBAL_QUEUED);
+
+        if slot.is_none() {
+            // Global queue is saturated: only Interactive jobs may displace an expired or
+            // Background item already sitting in this chat's existing queue.
+            if priority != OutboundPriority::Interactive {
+                self.metrics.record_outbound_drop(OutboundDropReason::Full);
+                return false;
+            }
+            let Some(existing) = self.queues.get(&chat_id) else {
+                self.metrics.record_outbound_drop(OutboundDropReason::Full);
+                return false;
+            };
+            let mut guard = existing
+                .value()
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut freed = false;
+            if guard
+                .deque
+                .front()
+                .is_some_and(|front| now > front.expires_at)
+            {
+                guard.deque.pop_front();
+                self.metrics
+                    .record_outbound_drop(OutboundDropReason::Expired);
+                freed = true;
+            }
+            if !freed
+                && let Some(bg_pos) = guard
+                    .deque
+                    .iter()
+                    .position(|q| q.priority == OutboundPriority::Background)
+            {
+                guard.deque.remove(bg_pos);
+                self.metrics.record_outbound_drop(OutboundDropReason::Full);
+                freed = true;
+            }
+            drop(guard);
+            drop(existing);
+            if freed {
+                slot = GlobalSlotGuard::try_reserve(&self.queued_depth, MAX_GLOBAL_QUEUED);
+            }
+            if slot.is_none() {
+                self.metrics.record_outbound_drop(OutboundDropReason::Full);
+                return false;
+            }
+        }
+
+        let Some(global_slot) = slot else {
+            self.metrics.record_outbound_drop(OutboundDropReason::Full);
+            return false;
+        };
+
+        let item = QueuedJob {
+            priority,
+            enqueued_at: now,
+            expires_at: now + ttl,
+            job,
+            _global_slot: global_slot,
+        };
+
+        // Hold the DashMap shard entry lock across `queue.state.lock()` (matching `remove_if` lock
+        // order) so `run_chat_worker` can never evict this queue between lookup and push.
+        let (queue, should_spawn) = {
+            let entry = self
+                .queues
+                .entry(chat_id)
+                .or_insert_with(|| Arc::new(ChatQueue::new()));
+            let queue = Arc::clone(entry.value());
+            let mut guard = queue
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            // Evict expired items at the front opportunistically before checking per-chat cap.
+            while let Some(front) = guard.deque.front() {
+                if now > front.expires_at {
+                    guard.deque.pop_front();
+                    self.metrics
+                        .record_outbound_drop(OutboundDropReason::Expired);
+                } else {
+                    break;
+                }
+            }
+
+            if guard.deque.len() >= PER_CHAT_QUEUE_CAP {
+                if priority == OutboundPriority::Interactive
+                    && let Some(bg_pos) = guard
+                        .deque
+                        .iter()
+                        .position(|q| q.priority == OutboundPriority::Background)
+                {
+                    guard.deque.remove(bg_pos);
+                    self.metrics.record_outbound_drop(OutboundDropReason::Full);
+                } else {
+                    // Dropping `item` releases its GlobalSlotGuard automatically.
+                    self.metrics.record_outbound_drop(OutboundDropReason::Full);
+                    return false;
+                }
+            }
+
+            if priority == OutboundPriority::Interactive {
+                // Keep FIFO order among Interactive jobs while placing them ahead of Background jobs.
+                let insert_at = guard
+                    .deque
+                    .iter()
+                    .position(|q| q.priority < OutboundPriority::Interactive)
+                    .unwrap_or(guard.deque.len());
+                guard.deque.insert(insert_at, item);
+            } else {
+                guard.deque.push_back(item);
+            }
+
+            let should_spawn = if guard.worker_running {
+                false
+            } else {
+                guard.worker_running = true;
+                true
+            };
+            drop(guard);
+            drop(entry);
+            (queue, should_spawn)
+        };
+
+        if should_spawn {
+            let sender = self.clone();
+            let span = info_span!("outbound.chat_worker", telegram.chat_id = chat_id);
+            self.worker_tasks.spawn(
+                async move {
+                    sender.run_chat_worker(chat_id, queue, bot, state).await;
+                }
+                .instrument(span),
+            );
+        }
+        true
+    }
+
+    async fn run_chat_worker(
+        self,
+        chat_id: i64,
+        queue: Arc<ChatQueue>,
+        bot: AppBot,
+        state: AppState,
+    ) {
+        loop {
+            let next = {
+                let mut guard = queue
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(item) = guard.deque.pop_front() {
+                    Some(item)
+                } else {
+                    guard.worker_running = false;
+                    None
+                }
+            };
+
+            let Some(item) = next else {
+                // Remove idle queue entry only if still empty and not running.
+                self.queues.remove_if(&chat_id, |_, q| {
+                    let g = q
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    g.deque.is_empty() && !g.worker_running
+                });
+                return;
+            };
+
+            // Keep `_global_slot` alive across permit wait and job execution so `MAX_GLOBAL_QUEUED`
+            // bounds total in-flight + waiting outbound jobs across all chats.
+            let QueuedJob {
+                enqueued_at,
+                expires_at,
+                job,
+                _global_slot,
+                ..
+            } = item;
+
+            if self.shutdown.is_cancelled() {
+                self.metrics
+                    .record_outbound_drop(OutboundDropReason::Closed);
+                continue;
+            }
+            if Instant::now() > expires_at {
+                self.metrics
+                    .record_outbound_drop(OutboundDropReason::Expired);
+                continue;
+            }
+
+            let is_media_batch = matches!(job, OutboundJob::MediaBatch { .. });
+            let permit = if is_media_batch {
+                // MediaBatch acquires per-item send slots around each network call so inter-item
+                // spacing sleeps never hold a global send slot.
+                None
+            } else {
+                match self.send_slots.clone().acquire_owned().await {
+                    Ok(p) => Some(p),
+                    Err(_) => {
+                        self.metrics
+                            .record_outbound_drop(OutboundDropReason::Closed);
+                        continue;
+                    }
+                }
+            };
+
+            // Re-check shutdown and TTL after waiting for a global send permit.
+            if self.shutdown.is_cancelled() {
+                drop(permit);
+                self.metrics
+                    .record_outbound_drop(OutboundDropReason::Closed);
+                continue;
+            }
+            let now_after_wait = Instant::now();
+            if now_after_wait > expires_at {
+                drop(permit);
+                self.metrics
+                    .record_outbound_drop(OutboundDropReason::Expired);
+                continue;
+            }
+
+            let wait_ms = now_after_wait
+                .saturating_duration_since(enqueued_at)
+                .as_millis()
+                .min(u128::from(u64::MAX)) as u64;
+            self.metrics.record_outbound_queue_wait_ms(wait_ms);
+
+            if std::panic::AssertUnwindSafe(self.execute_job(&bot, &state, job))
+                .catch_unwind()
+                .await
+                .is_err()
+            {
+                let err = AppError::Other(anyhow::anyhow!("outbound chat worker job panicked"));
+                self.metrics
+                    .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                error!(
+                    chat_id,
+                    "outbound chat worker job panicked; isolated so chat queue continues draining"
+                );
+            }
+            drop(permit);
+            drop(_global_slot);
+        }
+    }
+
+    async fn execute_job(&self, bot: &AppBot, state: &AppState, job: OutboundJob) {
+        match job {
+            OutboundJob::Html {
+                chat_id,
+                thread_id,
+                reply_to,
+                html,
+                collapse,
+            } => {
+                let res = match collapse {
+                    Some((title, thresholds)) => {
+                        send_html_with_collapse_title(
+                            bot,
+                            &state.metrics,
+                            chat_id,
+                            thread_id,
+                            reply_to,
+                            &html,
+                            title.as_deref(),
+                            thresholds,
+                        )
+                        .await
+                    }
+                    None => {
+                        send_html(bot, &state.metrics, chat_id, thread_id, reply_to, &html).await
+                    }
+                };
+                if let Err(err) = res {
+                    state
+                        .metrics
+                        .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                    warn!(chat_id = chat_id.0, error = %err, "outbound HTML send failed");
+                }
+            }
+            OutboundJob::AutoDeleteHtml {
+                chat_id,
+                thread_id,
+                html,
+                delete_after,
+            } => match send_html(bot, &state.metrics, chat_id, thread_id, None, &html).await {
+                Ok(sent) if delete_after > Duration::ZERO && sent.id.0 > 0 => {
+                    let bot = bot.clone();
+                    let shutdown = state.shutdown.clone();
+                    let sent_id = sent.id;
+                    state.tasks.spawn(async move {
+                        tokio::select! {
+                            () = tokio::time::sleep(delete_after) => {
+                                let _ = bot.delete_message(chat_id, sent_id).await;
+                            }
+                            () = shutdown.cancelled() => {}
+                        }
+                    });
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    state
+                        .metrics
+                        .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                    warn!(chat_id = chat_id.0, error = %err, "outbound auto-delete HTML send failed");
+                }
+            },
+            OutboundJob::EventNotice {
+                chat_id,
+                thread_id,
+                reply_to,
+                kind,
+                html,
+            } => {
+                if let Err(err) =
+                    send_event_notice(bot, state, chat_id, thread_id, reply_to, kind, &html).await
+                {
+                    state
+                        .metrics
+                        .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                    warn!(chat_id = chat_id.0, error = %err, "outbound event notice failed");
+                }
+            }
+            OutboundJob::HtmlWithMarkup {
+                chat_id,
+                thread_id,
+                reply_to,
+                html,
+                markup,
+            } => {
+                let started = Instant::now();
+                let no_preview = LinkPreviewOptions {
+                    is_disabled: true,
+                    url: None,
+                    prefer_small_media: false,
+                    prefer_large_media: false,
+                    show_above_text: false,
+                };
+                let build = |tid: Option<ThreadId>| {
+                    let mut req = bot
+                        .send_message(chat_id, &html)
+                        .parse_mode(ParseMode::Html)
+                        .link_preview_options(no_preview.clone())
+                        .reply_markup(markup.clone());
+                    if let Some(t) = tid {
+                        req = req.message_thread_id(t);
+                    }
+                    if let Some(r) = reply_to {
+                        req = req.reply_parameters(
+                            ReplyParameters::new(r).allow_sending_without_reply(),
+                        );
+                    }
+                    req
+                };
+                let res = match build(thread_id).await {
+                    Ok(m) => Ok(m),
+                    Err(err) if thread_id.is_some() && is_thread_not_found(&err) => {
+                        state.metrics.record_telegram_error(&err);
+                        debug!(error = %err, "retrying markup send_message without thread_id");
+                        build(None).await
+                    }
+                    Err(err) => Err(err),
+                };
+                state
+                    .metrics
+                    .record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
+                if let Err(err) = res {
+                    let app_err = AppError::from(err);
+                    state
+                        .metrics
+                        .record_handler_error(HandlerKind::OffloadedCommand, &app_err);
+                    warn!(chat_id = chat_id.0, error = %app_err, "outbound markup send failed");
+                }
+            }
+            OutboundJob::MediaBatch {
+                chat_id,
+                thread_id,
+                reply_to,
+                is_gif,
+                items,
+            } => {
+                let total = items.len();
+                let mut cleanup = if is_gif {
+                    state.gif_cleanup.begin(bot, state, chat_id, total).await
+                } else {
+                    None
+                };
+                for (idx, (media_id, file_id)) in items.into_iter().enumerate() {
+                    if self.shutdown.is_cancelled() {
+                        break;
+                    }
+                    if idx > 0 {
+                        tokio::select! {
+                            () = tokio::time::sleep(Duration::from_millis(220)) => {}
+                            () = self.shutdown.cancelled() => break,
+                        }
+                    }
+                    let Ok(_item_permit) = self.send_slots.clone().acquire_owned().await else {
+                        break;
+                    };
+                    if self.shutdown.is_cancelled() {
+                        break;
+                    }
+                    let started = Instant::now();
+                    let sent = if is_gif {
+                        let build = |tid: Option<ThreadId>| {
+                            let mut req = bot.send_animation(
+                                chat_id,
+                                InputFile::file_id(file_id.clone().into()),
+                            );
+                            if let Some(t) = tid {
+                                req = req.message_thread_id(t);
+                            }
+                            if idx == 0
+                                && let Some(r) = reply_to
+                            {
+                                req = req.reply_parameters(
+                                    ReplyParameters::new(r).allow_sending_without_reply(),
+                                );
+                            }
+                            req
+                        };
+                        match build(thread_id).await {
+                            Ok(m) => Ok(m),
+                            Err(err) if thread_id.is_some() && is_thread_not_found(&err) => {
+                                state.metrics.record_telegram_error(&err);
+                                build(None).await
+                            }
+                            Err(err) => Err(err),
+                        }
+                    } else {
+                        let build = |tid: Option<ThreadId>| {
+                            let mut req = bot
+                                .send_sticker(chat_id, InputFile::file_id(file_id.clone().into()));
+                            if let Some(t) = tid {
+                                req = req.message_thread_id(t);
+                            }
+                            req
+                        };
+                        match build(thread_id).await {
+                            Ok(m) => Ok(m),
+                            Err(err) if thread_id.is_some() && is_thread_not_found(&err) => {
+                                state.metrics.record_telegram_error(&err);
+                                build(None).await
+                            }
+                            Err(err) => Err(err),
+                        }
+                    };
+                    state
+                        .metrics
+                        .record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
+
+                    match sent {
+                        Ok(sent_msg) => {
+                            if let Err(err) = media_pool::record_bot_sent_media(
+                                state.db.pool(),
+                                chat_id.0,
+                                sent_msg.id.0,
+                                media_id,
+                            )
+                            .await
+                            {
+                                warn!(error = %err, "failed to map bot media message");
+                            }
+                            if let Some(batch) = cleanup.as_mut() {
+                                batch.record(&sent_msg);
+                            }
+                        }
+                        Err(err) => {
+                            let app_err = AppError::from(err);
+                            state
+                                .metrics
+                                .record_handler_error(HandlerKind::OffloadedCommand, &app_err);
+                            warn!(chat_id = chat_id.0, error = %app_err, "outbound media send failed");
+                        }
+                    }
+                }
+                if let Some(batch) = cleanup {
+                    batch.schedule(bot.clone(), state);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn priority_orders_interactive_before_background() {
+        assert!(OutboundPriority::Interactive > OutboundPriority::Background);
+    }
+
+    #[test]
+    fn global_slot_guard_enforces_cap_and_releases_on_drop() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let g1 = GlobalSlotGuard::try_reserve(&counter, 2).expect("slot 1");
+        let g2 = GlobalSlotGuard::try_reserve(&counter, 2).expect("slot 2");
+        assert!(GlobalSlotGuard::try_reserve(&counter, 2).is_none());
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+        drop(g1);
+        assert_eq!(counter.load(Ordering::Relaxed), 1);
+        let g3 = GlobalSlotGuard::try_reserve(&counter, 2).expect("slot 3");
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+        drop(g2);
+        drop(g3);
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
+}

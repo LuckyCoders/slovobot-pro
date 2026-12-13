@@ -1,11 +1,53 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use rand::RngExt;
 use sqlx::{FromRow, PgPool};
+use tracing::warn;
 
 use crate::db::archive::{EditedMessage, NewMessage};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::features::text::extract_text_stats;
+
+const PG_RETRY_DELAYS_MS: [u64; 6] = [10, 25, 50, 100, 200, 350];
+
+fn is_retryable_pg_error(err: &AppError) -> bool {
+    let AppError::Database(sqlx::Error::Database(db_err)) = err else {
+        return false;
+    };
+    matches!(db_err.code().as_deref(), Some("40P01" | "40001" | "23505"))
+}
+
+/// Retries bounded transient PostgreSQL contention errors (`40P01` deadlock,
+/// `40001` serialization failure, `23505` concurrent upsert race) with jittered backoff.
+pub async fn with_pg_retry<T, F, Fut>(mut op: F) -> AppResult<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = AppResult<T>>,
+{
+    let mut attempt = 0usize;
+    loop {
+        match op().await {
+            Ok(val) => return Ok(val),
+            Err(err) if attempt < PG_RETRY_DELAYS_MS.len() && is_retryable_pg_error(&err) => {
+                let base_ms = PG_RETRY_DELAYS_MS[attempt];
+                let jitter_ms = rand::rng().random_range(0..=(base_ms / 2).max(1));
+                let delay_ms = base_ms + jitter_ms;
+                attempt += 1;
+                warn!(
+                    attempt,
+                    delay_ms,
+                    error = %err,
+                    "retrying transient PostgreSQL contention error"
+                );
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct CounterIncrement {
@@ -71,7 +113,8 @@ pub struct UserGlobalStatSummary {
 }
 
 /// Atomically archives a message and updates analytics counters + word stats in a single
-/// round-trip multi-CTE under `SET LOCAL synchronous_commit = off`.
+/// multi-CTE statement (optionally preceded by `SET LOCAL synchronous_commit = off` when
+/// `synchronous_commit` is disabled).
 /// Returns `true` if the message was newly inserted, `false` on redelivery duplicate.
 pub async fn ingest_message_and_analytics(
     pool: &PgPool,
@@ -79,6 +122,28 @@ pub async fn ingest_message_and_analytics(
     user_id_for_stats: Option<i64>,
     inc: &CounterIncrement,
     tokens: &BTreeMap<String, i64>,
+    synchronous_commit: bool,
+) -> AppResult<bool> {
+    with_pg_retry(|| {
+        ingest_message_and_analytics_once(
+            pool,
+            msg,
+            user_id_for_stats,
+            inc,
+            tokens,
+            synchronous_commit,
+        )
+    })
+    .await
+}
+
+async fn ingest_message_and_analytics_once(
+    pool: &PgPool,
+    msg: &NewMessage<'_>,
+    user_id_for_stats: Option<i64>,
+    inc: &CounterIncrement,
+    tokens: &BTreeMap<String, i64>,
+    synchronous_commit: bool,
 ) -> AppResult<bool> {
     let photo = i64::from(inc.media_type == "photo");
     let video = i64::from(inc.media_type == "video");
@@ -96,9 +161,14 @@ pub async fn ingest_message_and_analytics(
     let counts: Vec<i64> = tokens.values().copied().collect();
 
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL synchronous_commit = off")
-        .execute(&mut *tx)
-        .await?;
+    if !synchronous_commit {
+        sqlx::query("SET LOCAL synchronous_commit = off")
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    let text_redacted = msg.text.is_none()
+        && (inc.word_count > 0 || inc.char_count > 0 || inc.emoji_count > 0 || inc.is_command);
 
     let inserted = sqlx::query_scalar::<_, bool>(
         r#"
@@ -107,9 +177,9 @@ pub async fn ingest_message_and_analytics(
                 chat_id, message_id, message_thread_id, user_id, sender_chat_id,
                 sender_name_cache, reply_to_message_id, forward_origin, text,
                 entities, media_type, file_id, file_unique_id, media_group_id,
-                special_payload, is_topic_message, created_at, analytics_counted
+                special_payload, is_topic_message, created_at, analytics_counted, text_redacted
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $32, $33, $14, $15, $16::BIGINT IS NOT NULL)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $32, $33, $14, $15, $16::BIGINT IS NOT NULL, $34)
             ON CONFLICT (chat_id, message_id) DO UPDATE SET
                 message_thread_id = EXCLUDED.message_thread_id, user_id = EXCLUDED.user_id,
                 sender_chat_id = EXCLUDED.sender_chat_id, sender_name_cache = EXCLUDED.sender_name_cache,
@@ -119,7 +189,8 @@ pub async fn ingest_message_and_analytics(
                 media_group_id = EXCLUDED.media_group_id, special_payload = EXCLUDED.special_payload,
                 is_topic_message = EXCLUDED.is_topic_message, created_at = EXCLUDED.created_at,
                 edited_at = NULL, migrated_history = FALSE,
-                analytics_counted = EXCLUDED.analytics_counted
+                analytics_counted = EXCLUDED.analytics_counted,
+                text_redacted = EXCLUDED.text_redacted
             WHERE messages.migrated_history
             RETURNING 1
         ),
@@ -150,34 +221,27 @@ pub async fn ingest_message_and_analytics(
                 reply_count = user_chat_counters.reply_count + EXCLUDED.reply_count,
                 forward_count = user_chat_counters.forward_count + EXCLUDED.forward_count,
                 last_msg_at = GREATEST(user_chat_counters.last_msg_at, EXCLUDED.last_msg_at)
+            RETURNING 1
         ),
         ws AS (
             INSERT INTO word_stats (chat_id, user_id, word, cnt, last_used_at)
             SELECT $1, $16, t.w, t.c, $15
             FROM UNNEST($30::text[], $31::bigint[]) AS t(w, c)
-            WHERE EXISTS (SELECT 1 FROM ins) AND $16::BIGINT IS NOT NULL
+            WHERE EXISTS (SELECT 1 FROM ucc)
             ORDER BY t.w
             ON CONFLICT (chat_id, user_id, word) DO UPDATE SET
                 cnt = word_stats.cnt + EXCLUDED.cnt,
                 last_used_at = GREATEST(word_stats.last_used_at, EXCLUDED.last_used_at)
+            RETURNING 1
         ),
         cws AS (
             INSERT INTO chat_word_stats (chat_id, word, cnt)
             SELECT $1, t.w, t.c
             FROM UNNEST($30::text[], $31::bigint[]) AS t(w, c)
-            WHERE EXISTS (SELECT 1 FROM ins) AND $16::BIGINT IS NOT NULL
+            WHERE EXISTS (SELECT 1 FROM ws)
             ORDER BY t.w
             ON CONFLICT (chat_id, word) DO UPDATE SET
                 cnt = chat_word_stats.cnt + EXCLUDED.cnt
-        ),
-        uws AS (
-            INSERT INTO user_word_stats (user_id, word, cnt)
-            SELECT $16, t.w, t.c
-            FROM UNNEST($30::text[], $31::bigint[]) AS t(w, c)
-            WHERE EXISTS (SELECT 1 FROM ins) AND $16::BIGINT IS NOT NULL
-            ORDER BY t.w
-            ON CONFLICT (user_id, word) DO UPDATE SET
-                cnt = user_word_stats.cnt + EXCLUDED.cnt
         )
         SELECT EXISTS (SELECT 1 FROM ins)
         "#,
@@ -215,6 +279,7 @@ pub async fn ingest_message_and_analytics(
     .bind(&counts)
     .bind(msg.media_group_id)
     .bind(&msg.special_payload)
+    .bind(text_redacted)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -230,6 +295,7 @@ struct PrevMessageForEdit {
     edited_at: Option<DateTime<Utc>>,
     migrated_history: bool,
     analytics_counted: bool,
+    text_redacted: bool,
 }
 
 /// Atomically updates an archived message on `edited_message` and reconciles
@@ -239,16 +305,38 @@ pub async fn apply_edited_message_and_analytics(
     edit: &EditedMessage<'_>,
     user_id_for_stats: Option<i64>,
     min_word_len: usize,
+    synchronous_commit: bool,
+) -> AppResult<()> {
+    with_pg_retry(|| {
+        apply_edited_message_and_analytics_once(
+            pool,
+            edit,
+            user_id_for_stats,
+            min_word_len,
+            synchronous_commit,
+        )
+    })
+    .await
+}
+
+async fn apply_edited_message_and_analytics_once(
+    pool: &PgPool,
+    edit: &EditedMessage<'_>,
+    user_id_for_stats: Option<i64>,
+    min_word_len: usize,
+    synchronous_commit: bool,
 ) -> AppResult<()> {
     let msg = &edit.message;
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL synchronous_commit = off")
-        .execute(&mut *tx)
-        .await?;
+    if !synchronous_commit {
+        sqlx::query("SET LOCAL synchronous_commit = off")
+            .execute(&mut *tx)
+            .await?;
+    }
 
     let prev = sqlx::query_as::<_, PrevMessageForEdit>(
         r#"
-        SELECT user_id, forward_origin, text, edited_at, migrated_history, analytics_counted
+        SELECT user_id, forward_origin, text, edited_at, migrated_history, analytics_counted, text_redacted
         FROM messages
         WHERE chat_id = $1 AND message_id = $2
         FOR UPDATE
@@ -305,12 +393,17 @@ pub async fn apply_edited_message_and_analytics(
     sqlx::query(
         r#"
         UPDATE messages SET
-            text = $3,
-            entities = $4,
+            text = CASE WHEN text_redacted THEN NULL ELSE $3 END,
+            entities = CASE WHEN text_redacted THEN NULL ELSE $4 END,
             media_type = $5,
             file_id = $6,
             file_unique_id = $7,
-            special_payload = $8,
+            special_payload = CASE WHEN text_redacted THEN NULL ELSE $8 END,
+            text_redacted = text_redacted OR (
+                text IS NOT NULL
+                AND $3::TEXT IS NULL
+                AND EXISTS (SELECT 1 FROM chats WHERE chat_id = $1 AND archive_texts = FALSE)
+            ),
             message_thread_id = CASE WHEN migrated_history THEN $9 ELSE message_thread_id END,
             user_id = CASE WHEN migrated_history THEN $10 ELSE user_id END,
             sender_chat_id = CASE WHEN migrated_history THEN $11 ELSE sender_chat_id END,
@@ -347,9 +440,13 @@ pub async fn apply_edited_message_and_analytics(
     .execute(&mut *tx)
     .await?;
 
-    // Reconcile analytics only for counted non-forwarded group messages from non-bot users.
+    // Reconcile analytics only for counted non-forwarded group messages from non-bot users
+    // whose prior text has not been redacted (editing a redacted or archive-off message cannot
+    // compute an accurate word delta without risking double-counting or zeroing).
     if prev.analytics_counted
         && !prev.migrated_history
+        && !prev.text_redacted
+        && !(prev.text.is_some() && msg.text.is_none())
         && msg.chat_id < 0
         && prev.forward_origin.is_none()
         && msg.forward_origin.is_none()
@@ -404,7 +501,7 @@ pub async fn apply_edited_message_and_analytics(
         }
 
         // Apply all positive & negative deltas in strict ascending (table, word) order matching
-        // `ingest_message_and_analytics` (`word_stats` -> `chat_word_stats` -> `user_word_stats`)
+        // `ingest_message_and_analytics` (`word_stats` -> `chat_word_stats`)
         // to eliminate PostgreSQL 40P01 deadlocks between concurrent edits and ingests.
         if !delta_words.is_empty() {
             sqlx::query(
@@ -461,30 +558,6 @@ pub async fn apply_edited_message_and_analytics(
             .bind(&delta_counts)
             .execute(&mut *tx)
             .await?;
-
-            sqlx::query(
-                r#"
-                MERGE INTO user_word_stats AS uws
-                USING (
-                    SELECT t.w, t.d
-                    FROM UNNEST($2::text[], $3::bigint[]) AS t(w, d)
-                    ORDER BY t.w
-                ) AS src
-                ON uws.user_id = $1 AND uws.word = src.w
-                WHEN MATCHED AND uws.cnt + src.d <= 0 THEN
-                    DELETE
-                WHEN MATCHED THEN
-                    UPDATE SET cnt = uws.cnt + src.d
-                WHEN NOT MATCHED AND src.d > 0 THEN
-                    INSERT (user_id, word, cnt)
-                    VALUES ($1, src.w, src.d)
-                "#,
-            )
-            .bind(uid)
-            .bind(&delta_words)
-            .bind(&delta_counts)
-            .execute(&mut *tx)
-            .await?;
         }
     }
 
@@ -494,16 +567,32 @@ pub async fn apply_edited_message_and_analytics(
 
 const WORD_STATS_BACKFILL_TASK: &str = "word_stats_v1_1_1_backfill";
 const WORD_STATS_BACKFILL_LOCK: i64 = 0x534C_4F56_4F57_5331;
+const TOKENIZER_VERSION: &str = "v1";
+
+fn backfill_fingerprint(min_word_len: usize) -> String {
+    format!("tok={TOKENIZER_VERSION};min_word_len={min_word_len}")
+}
 
 #[derive(FromRow)]
-struct ArchiveAnalyticsRow {
+struct ArchiveScanRow {
     chat_id: i64,
     message_id: i32,
-    user_id: i64,
+    user_id: Option<i64>,
     text: Option<String>,
     media_type: String,
     reply_to_message_id: Option<i32>,
     created_at: DateTime<Utc>,
+    should_count: bool,
+    analytics_counted: bool,
+}
+
+#[derive(FromRow)]
+struct BackfillProgressRow {
+    last_chat_id: i64,
+    last_message_id: i32,
+    processed_rows: i64,
+    fingerprint: String,
+    completed: bool,
 }
 
 #[derive(Default)]
@@ -525,7 +614,7 @@ struct CounterTotals {
 }
 
 /// Runs a one-time idempotent startup rebuild of word tables and group counters from `messages`
-/// so pre-v1.1.1 DM messages and forwards are removed from `/me` and `/top`.
+/// using memory-bounded SQL-chunked staging tables with crash-resumable cursor tracking.
 pub async fn backfill_word_stats_if_needed(pool: &PgPool, min_word_len: usize) -> AppResult<bool> {
     let already_done = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM schema_maintenance WHERE task_name = $1)",
@@ -533,7 +622,13 @@ pub async fn backfill_word_stats_if_needed(pool: &PgPool, min_word_len: usize) -
     .bind(WORD_STATS_BACKFILL_TASK)
     .fetch_one(pool)
     .await?;
-    if already_done {
+    let in_progress = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM backfill_progress WHERE task_name = $1 AND NOT completed)",
+    )
+    .bind(WORD_STATS_BACKFILL_TASK)
+    .fetch_one(pool)
+    .await?;
+    if already_done && !in_progress {
         return Ok(false);
     }
     Ok(rebuild_word_stats_internal(pool, min_word_len, true)
@@ -541,8 +636,8 @@ pub async fn backfill_word_stats_if_needed(pool: &PgPool, min_word_len: usize) -
         .is_some())
 }
 
-/// Deterministically rebuilds `word_stats`, `chat_word_stats`, `user_word_stats`, and
-/// `user_chat_counters` from non-forwarded group messages in `messages` (and strips DM rows).
+/// Deterministically rebuilds `word_stats`, `chat_word_stats`, and `user_chat_counters`
+/// from non-forwarded group messages in `messages` via memory-bounded SQL staging tables.
 pub async fn rebuild_word_stats_from_archive(
     pool: &PgPool,
     min_word_len: usize,
@@ -552,79 +647,156 @@ pub async fn rebuild_word_stats_from_archive(
         .unwrap_or(0))
 }
 
+struct AdvisoryLockGuard {
+    conn: Option<sqlx::pool::PoolConnection<sqlx::Postgres>>,
+}
+
+impl Drop for AdvisoryLockGuard {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            // If the future is cancelled before explicit unlock, detach so this session is closed
+            // instead of being returned to the pool while still holding a session-level advisory lock.
+            let _ = conn.detach();
+        }
+    }
+}
+
 async fn rebuild_word_stats_internal(
     pool: &PgPool,
     min_word_len: usize,
     only_if_needed: bool,
 ) -> AppResult<Option<usize>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+    let mut lock_conn = pool.acquire().await?;
+    sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(WORD_STATS_BACKFILL_LOCK)
-        .execute(&mut *tx)
+        .execute(&mut *lock_conn)
         .await?;
+    let mut guard = AdvisoryLockGuard {
+        conn: Some(lock_conn),
+    };
+
+    let result = rebuild_word_stats_locked(pool, min_word_len, only_if_needed).await;
+
+    if let Some(mut conn) = guard.conn.take()
+        && sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(WORD_STATS_BACKFILL_LOCK)
+            .execute(&mut *conn)
+            .await
+            .is_err()
+    {
+        let _ = conn.detach();
+    }
+
+    result
+}
+
+async fn rebuild_word_stats_locked(
+    pool: &PgPool,
+    min_word_len: usize,
+    only_if_needed: bool,
+) -> AppResult<Option<usize>> {
+    let has_incomplete_archive = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM chats WHERE archive_texts = FALSE) \
+         OR EXISTS(SELECT 1 FROM messages WHERE text_redacted = TRUE)",
+    )
+    .fetch_one(pool)
+    .await?;
+    if has_incomplete_archive {
+        tracing::warn!(
+            "skipping destructive word_stats rebuild because privacy settings or redactions removed archived message texts"
+        );
+        return Ok(None);
+    }
+    let expected_fp = backfill_fingerprint(min_word_len);
+    let progress = sqlx::query_as::<_, BackfillProgressRow>(
+        r#"
+        SELECT last_chat_id, last_message_id, processed_rows, fingerprint, completed
+        FROM backfill_progress
+        WHERE task_name = $1
+        "#,
+    )
+    .bind(WORD_STATS_BACKFILL_TASK)
+    .fetch_optional(pool)
+    .await?;
 
     if only_if_needed {
         let already_done = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS(SELECT 1 FROM schema_maintenance WHERE task_name = $1)",
         )
         .bind(WORD_STATS_BACKFILL_TASK)
-        .fetch_one(&mut *tx)
+        .fetch_one(pool)
         .await?;
-        if already_done {
-            tx.commit().await?;
+        let in_progress = progress.as_ref().is_some_and(|p| !p.completed);
+        if already_done && !in_progress {
             return Ok(None);
         }
     }
 
-    sqlx::query(
-        r#"
-        UPDATE messages m
-        SET analytics_counted = (
-            m.chat_id < 0
-            AND m.forward_origin IS NULL
-            AND m.user_id IS NOT NULL
-            AND NOT m.migrated_history
-            AND NOT EXISTS (
-                SELECT 1 FROM users u WHERE u.user_id = m.user_id AND u.is_bot = TRUE
+    // Resume mid-run cursor only if an incomplete run exists with the exact same fingerprint.
+    let (mut cursor, mut processed) = match progress {
+        Some(p) if only_if_needed && !p.completed && p.fingerprint == expected_fp => (
+            Some((p.last_chat_id, p.last_message_id)),
+            p.processed_rows.max(0) as usize,
+        ),
+        _ => {
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "TRUNCATE word_stats_staging, chat_word_stats_staging, user_chat_counters_staging",
             )
-        )
-        "#,
-    )
-    .execute(&mut *tx)
-    .await?;
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                r#"
+                INSERT INTO backfill_progress (
+                    task_name, last_chat_id, last_message_id, processed_rows, fingerprint, completed, updated_at
+                )
+                VALUES ($1, $2, $3, 0, $4, FALSE, NOW())
+                ON CONFLICT (task_name) DO UPDATE SET
+                    last_chat_id = EXCLUDED.last_chat_id,
+                    last_message_id = EXCLUDED.last_message_id,
+                    processed_rows = 0,
+                    fingerprint = EXCLUDED.fingerprint,
+                    completed = FALSE,
+                    updated_at = NOW()
+                "#,
+            )
+            .bind(WORD_STATS_BACKFILL_TASK)
+            .bind(i64::MIN)
+            .bind(i32::MIN)
+            .bind(&expected_fp)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            (None, 0usize)
+        }
+    };
 
-    sqlx::query("DELETE FROM word_stats")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM chat_word_stats")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM user_word_stats")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM user_chat_counters")
-        .execute(&mut *tx)
-        .await?;
-
-    // Stream archive in bounded keyset pages so raw message text never accumulates in RAM.
-    const PAGE_SIZE: i64 = 5000;
-    let mut processed: usize = 0;
-    let mut cursor: Option<(i64, i32)> = None;
-    let mut counters: BTreeMap<(i64, i64), CounterTotals> = BTreeMap::new();
-    let mut word_stats: BTreeMap<(i64, i64, String), (i64, DateTime<Utc>)> = BTreeMap::new();
-    let mut chat_words: BTreeMap<(i64, String), i64> = BTreeMap::new();
-    let mut user_words: BTreeMap<(i64, String), i64> = BTreeMap::new();
-
+    // Stream archive in bounded keyset pages and flush each page directly into SQL staging tables
+    // so peak RAM stays O(PAGE_SIZE) instead of O(total unique words in the entire database).
+    const PAGE_SIZE: i64 = 2000;
     loop {
         let rows = if let Some((last_chat, last_msg)) = cursor {
-            sqlx::query_as::<_, ArchiveAnalyticsRow>(
+            sqlx::query_as::<_, ArchiveScanRow>(
                 r#"
-                SELECT m.chat_id, m.message_id, m.user_id, m.text, m.media_type,
-                       m.reply_to_message_id, m.created_at
+                SELECT
+                    m.chat_id,
+                    m.message_id,
+                    m.user_id,
+                    m.text,
+                    m.media_type,
+                    m.reply_to_message_id,
+                    m.created_at,
+                    (
+                        m.chat_id < 0
+                        AND m.forward_origin IS NULL
+                        AND m.user_id IS NOT NULL
+                        AND NOT m.migrated_history
+                        AND NOT COALESCE(u.is_bot, FALSE)
+                    ) AS should_count,
+                    m.analytics_counted
                 FROM messages m
-                WHERE m.analytics_counted = TRUE
-                  AND m.user_id IS NOT NULL
-                  AND (m.chat_id, m.message_id) > ($1, $2)
+                LEFT JOIN users u ON u.user_id = m.user_id
+                WHERE (m.chat_id, m.message_id) > ($1, $2)
                 ORDER BY m.chat_id, m.message_id
                 LIMIT $3
                 "#,
@@ -632,22 +804,35 @@ async fn rebuild_word_stats_internal(
             .bind(last_chat)
             .bind(last_msg)
             .bind(PAGE_SIZE)
-            .fetch_all(&mut *tx)
+            .fetch_all(pool)
             .await?
         } else {
-            sqlx::query_as::<_, ArchiveAnalyticsRow>(
+            sqlx::query_as::<_, ArchiveScanRow>(
                 r#"
-                SELECT m.chat_id, m.message_id, m.user_id, m.text, m.media_type,
-                       m.reply_to_message_id, m.created_at
+                SELECT
+                    m.chat_id,
+                    m.message_id,
+                    m.user_id,
+                    m.text,
+                    m.media_type,
+                    m.reply_to_message_id,
+                    m.created_at,
+                    (
+                        m.chat_id < 0
+                        AND m.forward_origin IS NULL
+                        AND m.user_id IS NOT NULL
+                        AND NOT m.migrated_history
+                        AND NOT COALESCE(u.is_bot, FALSE)
+                    ) AS should_count,
+                    m.analytics_counted
                 FROM messages m
-                WHERE m.analytics_counted = TRUE
-                  AND m.user_id IS NOT NULL
+                LEFT JOIN users u ON u.user_id = m.user_id
                 ORDER BY m.chat_id, m.message_id
                 LIMIT $1
                 "#,
             )
             .bind(PAGE_SIZE)
-            .fetch_all(&mut *tx)
+            .fetch_all(pool)
             .await?
         };
 
@@ -655,15 +840,35 @@ async fn rebuild_word_stats_internal(
             break;
         }
         let batch_len = rows.len();
-        processed += batch_len;
-        if let Some(last) = rows.last() {
-            cursor = Some((last.chat_id, last.message_id));
-        }
+        let last_pos = rows
+            .last()
+            .map(|r| (r.chat_id, r.message_id))
+            .expect("non-empty batch");
+
+        let mut counters: BTreeMap<(i64, i64), CounterTotals> = BTreeMap::new();
+        let mut word_stats: BTreeMap<(i64, i64, String), (i64, DateTime<Utc>)> = BTreeMap::new();
+        let mut chat_words: BTreeMap<(i64, String), i64> = BTreeMap::new();
+        let mut flag_chat_ids: Vec<i64> = Vec::new();
+        let mut flag_msg_ids: Vec<i32> = Vec::new();
+        let mut flag_values: Vec<bool> = Vec::new();
+        let mut page_counted: usize = 0;
 
         for row in rows {
+            if row.analytics_counted != row.should_count {
+                flag_chat_ids.push(row.chat_id);
+                flag_msg_ids.push(row.message_id);
+                flag_values.push(row.should_count);
+            }
+            if !row.should_count {
+                continue;
+            }
+            let Some(user_id) = row.user_id else {
+                continue;
+            };
+            page_counted += 1;
             let (tokens, wc, chars, emojis, is_cmd) =
                 extract_text_stats(row.text.as_deref(), min_word_len);
-            let entry = counters.entry((row.chat_id, row.user_id)).or_default();
+            let entry = counters.entry((row.chat_id, user_id)).or_default();
             entry.msg_count += 1;
             entry.word_count += wc;
             entry.char_count += chars;
@@ -685,46 +890,55 @@ async fn rebuild_word_stats_internal(
 
             for (word, cnt) in tokens {
                 let ws_entry = word_stats
-                    .entry((row.chat_id, row.user_id, word.clone()))
+                    .entry((row.chat_id, user_id, word.clone()))
                     .or_insert((0, row.created_at));
                 ws_entry.0 += cnt;
                 if row.created_at > ws_entry.1 {
                     ws_entry.1 = row.created_at;
                 }
-                *chat_words.entry((row.chat_id, word.clone())).or_insert(0) += cnt;
-                *user_words.entry((row.user_id, word)).or_insert(0) += cnt;
+                *chat_words.entry((row.chat_id, word)).or_insert(0) += cnt;
             }
         }
 
-        if (batch_len as i64) < PAGE_SIZE {
-            break;
-        }
-    }
+        let mut tx = pool.begin().await?;
 
-    if processed > 0 {
-        const CHUNK: usize = 5000;
-        let counter_items: Vec<_> = counters.into_iter().collect();
-        for chunk in counter_items.chunks(CHUNK) {
-            let chat_ids: Vec<i64> = chunk.iter().map(|((c, _), _)| *c).collect();
-            let user_ids: Vec<i64> = chunk.iter().map(|((_, u), _)| *u).collect();
-            let msgs: Vec<i64> = chunk.iter().map(|(_, t)| t.msg_count).collect();
-            let words: Vec<i64> = chunk.iter().map(|(_, t)| t.word_count).collect();
-            let chars: Vec<i64> = chunk.iter().map(|(_, t)| t.char_count).collect();
-            let emojis: Vec<i64> = chunk.iter().map(|(_, t)| t.emoji_count).collect();
-            let cmds: Vec<i64> = chunk.iter().map(|(_, t)| t.command_count).collect();
-            let photos: Vec<i64> = chunk.iter().map(|(_, t)| t.photo_count).collect();
-            let videos: Vec<i64> = chunk.iter().map(|(_, t)| t.video_count).collect();
-            let voices: Vec<i64> = chunk.iter().map(|(_, t)| t.voice_count).collect();
-            let vnotes: Vec<i64> = chunk.iter().map(|(_, t)| t.video_note_count).collect();
-            let stickers: Vec<i64> = chunk.iter().map(|(_, t)| t.sticker_count).collect();
-            let gifs: Vec<i64> = chunk.iter().map(|(_, t)| t.gif_count).collect();
-            let docs: Vec<i64> = chunk.iter().map(|(_, t)| t.doc_count).collect();
-            let replies: Vec<i64> = chunk.iter().map(|(_, t)| t.reply_count).collect();
-            let last_at: Vec<Option<DateTime<Utc>>> =
-                chunk.iter().map(|(_, t)| t.last_msg_at).collect();
+        if !flag_chat_ids.is_empty() {
             sqlx::query(
                 r#"
-                INSERT INTO user_chat_counters (
+                UPDATE messages m
+                SET analytics_counted = v.flag
+                FROM UNNEST($1::bigint[], $2::integer[], $3::boolean[]) AS v(cid, mid, flag)
+                WHERE m.chat_id = v.cid AND m.message_id = v.mid
+                "#,
+            )
+            .bind(&flag_chat_ids)
+            .bind(&flag_msg_ids)
+            .bind(&flag_values)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        if !counters.is_empty() {
+            let chat_ids: Vec<i64> = counters.keys().map(|(c, _)| *c).collect();
+            let user_ids: Vec<i64> = counters.keys().map(|(_, u)| *u).collect();
+            let msgs: Vec<i64> = counters.values().map(|t| t.msg_count).collect();
+            let words: Vec<i64> = counters.values().map(|t| t.word_count).collect();
+            let chars: Vec<i64> = counters.values().map(|t| t.char_count).collect();
+            let emojis: Vec<i64> = counters.values().map(|t| t.emoji_count).collect();
+            let cmds: Vec<i64> = counters.values().map(|t| t.command_count).collect();
+            let photos: Vec<i64> = counters.values().map(|t| t.photo_count).collect();
+            let videos: Vec<i64> = counters.values().map(|t| t.video_count).collect();
+            let voices: Vec<i64> = counters.values().map(|t| t.voice_count).collect();
+            let vnotes: Vec<i64> = counters.values().map(|t| t.video_note_count).collect();
+            let stickers: Vec<i64> = counters.values().map(|t| t.sticker_count).collect();
+            let gifs: Vec<i64> = counters.values().map(|t| t.gif_count).collect();
+            let docs: Vec<i64> = counters.values().map(|t| t.doc_count).collect();
+            let replies: Vec<i64> = counters.values().map(|t| t.reply_count).collect();
+            let last_at: Vec<Option<DateTime<Utc>>> =
+                counters.values().map(|t| t.last_msg_at).collect();
+            sqlx::query(
+                r#"
+                INSERT INTO user_chat_counters_staging (
                     chat_id, user_id, msg_count, word_count, char_count, emoji_count, command_count,
                     photo_count, video_count, voice_count, video_note_count, sticker_count, gif_count,
                     doc_count, reply_count, forward_count, last_msg_at
@@ -736,6 +950,21 @@ async fn rebuild_word_stats_internal(
                     $11::bigint[], $12::bigint[], $13::bigint[], $14::bigint[], $15::bigint[],
                     $16::timestamptz[]
                 ) AS t(c, u, m, w, ch, e, cmd, ph, v, vo, vn, st, g, d, r, la)
+                ON CONFLICT (chat_id, user_id) DO UPDATE SET
+                    msg_count = user_chat_counters_staging.msg_count + EXCLUDED.msg_count,
+                    word_count = user_chat_counters_staging.word_count + EXCLUDED.word_count,
+                    char_count = user_chat_counters_staging.char_count + EXCLUDED.char_count,
+                    emoji_count = user_chat_counters_staging.emoji_count + EXCLUDED.emoji_count,
+                    command_count = user_chat_counters_staging.command_count + EXCLUDED.command_count,
+                    photo_count = user_chat_counters_staging.photo_count + EXCLUDED.photo_count,
+                    video_count = user_chat_counters_staging.video_count + EXCLUDED.video_count,
+                    voice_count = user_chat_counters_staging.voice_count + EXCLUDED.voice_count,
+                    video_note_count = user_chat_counters_staging.video_note_count + EXCLUDED.video_note_count,
+                    sticker_count = user_chat_counters_staging.sticker_count + EXCLUDED.sticker_count,
+                    gif_count = user_chat_counters_staging.gif_count + EXCLUDED.gif_count,
+                    doc_count = user_chat_counters_staging.doc_count + EXCLUDED.doc_count,
+                    reply_count = user_chat_counters_staging.reply_count + EXCLUDED.reply_count,
+                    last_msg_at = GREATEST(user_chat_counters_staging.last_msg_at, EXCLUDED.last_msg_at)
                 "#,
             )
             .bind(&chat_ids)
@@ -758,101 +987,92 @@ async fn rebuild_word_stats_internal(
             .await?;
         }
 
-        let ws_items: Vec<_> = word_stats.into_iter().collect();
-        for chunk in ws_items.chunks(CHUNK) {
-            let cids: Vec<i64> = chunk.iter().map(|((c, _, _), _)| *c).collect();
-            let uids: Vec<i64> = chunk.iter().map(|((_, u, _), _)| *u).collect();
-            let words: Vec<&str> = chunk.iter().map(|((_, _, w), _)| w.as_str()).collect();
-            let cnts: Vec<i64> = chunk.iter().map(|(_, (cnt, _))| *cnt).collect();
-            let used: Vec<DateTime<Utc>> = chunk.iter().map(|(_, (_, ts))| *ts).collect();
-            sqlx::query(
-                r#"
-                INSERT INTO word_stats (chat_id, user_id, word, cnt, last_used_at)
-                SELECT c, u, w, cnt, ts
-                FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::bigint[], $5::timestamptz[])
-                     AS t(c, u, w, cnt, ts)
-                "#,
-            )
-            .bind(&cids)
-            .bind(&uids)
-            .bind(&words)
-            .bind(&cnts)
-            .bind(&used)
-            .execute(&mut *tx)
-            .await?;
+        if !word_stats.is_empty() {
+            const CHUNK: usize = 5000;
+            let ws_items: Vec<_> = word_stats.into_iter().collect();
+            for chunk in ws_items.chunks(CHUNK) {
+                let cids: Vec<i64> = chunk.iter().map(|((c, _, _), _)| *c).collect();
+                let uids: Vec<i64> = chunk.iter().map(|((_, u, _), _)| *u).collect();
+                let words: Vec<&str> = chunk.iter().map(|((_, _, w), _)| w.as_str()).collect();
+                let cnts: Vec<i64> = chunk.iter().map(|(_, (cnt, _))| *cnt).collect();
+                let used: Vec<DateTime<Utc>> = chunk.iter().map(|(_, (_, ts))| *ts).collect();
+                sqlx::query(
+                    r#"
+                    INSERT INTO word_stats_staging (chat_id, user_id, word, cnt, last_used_at)
+                    SELECT c, u, w, cnt, ts
+                    FROM UNNEST($1::bigint[], $2::bigint[], $3::text[], $4::bigint[], $5::timestamptz[])
+                         AS t(c, u, w, cnt, ts)
+                    ON CONFLICT (chat_id, user_id, word) DO UPDATE SET
+                        cnt = word_stats_staging.cnt + EXCLUDED.cnt,
+                        last_used_at = GREATEST(word_stats_staging.last_used_at, EXCLUDED.last_used_at)
+                    "#,
+                )
+                .bind(&cids)
+                .bind(&uids)
+                .bind(&words)
+                .bind(&cnts)
+                .bind(&used)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
-        let cws_items: Vec<_> = chat_words.into_iter().collect();
-        for chunk in cws_items.chunks(CHUNK) {
-            let cids: Vec<i64> = chunk.iter().map(|((c, _), _)| *c).collect();
-            let words: Vec<&str> = chunk.iter().map(|((_, w), _)| w.as_str()).collect();
-            let cnts: Vec<i64> = chunk.iter().map(|(_, cnt)| *cnt).collect();
-            sqlx::query(
-                r#"
-                INSERT INTO chat_word_stats (chat_id, word, cnt)
-                SELECT c, w, cnt
-                FROM UNNEST($1::bigint[], $2::text[], $3::bigint[]) AS t(c, w, cnt)
-                "#,
-            )
-            .bind(&cids)
-            .bind(&words)
-            .bind(&cnts)
-            .execute(&mut *tx)
-            .await?;
+        if !chat_words.is_empty() {
+            const CHUNK: usize = 5000;
+            let cws_items: Vec<_> = chat_words.into_iter().collect();
+            for chunk in cws_items.chunks(CHUNK) {
+                let cids: Vec<i64> = chunk.iter().map(|((c, _), _)| *c).collect();
+                let words: Vec<&str> = chunk.iter().map(|((_, w), _)| w.as_str()).collect();
+                let cnts: Vec<i64> = chunk.iter().map(|(_, cnt)| *cnt).collect();
+                sqlx::query(
+                    r#"
+                    INSERT INTO chat_word_stats_staging (chat_id, word, cnt)
+                    SELECT c, w, cnt
+                    FROM UNNEST($1::bigint[], $2::text[], $3::bigint[]) AS t(c, w, cnt)
+                    ON CONFLICT (chat_id, word) DO UPDATE SET
+                        cnt = chat_word_stats_staging.cnt + EXCLUDED.cnt
+                    "#,
+                )
+                .bind(&cids)
+                .bind(&words)
+                .bind(&cnts)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
-        let uws_items: Vec<_> = user_words.into_iter().collect();
-        for chunk in uws_items.chunks(CHUNK) {
-            let uids: Vec<i64> = chunk.iter().map(|((u, _), _)| *u).collect();
-            let words: Vec<&str> = chunk.iter().map(|((_, w), _)| w.as_str()).collect();
-            let cnts: Vec<i64> = chunk.iter().map(|(_, cnt)| *cnt).collect();
-            sqlx::query(
-                r#"
-                INSERT INTO user_word_stats (user_id, word, cnt)
-                SELECT u, w, cnt
-                FROM UNNEST($1::bigint[], $2::text[], $3::bigint[]) AS t(u, w, cnt)
-                "#,
-            )
-            .bind(&uids)
-            .bind(&words)
-            .bind(&cnts)
-            .execute(&mut *tx)
-            .await?;
+        processed += page_counted;
+        sqlx::query(
+            r#"
+            UPDATE backfill_progress
+            SET last_chat_id = $1,
+                last_message_id = $2,
+                processed_rows = $3,
+                updated_at = NOW()
+            WHERE task_name = $4
+            "#,
+        )
+        .bind(last_pos.0)
+        .bind(last_pos.1)
+        .bind(processed as i64)
+        .bind(WORD_STATS_BACKFILL_TASK)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        cursor = Some(last_pos);
+
+        if (batch_len as i64) < PAGE_SIZE {
+            break;
         }
     }
 
-    sqlx::query(
-        "INSERT INTO schema_maintenance (task_name) VALUES ($1) ON CONFLICT (task_name) DO NOTHING",
-    )
-    .bind(WORD_STATS_BACKFILL_TASK)
-    .execute(&mut *tx)
-    .await?;
-
-    tx.commit().await?;
-    Ok(Some(processed))
-}
-
-pub async fn record_message_analytics(
-    pool: &PgPool,
-    chat_id: i64,
-    user_id: i64,
-    inc: &CounterIncrement,
-    tokens: &BTreeMap<String, i64>,
-    msg_time: DateTime<Utc>,
-) -> AppResult<()> {
-    let mut tx = pool.begin().await?;
-
-    let photo = i64::from(inc.media_type == "photo");
-    let video = i64::from(inc.media_type == "video");
-    let voice = i64::from(inc.media_type == "voice");
-    let video_note = i64::from(inc.media_type == "video_note");
-    let sticker = i64::from(inc.media_type == "sticker");
-    let gif = i64::from(inc.media_type == "animation");
-    let doc = i64::from(inc.media_type == "document" || inc.media_type == "audio");
-    let cmd = i64::from(inc.is_command);
-    let reply = i64::from(inc.is_reply);
-    let forward = i64::from(inc.is_forward);
-
+    // Atomic swap from staging tables into live analytics tables in the same table order
+    // (`user_chat_counters` -> `word_stats` -> `chat_word_stats`) used by live ingest.
+    let mut swap_tx = pool.begin().await?;
+    sqlx::query("DELETE FROM user_chat_counters")
+        .execute(&mut *swap_tx)
+        .await?;
     sqlx::query(
         r#"
         INSERT INTO user_chat_counters (
@@ -860,89 +1080,62 @@ pub async fn record_message_analytics(
             photo_count, video_count, voice_count, video_note_count, sticker_count, gif_count,
             doc_count, reply_count, forward_count, last_msg_at
         )
-        VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
-        ON CONFLICT (chat_id, user_id) DO UPDATE SET
-            msg_count = user_chat_counters.msg_count + 1,
-            word_count = user_chat_counters.word_count + EXCLUDED.word_count,
-            char_count = user_chat_counters.char_count + EXCLUDED.char_count,
-            emoji_count = user_chat_counters.emoji_count + EXCLUDED.emoji_count,
-            command_count = user_chat_counters.command_count + EXCLUDED.command_count,
-            photo_count = user_chat_counters.photo_count + EXCLUDED.photo_count,
-            video_count = user_chat_counters.video_count + EXCLUDED.video_count,
-            voice_count = user_chat_counters.voice_count + EXCLUDED.voice_count,
-            video_note_count = user_chat_counters.video_note_count + EXCLUDED.video_note_count,
-            sticker_count = user_chat_counters.sticker_count + EXCLUDED.sticker_count,
-            gif_count = user_chat_counters.gif_count + EXCLUDED.gif_count,
-            doc_count = user_chat_counters.doc_count + EXCLUDED.doc_count,
-            reply_count = user_chat_counters.reply_count + EXCLUDED.reply_count,
-            forward_count = user_chat_counters.forward_count + EXCLUDED.forward_count,
-            last_msg_at = GREATEST(user_chat_counters.last_msg_at, EXCLUDED.last_msg_at)
+        SELECT
+            chat_id, user_id, msg_count, word_count, char_count, emoji_count, command_count,
+            photo_count, video_count, voice_count, video_note_count, sticker_count, gif_count,
+            doc_count, reply_count, forward_count, last_msg_at
+        FROM user_chat_counters_staging
         "#,
     )
-    .bind(chat_id)
-    .bind(user_id)
-    .bind(inc.word_count)
-    .bind(inc.char_count)
-    .bind(inc.emoji_count)
-    .bind(cmd)
-    .bind(photo)
-    .bind(video)
-    .bind(voice)
-    .bind(video_note)
-    .bind(sticker)
-    .bind(gif)
-    .bind(doc)
-    .bind(reply)
-    .bind(forward)
-    .bind(msg_time)
-    .execute(&mut *tx)
+    .execute(&mut *swap_tx)
     .await?;
 
-    if !tokens.is_empty() {
-        let words: Vec<&str> = tokens.keys().map(String::as_str).collect();
-        let counts: Vec<i64> = tokens.values().copied().collect();
-
-        sqlx::query(
-            r#"
-            WITH ws AS (
-                INSERT INTO word_stats (chat_id, user_id, word, cnt, last_used_at)
-                SELECT $1, $2, t.w, t.c, $5
-                FROM UNNEST($3::text[], $4::bigint[]) AS t(w, c)
-                ORDER BY t.w
-                ON CONFLICT (chat_id, user_id, word) DO UPDATE SET
-                    cnt = word_stats.cnt + EXCLUDED.cnt,
-                    last_used_at = GREATEST(word_stats.last_used_at, EXCLUDED.last_used_at)
-            ),
-            cws AS (
-                INSERT INTO chat_word_stats (chat_id, word, cnt)
-                SELECT $1, t.w, t.c
-                FROM UNNEST($3::text[], $4::bigint[]) AS t(w, c)
-                ORDER BY t.w
-                ON CONFLICT (chat_id, word) DO UPDATE SET
-                    cnt = chat_word_stats.cnt + EXCLUDED.cnt
-            ),
-            uws AS (
-                INSERT INTO user_word_stats (user_id, word, cnt)
-                SELECT $2, t.w, t.c
-                FROM UNNEST($3::text[], $4::bigint[]) AS t(w, c)
-                ORDER BY t.w
-                ON CONFLICT (user_id, word) DO UPDATE SET
-                    cnt = user_word_stats.cnt + EXCLUDED.cnt
-            )
-            SELECT 1
-            "#,
-        )
-        .bind(chat_id)
-        .bind(user_id)
-        .bind(&words)
-        .bind(&counts)
-        .bind(msg_time)
-        .execute(&mut *tx)
+    sqlx::query("DELETE FROM word_stats")
+        .execute(&mut *swap_tx)
         .await?;
-    }
+    sqlx::query(
+        r#"
+        INSERT INTO word_stats (chat_id, user_id, word, cnt, last_used_at)
+        SELECT chat_id, user_id, word, cnt, last_used_at
+        FROM word_stats_staging
+        "#,
+    )
+    .execute(&mut *swap_tx)
+    .await?;
 
-    tx.commit().await?;
-    Ok(())
+    sqlx::query("DELETE FROM chat_word_stats")
+        .execute(&mut *swap_tx)
+        .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO chat_word_stats (chat_id, word, cnt)
+        SELECT chat_id, word, cnt
+        FROM chat_word_stats_staging
+        "#,
+    )
+    .execute(&mut *swap_tx)
+    .await?;
+
+    sqlx::query("TRUNCATE word_stats_staging, chat_word_stats_staging, user_chat_counters_staging")
+        .execute(&mut *swap_tx)
+        .await?;
+
+    sqlx::query(
+        "UPDATE backfill_progress SET completed = TRUE, updated_at = NOW() WHERE task_name = $1",
+    )
+    .bind(WORD_STATS_BACKFILL_TASK)
+    .execute(&mut *swap_tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO schema_maintenance (task_name) VALUES ($1) ON CONFLICT (task_name) DO NOTHING",
+    )
+    .bind(WORD_STATS_BACKFILL_TASK)
+    .execute(&mut *swap_tx)
+    .await?;
+
+    swap_tx.commit().await?;
+    Ok(Some(processed))
 }
 
 #[derive(FromRow)]
@@ -956,6 +1149,20 @@ struct ChatCombinedRow {
     voices: i64,
     files: i64,
     first_seen: Option<DateTime<Utc>>,
+}
+
+pub async fn get_all_chat_activity_ranks(pool: &PgPool) -> AppResult<HashMap<i64, i64>> {
+    let rows = sqlx::query_as::<_, (i64, i64)>(
+        r#"
+        SELECT chat_id, RANK() OVER (ORDER BY SUM(msg_count) DESC)::BIGINT AS rnk
+        FROM user_chat_counters
+        WHERE chat_id < 0
+        GROUP BY chat_id
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows.into_iter().collect())
 }
 
 pub async fn get_chat_activity_rank(pool: &PgPool, chat_id: i64) -> AppResult<i64> {
@@ -1163,7 +1370,7 @@ pub async fn get_user_global_stats(
     .fetch_one(pool);
 
     let lexicon_fut = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*)::BIGINT FROM user_word_stats WHERE user_id = $1",
+        "SELECT COUNT(DISTINCT word)::BIGINT FROM word_stats WHERE user_id = $1",
     )
     .bind(user_id)
     .fetch_one(pool);
@@ -1194,9 +1401,10 @@ pub async fn get_user_top_words(
 ) -> AppResult<Vec<WordCount>> {
     let rows = sqlx::query_as::<_, WordCount>(
         r#"
-        SELECT word, cnt
-        FROM user_word_stats
+        SELECT word, SUM(cnt)::BIGINT AS cnt
+        FROM word_stats
         WHERE user_id = $1
+        GROUP BY word
         ORDER BY cnt DESC, word ASC
         LIMIT $2
         "#,

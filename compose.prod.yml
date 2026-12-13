@@ -71,7 +71,7 @@ services:
   bot:
     image: ${SLOVOBOT_IMAGE:?SLOVOBOT_IMAGE must be set to an immutable ghcr.io digest}
     restart: unless-stopped
-    stop_grace_period: 40s
+    stop_grace_period: 50s
     depends_on:
       postgres:
         condition: service_healthy
@@ -86,13 +86,23 @@ services:
       - /tmp:size=16m,noexec,nosuid,nodev
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-slovobot}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-slovobot}
+      DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-}
       TELOXIDE_TOKEN: ${TELOXIDE_TOKEN:?TELOXIDE_TOKEN is required}
+      TELEGRAM_API_URL: ${TELEGRAM_API_URL:-}
       TELEGRAM_PROXY: ${TELEGRAM_PROXY:-}
       BOT_OWNER_USER_ID: ${BOT_OWNER_USER_ID:-}
       MEDIA_POOL_SCOPE: ${MEDIA_POOL_SCOPE:-chat}
+      STORAGE_SYNCHRONOUS_COMMIT: ${STORAGE_SYNCHRONOUS_COMMIT:-}
+      MESSAGE_TEXT_RETENTION_DAYS: ${MESSAGE_TEXT_RETENTION_DAYS:-}
+      TWEMOJI_BASE_URL: ${TWEMOJI_BASE_URL:-}
+      IMAGE_DECODE_SLOTS: ${IMAGE_DECODE_SLOTS:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_DAILY_CHAT_LIMIT: ${LLM_DAILY_CHAT_LIMIT:-}
+      COMMAND_USER_COOLDOWN_SECS: ${COMMAND_USER_COOLDOWN_SECS:-}
+      COMMAND_GLOBAL_COOLDOWN_SECS: ${COMMAND_GLOBAL_COOLDOWN_SECS:-}
+      COMMAND_COOLDOWN_NOTICE_DELETE_SECS: ${COMMAND_COOLDOWN_NOTICE_DELETE_SECS:-}
       CACHE_DIR: /var/lib/slovobot/cache
       LOG_FORMAT: ${LOG_FORMAT:-json}
       RUST_LOG: ${RUST_LOG:-info,slovobot_pro=info}
@@ -108,6 +118,7 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - bot_cache:/var/lib/slovobot/cache
+      - ./config:/etc/slovobot:ro
     logging:
       driver: json-file
       options:

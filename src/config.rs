@@ -1,14 +1,16 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::bot::commands::BotCommand;
+pub const MAX_CHAT_USER_COOLDOWN_OVERRIDES: usize = 200;
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppConfig {
     #[serde(default)]
     pub telegram: TelegramConfig,
@@ -35,6 +37,7 @@ pub struct AppConfig {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TelegramConfig {
     #[serde(default)]
     pub token: String,
@@ -81,6 +84,7 @@ impl fmt::Debug for TelegramConfig {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     #[serde(default)]
     pub url: String,
@@ -111,6 +115,7 @@ impl Default for DatabaseConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ObservabilityConfig {
     #[serde(default = "default_log_format")]
     pub log_format: String,
@@ -128,6 +133,7 @@ impl Default for ObservabilityConfig {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StorageConfig {
     #[serde(default = "default_cache_dir")]
     pub cache_dir: PathBuf,
@@ -139,6 +145,12 @@ pub struct StorageConfig {
     pub media_pool_scope: String,
     #[serde(default = "default_gif_approval_score")]
     pub gif_approval_score: i32,
+    /// PostgreSQL `synchronous_commit` for archive/analytics writes (`true` = durable by default).
+    #[serde(default = "default_true")]
+    pub synchronous_commit: bool,
+    /// Optional retention in days for archived `messages.text` and `special_payload` (`0` = keep forever).
+    #[serde(default)]
+    pub message_text_retention_days: u32,
 }
 
 impl fmt::Debug for StorageConfig {
@@ -152,6 +164,11 @@ impl fmt::Debug for StorageConfig {
             )
             .field("media_pool_scope", &self.media_pool_scope)
             .field("gif_approval_score", &self.gif_approval_score)
+            .field("synchronous_commit", &self.synchronous_commit)
+            .field(
+                "message_text_retention_days",
+                &self.message_text_retention_days,
+            )
             .finish()
     }
 }
@@ -164,6 +181,8 @@ impl Default for StorageConfig {
             anekdot_base_url: None,
             media_pool_scope: default_media_pool_scope(),
             gif_approval_score: default_gif_approval_score(),
+            synchronous_commit: true,
+            message_text_retention_days: 0,
         }
     }
 }
@@ -175,6 +194,7 @@ impl StorageConfig {
 }
 
 #[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmConfig {
     #[serde(default = "default_llm_base_url")]
     pub base_url: String,
@@ -186,6 +206,9 @@ pub struct LlmConfig {
     pub timeout_secs: u64,
     #[serde(default = "default_llm_cooldown_secs")]
     pub user_cooldown_secs: u64,
+    /// Maximum `/ia` LLM calls per chat per UTC day (`0` disables the daily cap).
+    #[serde(default = "default_llm_daily_chat_limit")]
+    pub daily_chat_limit: u32,
 }
 
 impl fmt::Debug for LlmConfig {
@@ -203,6 +226,7 @@ impl fmt::Debug for LlmConfig {
             .field("model", &self.model)
             .field("timeout_secs", &self.timeout_secs)
             .field("user_cooldown_secs", &self.user_cooldown_secs)
+            .field("daily_chat_limit", &self.daily_chat_limit)
             .finish()
     }
 }
@@ -215,11 +239,13 @@ impl Default for LlmConfig {
             model: default_llm_model(),
             timeout_secs: default_llm_timeout_secs(),
             user_cooldown_secs: default_llm_cooldown_secs(),
+            daily_chat_limit: default_llm_daily_chat_limit(),
         }
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReputationConfig {
     #[serde(default = "default_max_delta")]
     pub max_delta: i32,
@@ -249,6 +275,7 @@ impl ReputationConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToxicConfig {
     #[serde(default = "default_backfire_bps")]
     pub backfire_bps: u16,
@@ -272,6 +299,7 @@ impl Default for ToxicConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuotesConfig {
     #[serde(default = "default_max_quote_messages")]
     pub max_messages: usize,
@@ -295,6 +323,7 @@ impl Default for QuotesConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnalyticsConfig {
     #[serde(default = "default_min_word_len")]
     pub min_word_len: usize,
@@ -356,7 +385,7 @@ impl ChatCooldownSettings {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct CooldownsConfig {
     /// Per-user cooldown per command in a chat (seconds; 0 disables). Off by default.
     pub user_secs: u64,
@@ -398,14 +427,11 @@ impl CooldownsConfig {
                 ov.user_secs.unwrap_or(0) <= 86_400 && ov.global_secs.unwrap_or(0) <= 86_400,
                 "cooldown override for {raw_key:?} must be in 0..=86400"
             );
-            let parsed = BotCommand::parse_name(&raw_key)
-                .with_context(|| format!("unknown command {raw_key:?} in [cooldowns.commands]"))?;
-            anyhow::ensure!(
-                parsed.supports_cooldown(),
-                "cooldown override for {raw_key:?} is not supported"
-            );
-            let canonical = parsed.cooldown_key();
-            let canonical_name = canonical.metric_name().to_owned();
+            let canonical_name = canonical_cooldown_command(&raw_key)
+                .with_context(|| {
+                    format!("unknown or unsupported command {raw_key:?} in [cooldowns.commands]")
+                })?
+                .to_owned();
             if normalized.insert(canonical_name.clone(), ov).is_some() {
                 anyhow::bail!(
                     "duplicate alias in [cooldowns.commands]: {raw_key:?} maps to {canonical_name:?}"
@@ -422,47 +448,46 @@ impl CooldownsConfig {
         (user, global)
     }
 
-    pub fn limits_for(&self, cmd: BotCommand) -> (u64, u64) {
-        self.limits_for_chat(cmd, None)
-    }
-
-    pub fn limits_for_chat(
+    /// Resolve effective `(user_secs, global_secs)` for a command identified by its canonical
+    /// keys. Kept decoupled from `bot::commands::BotCommand` to avoid a `config -> bot` cycle.
+    ///
+    /// Semantics for per-user overrides:
+    /// - `secs == 0`: explicit exemption from both personal and global cooldowns `(0, 0)`.
+    /// - `secs > 0`: sets the personal limit to `secs` without altering the group's global limit.
+    pub fn limits_for_keys(
         &self,
-        cmd: BotCommand,
-        chat: Option<&ChatCooldownSettings>,
-    ) -> (u64, u64) {
-        self.limits_for_user(cmd, chat, None)
-    }
-
-    pub fn limits_for_user(
-        &self,
-        cmd: BotCommand,
+        metric_name: &str,
+        canonical_key: &str,
+        has_default_cooldown: bool,
+        is_ai_anek: bool,
         chat: Option<&ChatCooldownSettings>,
         user_id: Option<i64>,
     ) -> (u64, u64) {
         let (default_user, default_global) = self.effective_defaults(chat);
-        let (base_user, base_global) = if cmd == BotCommand::AiAnek {
+        let (base_user, base_global) = if is_ai_anek {
             // /ia already enforces per-user cooldown via llm.user_cooldown_secs unless
             // explicitly overridden per command or per target user.
             (0, default_global)
-        } else if cmd.has_default_cooldown() {
+        } else if has_default_cooldown {
             (default_user, default_global)
         } else {
             (0, 0)
         };
 
-        fn lookup_cmd(
-            map: &HashMap<String, CommandCooldownOverride>,
-            cmd: BotCommand,
-        ) -> Option<&CommandCooldownOverride> {
-            map.get(cmd.metric_name()).or_else(|| {
-                let key = cmd.cooldown_key();
-                (key != cmd).then(|| map.get(key.metric_name())).flatten()
+        fn lookup_cmd<'a>(
+            map: &'a HashMap<String, CommandCooldownOverride>,
+            metric_name: &str,
+            canonical_key: &str,
+        ) -> Option<&'a CommandCooldownOverride> {
+            map.get(metric_name).or_else(|| {
+                (canonical_key != metric_name)
+                    .then(|| map.get(canonical_key))
+                    .flatten()
             })
         }
 
-        let cfg_ov = lookup_cmd(&self.commands, cmd);
-        let chat_ov = chat.and_then(|c| lookup_cmd(&c.commands, cmd));
+        let cfg_ov = lookup_cmd(&self.commands, metric_name, canonical_key);
+        let chat_ov = chat.and_then(|c| lookup_cmd(&c.commands, metric_name, canonical_key));
 
         let mut user = chat_ov
             .and_then(|o| o.user_secs)
@@ -475,10 +500,15 @@ impl CooldownsConfig {
 
         if let Some(uid) = user_id
             && let Some(u_ov) = chat.and_then(|c| c.users.get(&uid))
-            && let Some(secs) = lookup_user_override(u_ov, cmd)
+            && let Some(secs) =
+                lookup_user_override(u_ov, metric_name, canonical_key, has_default_cooldown)
         {
-            user = secs;
-            global = global.min(secs);
+            if secs == 0 {
+                user = 0;
+                global = 0;
+            } else {
+                user = secs;
+            }
         }
 
         (user, global)
@@ -500,7 +530,8 @@ impl CooldownsConfig {
 
 impl AppConfig {
     pub fn load() -> Result<Self> {
-        let mut cfg = if let Some(path) = std::env::var_os("CONFIG_PATH") {
+        let mut cfg = if let Some(path) = std::env::var_os("CONFIG_PATH").filter(|p| !p.is_empty())
+        {
             let content = std::fs::read_to_string(&path)
                 .with_context(|| format!("failed to read config file {:?}", path))?;
             toml::from_str::<Self>(&content)
@@ -509,16 +540,20 @@ impl AppConfig {
             let content =
                 std::fs::read_to_string("config.toml").context("failed to read config.toml")?;
             toml::from_str::<Self>(&content).context("failed to parse config.toml")?
+        } else if std::path::Path::new("/etc/slovobot/config.toml").exists() {
+            let content = std::fs::read_to_string("/etc/slovobot/config.toml")
+                .context("failed to read /etc/slovobot/config.toml")?;
+            toml::from_str::<Self>(&content).context("failed to parse /etc/slovobot/config.toml")?
         } else {
             Self::default()
         };
 
-        cfg.apply_env_overrides();
+        cfg.apply_env_overrides()?;
         cfg.cooldowns.normalize_and_validate()?;
         Ok(cfg)
     }
 
-    pub fn apply_env_overrides(&mut self) {
+    pub fn apply_env_overrides(&mut self) -> Result<()> {
         if let Some(v) =
             non_empty_env("TELOXIDE_TOKEN").or_else(|| non_empty_env("SLOVOBOT_TELEGRAM_TOKEN"))
         {
@@ -530,13 +565,13 @@ impl AppConfig {
         if let Some(v) = non_empty_env("TELEGRAM_PROXY") {
             self.telegram.proxy_url = Some(v);
         }
-        if let Some(v) = non_empty_env("BOT_OWNER_USER_ID").and_then(|s| s.parse::<i64>().ok()) {
+        if let Some(v) = parse_env::<i64>("BOT_OWNER_USER_ID")? {
             self.telegram.owner_user_id = Some(v);
         }
         if let Some(v) = non_empty_env("DATABASE_URL") {
             self.database.url = v;
         }
-        if let Some(v) = non_empty_env("DB_MAX_CONNECTIONS").and_then(|s| s.parse::<u32>().ok()) {
+        if let Some(v) = parse_env::<u32>("DB_MAX_CONNECTIONS")? {
             self.database.max_connections = v;
         }
         if let Some(v) = non_empty_env("LOG_FORMAT") {
@@ -557,6 +592,12 @@ impl AppConfig {
         if let Some(v) = non_empty_env("MEDIA_POOL_SCOPE") {
             self.storage.media_pool_scope = v;
         }
+        if let Some(v) = parse_bool_env("STORAGE_SYNCHRONOUS_COMMIT")? {
+            self.storage.synchronous_commit = v;
+        }
+        if let Some(v) = parse_env::<u32>("MESSAGE_TEXT_RETENTION_DAYS")? {
+            self.storage.message_text_retention_days = v;
+        }
         if let Some(v) = non_empty_env("LLM_BASE_URL") {
             self.llm.base_url = v;
         }
@@ -566,21 +607,25 @@ impl AppConfig {
         if let Some(v) = non_empty_env("LLM_MODEL") {
             self.llm.model = v;
         }
-        if let Some(v) =
-            non_empty_env("COMMAND_USER_COOLDOWN_SECS").and_then(|s| s.parse::<u64>().ok())
-        {
+        if let Some(v) = parse_env::<u32>("LLM_DAILY_CHAT_LIMIT")? {
+            self.llm.daily_chat_limit = v;
+        }
+        if let Some(v) = parse_env::<u64>("COMMAND_USER_COOLDOWN_SECS")? {
             self.cooldowns.user_secs = v;
         }
-        if let Some(v) =
-            non_empty_env("COMMAND_GLOBAL_COOLDOWN_SECS").and_then(|s| s.parse::<u64>().ok())
-        {
+        if let Some(v) = parse_env::<u64>("COMMAND_GLOBAL_COOLDOWN_SECS")? {
             self.cooldowns.global_secs = v;
         }
-        if let Some(v) =
-            non_empty_env("COMMAND_COOLDOWN_NOTICE_DELETE_SECS").and_then(|s| s.parse::<u64>().ok())
-        {
+        if let Some(v) = parse_env::<u64>("COMMAND_COOLDOWN_NOTICE_DELETE_SECS")? {
             self.cooldowns.notice_delete_secs = v;
         }
+        if let Some(v) = parse_env::<usize>("IMAGE_DECODE_SLOTS")? {
+            anyhow::ensure!(
+                (1..=4).contains(&v),
+                "IMAGE_DECODE_SLOTS must be in 1..=4, got {v}"
+            );
+        }
+        Ok(())
     }
 
     pub fn validate_for_runtime(&self) -> Result<()> {
@@ -646,21 +691,48 @@ fn validate_http_url(field: &str, raw: &str) -> Result<()> {
     Ok(())
 }
 
-fn lookup_user_override(u_ov: &UserCooldownOverride, cmd: BotCommand) -> Option<u64> {
+pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().trim_start_matches('/').to_lowercase();
+    match lower.as_str() {
+        "help" | "commands" => Some("help"),
+        "service" => Some("service"),
+        "changelog" => Some("changelog"),
+        "stat" => Some("stat"),
+        "me" => Some("me"),
+        "top" => Some("top"),
+        "toxic" => Some("toxic"),
+        "nofuck_challenge" => Some("nofuck_challenge"),
+        "rating" => Some("rating"),
+        "rating_commands" => Some("rating_commands"),
+        "anek" | "anekdot" | "анек" | "анекдот" => Some("anek"),
+        "ia" | "ianek" | "iianek" | "iianekdot" | "иа" | "ианек" | "иианек" | "иианекдот" => {
+            Some("ia")
+        }
+        "gif" | "gfi" => Some("gif"),
+        "sfi" | "sif" => Some("sfi"),
+        "q" => Some("q"),
+        "qtop" | "stickertop" | "top_stickers" => Some("qtop"),
+        "privacy" | "приватность" => Some("privacy"),
+        "forget_me" | "забыть_меня" => Some("forget_me"),
+        _ => None,
+    }
+}
+
+fn lookup_user_override(
+    u_ov: &UserCooldownOverride,
+    metric_name: &str,
+    canonical_key: &str,
+    has_default_cooldown: bool,
+) -> Option<u64> {
     u_ov.commands
-        .get(cmd.metric_name())
+        .get(metric_name)
         .copied()
         .or_else(|| {
-            let key = cmd.cooldown_key();
-            (key != cmd)
-                .then(|| u_ov.commands.get(key.metric_name()).copied())
+            (canonical_key != metric_name)
+                .then(|| u_ov.commands.get(canonical_key).copied())
                 .flatten()
         })
-        .or_else(|| {
-            cmd.has_default_cooldown()
-                .then_some(u_ov.default_secs)
-                .flatten()
-        })
+        .or_else(|| has_default_cooldown.then_some(u_ov.default_secs).flatten())
 }
 
 fn non_empty_env(key: &str) -> Option<String> {
@@ -668,6 +740,30 @@ fn non_empty_env(key: &str) -> Option<String> {
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
+}
+
+fn parse_env<T: FromStr>(key: &str) -> Result<Option<T>>
+where
+    T::Err: fmt::Display,
+{
+    match non_empty_env(key) {
+        Some(raw) => raw
+            .parse::<T>()
+            .map(Some)
+            .map_err(|err| anyhow::anyhow!("invalid value for {key}={raw:?}: {err}")),
+        None => Ok(None),
+    }
+}
+
+fn parse_bool_env(key: &str) -> Result<Option<bool>> {
+    match non_empty_env(key) {
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => Ok(Some(true)),
+            "0" | "false" | "no" | "off" => Ok(Some(false)),
+            _ => anyhow::bail!("invalid boolean value for {key}={raw:?} (expected true/false)"),
+        },
+        None => Ok(None),
+    }
 }
 
 fn default_max_connections() -> u32 {
@@ -686,7 +782,7 @@ fn default_cache_dir() -> PathBuf {
     PathBuf::from("/var/lib/slovobot/cache")
 }
 fn default_twemoji_base_url() -> String {
-    "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72".to_owned()
+    "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72".to_owned()
 }
 fn default_collapse_max_chars() -> usize {
     250
@@ -711,6 +807,9 @@ fn default_llm_timeout_secs() -> u64 {
 }
 fn default_llm_cooldown_secs() -> u64 {
     30
+}
+fn default_llm_daily_chat_limit() -> u32 {
+    50
 }
 fn default_max_delta() -> i32 {
     10
@@ -759,7 +858,7 @@ fn default_command_cooldown_notice_delete_secs() -> u64 {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MessageConfig {
     pub quote_group_intro: String,
     pub quote_private_intro: String,
@@ -819,9 +918,18 @@ mod tests {
             },
         );
         cd.normalize_and_validate().unwrap();
-        assert_eq!(cd.limits_for(BotCommand::Gif), (30, 10));
-        assert_eq!(cd.limits_for(BotCommand::Gfi), (30, 10));
-        assert_eq!(cd.limits_for(BotCommand::Anek), (15, 0));
+        assert_eq!(
+            cd.limits_for_keys("gif", "gif", true, false, None, None),
+            (30, 10)
+        );
+        assert_eq!(
+            cd.limits_for_keys("gfi", "gif", true, false, None, None),
+            (30, 10)
+        );
+        assert_eq!(
+            cd.limits_for_keys("anek", "anek", true, false, None, None),
+            (15, 0)
+        );
 
         let mut dup = CooldownsConfig::default();
         dup.commands.insert(

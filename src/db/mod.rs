@@ -79,7 +79,10 @@ impl Database {
     }
 
     pub async fn migrate(&self) -> Result<()> {
-        sqlx::migrate!("./migrations")
+        let mut migrator = sqlx::migrate!("./migrations");
+        // Allow rolling back to an older binary against a newer additive schema.
+        migrator.set_ignore_missing(true);
+        migrator
             .run(&self.pool)
             .await
             .context("failed to apply PostgreSQL migrations")?;

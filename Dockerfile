@@ -30,6 +30,7 @@ RUN apt-get update \
         /usr/share/fonts/truetype/noto/NotoSans-BoldItalic.ttf \
         /usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf \
         /usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf \
+        /usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf \
         /usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf \

@@ -36,14 +36,18 @@ metrics_bind = "127.0.0.1:9095"
 
 [storage]
 cache_dir = "/var/lib/slovobot/cache"
-# Optional Twemoji CDN base URL for on-demand 72x72 PNG caching
-twemoji_base_url = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@latest/assets/72x72"
+# Optional Twemoji CDN base URL for on-demand 72x72 PNG caching (pinned version)
+twemoji_base_url = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72"
 # Optional anekdot.ru base URL override for local testing or load testing (env: ANEKDOT_BASE_URL)
 # anekdot_base_url = "https://www.anekdot.ru"
 # Media pool isolation: "chat" (per-group, default) or "global" (shared across chats)
 media_pool_scope = "chat"
 # Minimum net score for /gif. Set to 3 to keep scores 0, 1 and 2 in /gfi.
 gif_approval_score = 1
+# Durable WAL commit for message ingest (set false only if you prefer higher write throughput over crash durability; env: STORAGE_SYNCHRONOUS_COMMIT)
+synchronous_commit = true
+# Optional retention window (days) after which archived message texts are automatically redacted (0 = keep forever; env: MESSAGE_TEXT_RETENTION_DAYS)
+message_text_retention_days = 0
 
 [llm]
 # OpenAI-compatible API for /ia jokes (OpenAI, OpenRouter, Ollama, vLLM, etc.)
@@ -52,6 +56,8 @@ api_key = ""
 model = "gpt-4o-mini"
 timeout_secs = 25
 user_cooldown_secs = 30
+# Per-chat daily request cap for /ia (0 = unlimited; env: LLM_DAILY_CHAT_LIMIT)
+daily_chat_limit = 50
 
 [reputation]
 # Allowed explicit delta range: [-max_delta .. +max_delta]

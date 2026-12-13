@@ -132,7 +132,8 @@ async fn send_html_single(
         req
     };
 
-    match build(thread_id).await {
+    let started = std::time::Instant::now();
+    let result = match build(thread_id).await {
         Ok(m) => Ok(m),
         Err(err)
             if thread_id.is_some_and(|id| allow_topic_fallback || id.0.0 == 1)
@@ -143,10 +144,12 @@ async fn send_html_single(
             Ok(build(None).await?)
         }
         Err(err) => Err(err.into()),
-    }
+    };
+    metrics.record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
+    result
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum EventNotice {
     Reputation,
     ReputationRejected,

@@ -47,6 +47,22 @@ pub struct CommandCooldowns {
     chat_notices: SyncCache<(i64, BotCommand), Instant>,
 }
 
+pub fn limits_for_command(
+    cfg: &CooldownsConfig,
+    cmd: BotCommand,
+    chat: Option<&ChatCooldownSettings>,
+    user_id: Option<i64>,
+) -> (u64, u64) {
+    cfg.limits_for_keys(
+        cmd.metric_name(),
+        cmd.cooldown_key().metric_name(),
+        cmd.has_default_cooldown(),
+        cmd == BotCommand::AiAnek,
+        chat,
+        user_id,
+    )
+}
+
 impl CommandCooldowns {
     pub fn new(cfg: &CooldownsConfig) -> Self {
         let ttl = Duration::from_secs(cfg.max_cooldown_secs().max(MAX_COOLDOWN_SECS));
@@ -177,7 +193,7 @@ impl CommandCooldowns {
         cmd: BotCommand,
         now: Instant,
     ) -> Result<(), CooldownRejection> {
-        let (user_secs, global_secs) = cfg.limits_for_user(cmd, chat_settings, Some(user_id));
+        let (user_secs, global_secs) = limits_for_command(cfg, cmd, chat_settings, Some(user_id));
         if user_secs == 0 && global_secs == 0 {
             return Ok(());
         }
@@ -624,7 +640,7 @@ pub fn format_cooldown_settings(
         }
         let name = cmd.metric_name();
         if chat.commands.contains_key(name) || cfg.commands.contains_key(name) {
-            let (u, g) = cfg.limits_for_chat(cmd, Some(chat));
+            let (u, g) = limits_for_command(cfg, cmd, Some(chat), None);
             overrides.push((name, u, g));
         }
     }
@@ -837,6 +853,41 @@ mod tests {
             ),
             Ok(())
         );
+
+        // Positive per-user override changes only user_secs without silently weakening global_secs.
+        chat.users.insert(
+            77,
+            crate::config::UserCooldownOverride {
+                default_secs: Some(3),
+                commands: Default::default(),
+            },
+        );
+        assert_eq!(
+            limits_for_command(&cfg, BotCommand::Gif, Some(&chat), Some(77)),
+            (3, 8)
+        );
+        // Zero per-user override is an explicit exemption from both personal and global limits.
+        assert_eq!(
+            limits_for_command(&cfg, BotCommand::Gif, Some(&chat), Some(99)),
+            (0, 0)
+        );
+
+        // Keep config::canonical_cooldown_command strictly aligned with BotCommand::ALL.
+        for cmd in BotCommand::ALL {
+            let mapped = crate::config::canonical_cooldown_command(cmd.metric_name());
+            if cmd.supports_cooldown() {
+                assert_eq!(
+                    mapped,
+                    Some(cmd.cooldown_key().metric_name()),
+                    "canonical_cooldown_command drifted for {cmd:?}"
+                );
+            } else {
+                assert_eq!(
+                    mapped, None,
+                    "unsupported command {cmd:?} must not be accepted in [cooldowns.commands]"
+                );
+            }
+        }
     }
 
     #[test]

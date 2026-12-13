@@ -28,10 +28,18 @@ pub struct NofuckLeaderboardEntry {
 
 impl NofuckLeaderboardEntry {
     pub fn display_name(&self) -> String {
-        match &self.last_name {
+        let base = match &self.last_name {
             Some(l) if !l.trim().is_empty() => format!("{} {}", self.first_name, l),
             _ => self.first_name.clone(),
-        }
+        };
+        let clean = if !base.trim().is_empty() {
+            base
+        } else if let Some(u) = self.username.as_deref().filter(|u| !u.trim().is_empty()) {
+            u.to_owned()
+        } else {
+            format!("id:{}", self.user_id)
+        };
+        clean.replace('@', "＠")
     }
 
     pub fn effective_best_secs(&self, now: DateTime<Utc>) -> i64 {
@@ -58,6 +66,19 @@ pub struct ViolationOutcome {
     pub best_secs: i64,
     pub is_new_record: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PardonOutcome {
+    Restored {
+        restored_secs: i64,
+        rule_id: Option<String>,
+    },
+    AlreadyActive,
+    Expired,
+    NothingToPardon,
+}
+
+const MAX_PARDON_WINDOW_SECS: i64 = 48 * 3600;
 
 pub async fn start_or_status(
     pool: &PgPool,
@@ -156,6 +177,7 @@ pub async fn record_violation(
     sent_at: DateTime<Utc>,
     edited_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
+    rule_id: Option<&str>,
 ) -> AppResult<Option<ViolationOutcome>> {
     let mut tx = pool.begin().await?;
     let row = sqlx::query_as::<_, NofuckRow>(
@@ -209,6 +231,10 @@ pub async fn record_violation(
             started_at = NULL,
             best_secs = $3,
             violations = violations + 1,
+            last_broken_started_at = $5,
+            last_broken_best_secs = $6,
+            last_broken_at = $4,
+            last_broken_rule_id = $7,
             updated_at = $4
         WHERE chat_id = $1 AND user_id = $2
         "#,
@@ -217,6 +243,9 @@ pub async fn record_violation(
     .bind(user_id)
     .bind(best_secs)
     .bind(now)
+    .bind(row.started_at)
+    .bind(row.best_secs)
+    .bind(rule_id)
     .execute(&mut *tx)
     .await?;
 
@@ -226,6 +255,86 @@ pub async fn record_violation(
         best_secs,
         is_new_record,
     }))
+}
+
+#[derive(FromRow)]
+struct PardonRow {
+    active: bool,
+    last_broken_started_at: Option<DateTime<Utc>>,
+    last_broken_best_secs: Option<i64>,
+    last_broken_at: Option<DateTime<Utc>>,
+    last_broken_rule_id: Option<String>,
+}
+
+/// Admin pardon: restore a user's mistakenly broken «Без мата» streak to its pre-violation start
+/// time and best record within the 48-hour pardon window, decrementing the violation counter once.
+pub async fn pardon_last_violation(
+    pool: &PgPool,
+    chat_id: i64,
+    user_id: i64,
+    now: DateTime<Utc>,
+) -> AppResult<PardonOutcome> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query_as::<_, PardonRow>(
+        r#"
+        SELECT active, last_broken_started_at, last_broken_best_secs, last_broken_at, last_broken_rule_id
+        FROM nofuck_challenges
+        WHERE chat_id = $1 AND user_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(row) = row else {
+        tx.rollback().await?;
+        return Ok(PardonOutcome::NothingToPardon);
+    };
+    if row.active {
+        tx.rollback().await?;
+        return Ok(PardonOutcome::AlreadyActive);
+    }
+    let Some(prev_start) = row.last_broken_started_at else {
+        tx.rollback().await?;
+        return Ok(PardonOutcome::NothingToPardon);
+    };
+    if let Some(broken_at) = row.last_broken_at
+        && (now - broken_at).num_seconds() > MAX_PARDON_WINDOW_SECS
+    {
+        tx.rollback().await?;
+        return Ok(PardonOutcome::Expired);
+    }
+    let prev_best = row.last_broken_best_secs.unwrap_or(0).max(0);
+    sqlx::query(
+        r#"
+        UPDATE nofuck_challenges
+        SET active = TRUE,
+            started_at = $3,
+            best_secs = $4,
+            violations = GREATEST(violations - 1, 0),
+            last_broken_started_at = NULL,
+            last_broken_best_secs = NULL,
+            last_broken_at = NULL,
+            last_broken_rule_id = NULL,
+            updated_at = $5
+        WHERE chat_id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .bind(prev_start)
+    .bind(prev_best)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    Ok(PardonOutcome::Restored {
+        restored_secs: (now - prev_start).num_seconds().max(0),
+        rule_id: row.last_broken_rule_id,
+    })
 }
 
 pub async fn get_leaderboard(

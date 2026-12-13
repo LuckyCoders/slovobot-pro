@@ -3,284 +3,95 @@ use std::cell::RefCell;
 use std::sync::LazyLock;
 
 use regex::RegexSet;
+use serde::Deserialize;
 
 const MASKED_BOUNDARY: char = '\u{001E}';
 const FRAGMENT_LIMIT: usize = 12;
 
-const SAFE_EXACT: &[&str] = &["тебе", "небо", "бляха", "себу"];
-const SAFE_PREFIXES: &[&str] = &[
-    "бляшк",
-    "блямб",
-    "хулиган",
-    "хулио",
-    "хулия",
-    "хулиан",
-    "хулит",
-    "хулител",
-    "хуйчжоу",
-    "себаст",
-    "себоре",
-    "себряк",
-    "подебат",
-    "подебош",
-    "ибатул",
-    "ибанез",
-    "наиболее",
-    "себе",
-    "себя",
-    "ебург",
-];
-const SAFE_STEMS: &[&str] = &[
-    "оскорбл",
-    "употребл",
-    "углубл",
-    "влюбл",
-    "расслабл",
-    "истребл",
-    "колебл",
-    "корабл",
-    "стебл",
-    "ансамбл",
-    "скипидар",
-    "подстрах",
-    "перестрах",
-    "застрах",
-    "вебинар",
-    "дебат",
-    "дебош",
-    "требов",
-    "потребн",
-    "потребу",
-    "учебн",
-    "лечебн",
-];
-const LATIN_SAFE_EXACT: &[&str] = &[
-    "ebay",
-    "ebpf",
-    "ebola",
-    "ebony",
-    "debian",
-    "debug",
-    "debate",
-    "debut",
-    "disable",
-    "enable",
-    "rebased",
-    "reboot",
-    "table",
-    "public",
-    "publish",
-    "push",
-    "build",
-    "proxy",
-    "script",
-    "hub",
-    "github",
-    "hello",
-    "hyper",
-    "byte",
-    "ruby",
-    "python",
-    "hue",
-    "web",
-    "pebble",
-    "bubble",
-    "stub",
-    "sub",
-    "club",
-    "pub",
-    "cup",
-    "hubs",
-    "hu",
-    "hui",
-    "hulu",
-    "huynh",
-    "sebald",
-    "ebates",
-    "ebanks",
-    "ebla",
-    "mudlogging",
-    "marchen",
-    "arger",
-    "bar",
-    "uber",
-    "cafe",
-    "naive",
-    "resume",
-    "base64",
-    "sha256",
-    "h264",
-    "x86",
-    "utf8",
-    "ipv4",
-    "ipv6",
-    "mp4",
-    "k8s",
-    "i18n",
-    "l10n",
-    "b2b",
-    "7zip",
-];
-const LATIN_SAFE_PREFIXES: &[&str] = &[
-    "ebay", "ebpf", "ebola", "ebony", "debian", "debug", "debat", "debut", "publish", "huynh",
-    "sebald", "ebate", "ebank", "mudlog",
-];
+#[derive(Deserialize)]
+struct RawRule {
+    id: String,
+    pattern: String,
+}
 
-const MAT_RULE_IDS: &[&str] = &[
-    "mat_hu",
-    "mat_hul",
-    "mat_pizd",
-    "mat_pistec",
-    "mat_blya",
-    "mat_blyad",
-    "mat_blead",
-    "mat_prefix_blyad",
-    "mat_eb_bare",
-    "mat_eb",
-    "mat_eb_prefix",
-    "mat_eb_v_hard",
-    "mat_ib",
-    "mat_zaib",
-    "mat_pidor",
-    "mat_pederast",
-    "mat_mudak",
-    "mat_gondon",
-    "mat_zalup",
-    "mat_shlyuh",
-    "mat_ept",
-    "mat_manda",
-];
+#[derive(Deserialize)]
+struct RawProfanityRules {
+    safe_exact: Vec<String>,
+    safe_prefixes: Vec<String>,
+    safe_stems: Vec<String>,
+    latin_safe_exact: Vec<String>,
+    latin_safe_prefixes: Vec<String>,
+    pi_safe_latin_exact: Vec<String>,
+    pi_safe_cyr_prefixes: Vec<String>,
+    pi_safe_split_cyr_exact: Vec<String>,
+    mat_rules: Vec<RawRule>,
+    latin_mat_rules: Vec<RawRule>,
+    pi_cyr_rules: Vec<RawRule>,
+    pi_latin_rules: Vec<RawRule>,
+    masked_mat_rules: Vec<RawRule>,
+}
 
-static MAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"^(?:на|по|па|но|о|а|об|от|до|за|при|про|пере|под|вы|вз|раз|рас|с|у|ни|не|сука)?ху[йяеию][а-я]*$",
-        r"^хул[ие][а-я]*$",
-        r"^(?:о|а|об|от|до|за|на|по|при|про|пере|под|вы|вз|раз|рас|с|у|не|ни|в)?(?:п[ие]зд|писд)[а-я]*$",
-        r"^пистец[а-я]*$",
-        r"^бля$",
-        r"^бля(?:[дт][а-я]*|ц[кт][а-я]*)$",
-        r"^блеа[дт][а-я]*$",
-        r"^(?:вы|за|на|о|об|от|пере|по|под|при|про|раз|рас|с|у)бляд[а-я]*$",
-        r"^еб$",
-        r"^еб(?:а(?:[тлншчрскмвгпбдзй][а-я]*)?|л[а-я]*|н[а-я]*|у[а-я]*|ы[а-я]*|и[сш][а-я]*|о[шс][а-я]*|е(?:[тшм][а-я]*|н[ьяеию][а-я]*))$",
-        r"^(?:вы|вз|до|за|из|на|недо|о|об|от|пере|по|под|при|про|раз|рас|с|у|долбо|мозго|козло|осто)[ъь]?еб(?:$|[а-гж-ьюя][а-я]*|е[тшмн][а-я]*)$",
-        r"^в[ъь]еб(?:$|[а-гж-ьюя][а-я]*|е[тшмн][а-я]*)$",
-        r"^(?:за|ва|на|по|про|от)?иб(?:а(?:ть|л|н|т|ч|ш)|е[тшм])[а-я]*$",
-        r"^за(?:и|я)б[аеу][а-я]*$",
-        r"^(?:рас|за|о)?пид[оае]?р[а-я]*$",
-        r"^педераст[а-я]*$",
-        r"^муд(?:ак|ац|ач|ил|л[оаеу]|озв|оеб|н[яие])[а-я]*$",
-        r"^г[ао]ндон[а-я]*$",
-        r"^(?:под|на|от)?залуп[а-я]*$",
-        r"^шлю(?:х[а-я]*|шк[а-я]*)$",
-        r"^епт[а-я]*$",
-        r"^манд(?:а|ы|е|у|ой|ою|ами|ах|ам|ов|ав[оа]ш[а-я]*)$",
-    ])
-    .expect("valid profanity regex set")
-});
+struct CompiledRuleSet {
+    ids: Vec<String>,
+    regex: RegexSet,
+}
 
-const LATIN_MAT_RULE_IDS: &[&str] = &[
-    "latin_huy",
-    "latin_hui",
-    "latin_xyu",
-    "latin_ohue",
-    "latin_huli",
-    "latin_pizd",
-    "latin_blya",
-    "latin_prefix_blyad",
-    "latin_eb_end",
-    "latin_eb",
-    "latin_pidor",
-    "latin_pederast",
-    "latin_gondon",
-    "latin_mudak",
-    "latin_zalup",
-    "latin_shlyuh",
-];
+impl CompiledRuleSet {
+    fn compile(raw: Vec<RawRule>, label: &str) -> Self {
+        let mut ids = Vec::with_capacity(raw.len());
+        let mut patterns = Vec::with_capacity(raw.len());
+        for r in raw {
+            ids.push(r.id);
+            patterns.push(r.pattern);
+        }
+        let regex = RegexSet::new(&patterns)
+            .unwrap_or_else(|e| panic!("invalid {label} regex set in profanity_rules.toml: {e}"));
+        Self { ids, regex }
+    }
 
-static LATIN_MAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"^(?:na|po|pa|za|ni|ne|o|a)?(?:kh|h|x)u(?:y[a-z]*|i(?:lo|nya|n[a-z]*))$",
-        r"^(?:(?:na|po|pa|o|a)(?:kh|h|x)?|kh|x)ui$",
-        r"^(?:na|po|pa|o|a)?xy[iu][a-z]*$",
-        r"^(?:o|a)(?:h|x)ue[a-z]*$",
-        r"^(?:k?h|x)uli[a-z]*$",
-        r"^(?:o|a|za|na|po|pri|pro|pere|pod|vy|raz|ras|s|u)?p[ie]zd[a-z]*$",
-        r"^bl(?:ya|ia|ja)(?:[dt][a-z]*)?$",
-        r"^(?:vy|za|na|o|ob|ot|pere|po|pod|pri|pro|raz|ras|s|u)bl(?:ya|ia|ja)d[a-z]*$",
-        r"^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)[yj']?eb$",
-        r"^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)?[yj']?eb(?:at[a-z]*|al[a-z]*|an[a-z]*|ash[a-z]*|uch[a-z]*|lan[a-z]*|nut[a-z]*|nu[a-z]*|lo|la|ut|is|ys|et|esh)$",
-        r"^(?:ras|za|o)?pid[oa]?r[a-z]*$",
-        r"^pederast[a-z]*$",
-        r"^g[ao]ndon[a-z]*$",
-        r"^mud(?:ak|il|lo|ozvon)[a-z]*$",
-        r"^zalup[a-z]*$",
-        r"^shl(?:yu|iu|u)(?:kh|h)[a-z]*$",
-    ])
-    .expect("valid transliterated profanity regex set")
-});
+    fn match_id(&'static self, word: &str) -> Option<&'static str> {
+        self.regex
+            .matches(word)
+            .into_iter()
+            .next()
+            .and_then(|idx| self.ids.get(idx).map(String::as_str))
+    }
+}
 
-static PI_TAIL_CYR_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"^зд[аяеиоуыюцн][а-я]*$",
-        r"^сд(?:а$|ец|еж|и[тшл]|ю[кшл])[а-я]*$",
-        r"^стец[а-я]*$",
-        r"^д(?:ор(?:$|а$|у$|ы$|е$|ом$|ов$|ам$|ах$|ами$|ас|аз|ок|ня|ск|ил|ик)|ар(?:$|а$|у$|ы$|е$|ом$|ов$|ам$|ах$|ами$|ас|аз|ок|ня|ск|ил)|рас|рил)[а-я]*$",
-    ])
-    .expect("valid pi-prefix cyrillic tail regex")
-});
+struct CompiledProfanityRules {
+    safe_exact: Vec<String>,
+    safe_prefixes: Vec<String>,
+    safe_stems: Vec<String>,
+    latin_safe_exact: Vec<String>,
+    latin_safe_prefixes: Vec<String>,
+    pi_safe_latin_exact: Vec<String>,
+    pi_safe_cyr_prefixes: Vec<String>,
+    pi_safe_split_cyr_exact: Vec<String>,
+    mat: CompiledRuleSet,
+    latin_mat: CompiledRuleSet,
+    pi_cyr: CompiledRuleSet,
+    pi_latin: CompiledRuleSet,
+    masked_mat: CompiledRuleSet,
+}
 
-static PI_TAIL_LATIN_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"^zd[aeiouyc][a-z]*$",
-        r"^s(?:dec|dets|dezh|tec|tets)[a-z]*$",
-        r"^d(?:or(?:$|a$|u$|y$|e$|om$|ov$|am$|ah$|akh$|as|az|ok|nya|sk|il|ik)|ar(?:$|a$|u$|y$|e$|om$|ov$|am$|ah$|akh$|as|az|ok|nya|sk|il)|ras|ril)[a-z]*$",
-    ])
-    .expect("valid pi-prefix latin tail regex")
-});
-
-const PI_SAFE_LATIN_EXACT: &[&str] = &[
-    "door", "doors", "dork", "dorks", "dark", "dare", "dares", "dart", "darts", "dear", "deer",
-    "dora",
-];
-
-const PI_SAFE_CYR_PREFIXES: &[&str] = &["здан", "здесь", "здор"];
-const PI_SAFE_SPLIT_CYR_EXACT: &[&str] = &[
-    "дар",
-    "дара",
-    "дару",
-    "дары",
-    "даре",
-    "даром",
-    "даров",
-    "дарам",
-    "дарах",
-    "дарами",
-];
-
-const PI_CYR_RULE_IDS: &[&str] = &["pi_cyr_zd", "pi_cyr_sd", "pi_cyr_stec", "pi_cyr_dor"];
-const PI_LATIN_RULE_IDS: &[&str] = &["pi_latin_zd", "pi_latin_sd", "pi_latin_dor"];
-const MASKED_MAT_RULE_IDS: &[&str] = &[
-    "masked_hu",
-    "masked_blya",
-    "masked_pizd",
-    "masked_eb",
-    "masked_pidor",
-    "masked_gondon",
-    "masked_shlyuh",
-];
-
-static MASKED_MAT_REGEX_SET: LazyLock<RegexSet> = LazyLock::new(|| {
-    RegexSet::new([
-        r"^(?:на|по|па|о|а|за|ни|не)?х\*[йяеию][а-я]*$",
-        r"^бл\*(?:ть|дь|т|д|д[иауоес][а-я]*)$",
-        r"^(?:[оа]?)п\*зд[а-я]*$",
-        r"^(?:за|вы|на|по|про|пере|под|от|у|с|долбо)?[ъь]?(?:еб\*т[а-я]*|е\*а[лтнчш][а-я]*|еб\*н[а-я]*|еб\*ш[а-я]*|за\*б[а-я]*|вы\*б[а-я]*|на\*б[а-я]*|про\*б[а-я]*|у\*б[а-я]*)$",
-        r"^п\*д[оа]?р[а-я]*$",
-        r"^г[ао]нд\*н[а-я]*$",
-        r"^шл\*х[а-я]*$",
-    ])
-    .expect("valid masked profanity regex set")
+static RULES: LazyLock<CompiledProfanityRules> = LazyLock::new(|| {
+    let raw: RawProfanityRules = toml::from_str(include_str!("profanity_rules.toml"))
+        .expect("embedded profanity_rules.toml must be valid TOML");
+    CompiledProfanityRules {
+        safe_exact: raw.safe_exact,
+        safe_prefixes: raw.safe_prefixes,
+        safe_stems: raw.safe_stems,
+        latin_safe_exact: raw.latin_safe_exact,
+        latin_safe_prefixes: raw.latin_safe_prefixes,
+        pi_safe_latin_exact: raw.pi_safe_latin_exact,
+        pi_safe_cyr_prefixes: raw.pi_safe_cyr_prefixes,
+        pi_safe_split_cyr_exact: raw.pi_safe_split_cyr_exact,
+        mat: CompiledRuleSet::compile(raw.mat_rules, "mat_rules"),
+        latin_mat: CompiledRuleSet::compile(raw.latin_mat_rules, "latin_mat_rules"),
+        pi_cyr: CompiledRuleSet::compile(raw.pi_cyr_rules, "pi_cyr_rules"),
+        pi_latin: CompiledRuleSet::compile(raw.pi_latin_rules, "pi_latin_rules"),
+        masked_mat: CompiledRuleSet::compile(raw.masked_mat_rules, "masked_mat_rules"),
+    }
 });
 
 thread_local! {
@@ -303,11 +114,9 @@ struct CandidateScratch {
     collapsed2: String,
 }
 
-fn match_rule_id(set: &RegexSet, ids: &[&'static str], word: &str) -> Option<&'static str> {
-    set.matches(word)
-        .into_iter()
-        .next()
-        .and_then(|idx| ids.get(idx).copied())
+/// Force-compile embedded profanity rules at startup so malformed TOML fails fast on boot.
+pub fn warmup() {
+    let _ = &*RULES;
 }
 
 /// Detect Russian profanity, ignoring the supplied UTF-8 byte ranges for Telegram entities.
@@ -332,9 +141,7 @@ pub fn detect_profanity(text: &str, skip_byte_ranges: &[(usize, usize)]) -> Opti
             {
                 if is_url_or_mention(raw) {
                     prev_was_pi = false;
-                    if let Some(rule_id) = run.flush(candidate) {
-                        return Some(rule_id);
-                    }
+                    run.clear();
                     continue;
                 }
 
@@ -354,19 +161,17 @@ pub fn detect_profanity(text: &str, skip_byte_ranges: &[(usize, usize)]) -> Opti
                     .count();
                 if run.accepts(alnum_chars) {
                     if run.frag_count == FRAGMENT_LIMIT {
-                        if let Some(rule_id) = run.matches(candidate) {
-                            return Some(rule_id);
-                        }
                         run.drop_first();
                     }
                     run.push(raw, alnum_chars);
-                } else if let Some(rule_id) = run.flush(candidate) {
-                    return Some(rule_id);
+                    if let Some(rule_id) = run.match_ending_at_last(candidate) {
+                        return Some(rule_id);
+                    }
+                } else {
+                    run.clear();
                 }
             }
-            if let Some(rule_id) = run.flush(candidate) {
-                return Some(rule_id);
-            }
+            run.clear();
         }
         None
     })
@@ -413,34 +218,41 @@ impl FragmentRun {
         }
     }
 
-    fn flush(&mut self, scratch: &mut CandidateScratch) -> Option<&'static str> {
-        let found = self.matches(scratch);
-        self.clear();
-        found
-    }
-
-    fn matches(&self, scratch: &mut CandidateScratch) -> Option<&'static str> {
+    /// Incrementally checks only new spans ending at the most recently pushed fragment,
+    /// avoiding O(k^2) re-checks of already-verified earlier pairs as the window slides.
+    fn match_ending_at_last(&self, scratch: &mut CandidateScratch) -> Option<&'static str> {
+        if self.frag_count < 2 {
+            return None;
+        }
+        let last = self.frag_count - 1;
+        let end = self.frag_ends[last];
         let mut start = 0;
-        for i in 0..self.frag_count.saturating_sub(1) {
+        for i in 0..last {
             let middle = self.frag_ends[i];
-            for j in i + 1..self.frag_count {
-                let end = self.frag_ends[j];
-                if j == i + 1 {
-                    let (left_len, right_len) = (self.frag_lens[i], self.frag_lens[j]);
-                    if !(left_len <= 2 || right_len <= 2 || (left_len <= 3 && right_len <= 3)) {
-                        continue;
-                    }
-                    if is_safe_split(&self.frag_buf[start..middle], &self.frag_buf[middle..end]) {
-                        // Keep following words out of phrases such as «за лупу».
-                        if right_len > 3 {
-                            break;
-                        }
-                        continue;
-                    }
+            let next_end = self.frag_ends[i + 1];
+            let (left_len, next_len) = (self.frag_lens[i], self.frag_lens[i + 1]);
+            if last == i + 1 {
+                if !(left_len <= 2 || next_len <= 2 || (left_len <= 3 && next_len <= 3)) {
+                    start = middle;
+                    continue;
                 }
-                if let Some(rule_id) = check_candidate(&self.frag_buf[start..end], scratch) {
-                    return Some(rule_id);
+                if is_safe_split(&self.frag_buf[start..middle], &self.frag_buf[middle..end]) {
+                    start = middle;
+                    continue;
                 }
+            } else if left_len <= 2
+                && next_len > 3
+                && is_safe_split(
+                    &self.frag_buf[start..middle],
+                    &self.frag_buf[middle..next_end],
+                )
+            {
+                // Keep following words out of phrases such as «за лупу».
+                start = middle;
+                continue;
+            }
+            if let Some(rule_id) = check_candidate(&self.frag_buf[start..end], scratch) {
+                return Some(rule_id);
             }
             start = middle;
         }
@@ -674,10 +486,14 @@ fn is_standalone_pi_number(raw: &str) -> bool {
 }
 
 fn is_safe_pi_cyr_tail(word: &str, split_token: bool) -> bool {
-    if PI_SAFE_CYR_PREFIXES.iter().any(|p| word.starts_with(p)) {
+    if RULES
+        .pi_safe_cyr_prefixes
+        .iter()
+        .any(|p| word.starts_with(p.as_str()))
+    {
         return true;
     }
-    split_token && PI_SAFE_SPLIT_CYR_EXACT.contains(&word)
+    split_token && RULES.pi_safe_split_cyr_exact.iter().any(|s| s == word)
 }
 
 fn check_pi_tail(
@@ -712,7 +528,7 @@ fn check_pi_tail(
             &mut scratch.collapsed2,
             |w| {
                 (!is_safe_pi_cyr_tail(w, split_token))
-                    .then(|| match_rule_id(&PI_TAIL_CYR_REGEX_SET, PI_CYR_RULE_IDS, w))
+                    .then(|| RULES.pi_cyr.match_id(w))
                     .flatten()
             },
         );
@@ -726,14 +542,18 @@ fn check_pi_tail(
             return None;
         }
     }
-    if PI_SAFE_LATIN_EXACT.contains(&scratch.mapped.as_str()) {
+    if RULES
+        .pi_safe_latin_exact
+        .iter()
+        .any(|s| s == scratch.mapped.as_str())
+    {
         return None;
     }
     find_variant_rule(
         &scratch.mapped,
         &mut scratch.collapsed1,
         &mut scratch.collapsed2,
-        |w| match_rule_id(&PI_TAIL_LATIN_REGEX_SET, PI_LATIN_RULE_IDS, w),
+        |w| RULES.pi_latin.match_id(w),
     )
 }
 
@@ -837,7 +657,11 @@ fn is_hex_hash(word: &str) -> bool {
 }
 
 fn safe_latin(word: &str) -> bool {
-    LATIN_SAFE_EXACT.contains(&word) || LATIN_SAFE_PREFIXES.iter().any(|p| word.starts_with(p))
+    RULES.latin_safe_exact.iter().any(|s| s == word)
+        || RULES
+            .latin_safe_prefixes
+            .iter()
+            .any(|p| word.starts_with(p.as_str()))
 }
 
 fn matches_mat_rule(word: &str, has_cyrillic: bool) -> Option<&'static str> {
@@ -848,18 +672,24 @@ fn matches_mat_rule(word: &str, has_cyrillic: bool) -> Option<&'static str> {
     for prefix in ["веб", "себе", "себя", "хлеб"] {
         if let Some(tail) = word.strip_prefix(prefix)
             && tail != "еб"
-            && let Some(rule_id) = match_rule_id(&MAT_REGEX_SET, MAT_RULE_IDS, tail)
+            && let Some(rule_id) = RULES.mat.match_id(tail)
         {
             return Some(rule_id);
         }
     }
-    if SAFE_EXACT.contains(&word)
-        || SAFE_PREFIXES.iter().any(|p| word.starts_with(p))
-        || SAFE_STEMS.iter().any(|stem| word.contains(stem))
+    if RULES.safe_exact.iter().any(|s| s == word)
+        || RULES
+            .safe_prefixes
+            .iter()
+            .any(|p| word.starts_with(p.as_str()))
+        || RULES
+            .safe_stems
+            .iter()
+            .any(|stem| word.contains(stem.as_str()))
     {
         return None;
     }
-    match_rule_id(&MAT_REGEX_SET, MAT_RULE_IDS, word)
+    RULES.mat.match_id(word)
 }
 
 fn check_token(raw: &str, scratch: &mut CandidateScratch) -> Option<&'static str> {
@@ -931,7 +761,7 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> Option<&'stat
                 &mut scratch.collapsed2,
                 |word| {
                     (!safe_latin(word))
-                        .then(|| match_rule_id(&LATIN_MAT_REGEX_SET, LATIN_MAT_RULE_IDS, word))
+                        .then(|| RULES.latin_mat.match_id(word))
                         .flatten()
                 },
             ) {
@@ -971,7 +801,7 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> Option<&'stat
                     &mut scratch.collapsed2,
                     |word| {
                         (!safe_latin(word))
-                            .then(|| match_rule_id(&LATIN_MAT_REGEX_SET, LATIN_MAT_RULE_IDS, word))
+                            .then(|| RULES.latin_mat.match_id(word))
                             .flatten()
                     },
                 )
@@ -1003,11 +833,7 @@ fn check_candidate(token: &str, scratch: &mut CandidateScratch) -> Option<&'stat
     }
     if wildcard
         && letters >= 2
-        && let Some(rule_id) = match_rule_id(
-            &MASKED_MAT_REGEX_SET,
-            MASKED_MAT_RULE_IDS,
-            mapped.trim_matches('*'),
-        )
+        && let Some(rule_id) = RULES.masked_mat.match_id(mapped.trim_matches('*'))
     {
         return Some(rule_id);
     }
@@ -1414,11 +1240,145 @@ mod tests {
                 "false positive on safe sentence: {s}"
             );
         }
-        assert_eq!(MAT_RULE_IDS.len(), MAT_REGEX_SET.len());
-        assert_eq!(LATIN_MAT_RULE_IDS.len(), LATIN_MAT_REGEX_SET.len());
-        assert_eq!(PI_CYR_RULE_IDS.len(), PI_TAIL_CYR_REGEX_SET.len());
-        assert_eq!(PI_LATIN_RULE_IDS.len(), PI_TAIL_LATIN_REGEX_SET.len());
-        assert_eq!(MASKED_MAT_RULE_IDS.len(), MASKED_MAT_REGEX_SET.len());
+        assert_eq!(RULES.mat.ids.len(), RULES.mat.regex.len());
+        assert_eq!(RULES.latin_mat.ids.len(), RULES.latin_mat.regex.len());
+        assert_eq!(RULES.pi_cyr.ids.len(), RULES.pi_cyr.regex.len());
+        assert_eq!(RULES.pi_latin.ids.len(), RULES.pi_latin.regex.len());
+        assert_eq!(RULES.masked_mat.ids.len(), RULES.masked_mat.regex.len());
+    }
+
+    #[test]
+    fn russian_lemma_corpus_has_zero_false_positives_and_unique_rule_ids() {
+        let mut all_ids = std::collections::HashSet::new();
+        for set in [
+            &RULES.mat,
+            &RULES.latin_mat,
+            &RULES.pi_cyr,
+            &RULES.pi_latin,
+            &RULES.masked_mat,
+        ] {
+            for id in &set.ids {
+                assert!(!id.is_empty());
+                assert!(all_ids.insert(id.as_str()), "duplicate rule id: {id}");
+            }
+        }
+
+        const SAFE_LEMMA_CORPUS: &[&str] = &[
+            "употреблять",
+            "оскорблять",
+            "подстраховать",
+            "перестраховаться",
+            "застрахованный",
+            "колеблется",
+            "корабль",
+            "кораблестроение",
+            "стебель",
+            "ансамбль",
+            "скипидар",
+            "хлебать",
+            "хлебница",
+            "небо",
+            "небоскреб",
+            "тебе",
+            "себе",
+            "себя",
+            "учебник",
+            "лечебный",
+            "потребность",
+            "требование",
+            "потребуется",
+            "вебинар",
+            "дебаты",
+            "дебоширить",
+            "хулиган",
+            "хулиганить",
+            "бляшка",
+            "блямба",
+            "ибатуллин",
+            "себастьян",
+            "екатеринбург",
+            "ебург",
+            "наиболее",
+            "ребенок",
+            "гребец",
+            "лебедь",
+            "мебель",
+            "щебень",
+            "щебетать",
+            "жеребец",
+            "погребение",
+            "гребля",
+            "рублевый",
+            "оглобля",
+            "сабля",
+            "дубляж",
+            "сублимация",
+            "публикация",
+            "таблетка",
+            "шаблон",
+            "облако",
+            "облепиха",
+            "сближение",
+            "заблуждение",
+            "приближение",
+            "страхование",
+            "астрахань",
+            "мандраж",
+            "мандарин",
+            "мандат",
+            "мандолина",
+            "команда",
+            "командир",
+            "командировка",
+            "нормандский",
+            "шаман",
+            "роман",
+            "мудрец",
+            "мудрость",
+            "мудрить",
+            "премудрый",
+            "шлюз",
+            "шлюпка",
+            "капюшон",
+            "пиджак",
+            "пижама",
+            "эпизод",
+            "пиза",
+            "спираль",
+            "пирог",
+            "хурма",
+            "хутор",
+            "художник",
+            "худеть",
+            "пахучий",
+            "лопух",
+            "петух",
+            "воздух",
+            "духовка",
+            "слух",
+            "муха",
+            "сухой",
+            "за лупу взял и пошел",
+            "от тебя ничего не скрыть",
+            "3.14 даром не нужно",
+            "3.14 здание красивое",
+        ];
+        for sample in SAFE_LEMMA_CORPUS {
+            assert_eq!(
+                detect_profanity(sample, &[]),
+                None,
+                "false positive on Russian lemma corpus entry: {sample:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn incremental_fragment_window_handles_long_short_word_streams() {
+        // 30 innocent short words followed by a split profanity at the tail.
+        let mut msg = "да но он мы вы ты он да но он мы вы ты он да но он мы вы ты ".to_owned();
+        assert_eq!(detect_profanity(&msg, &[]), None);
+        msg.push_str("х у й");
+        assert_eq!(detect_profanity(&msg, &[]), Some("mat_hu"));
     }
 
     #[test]

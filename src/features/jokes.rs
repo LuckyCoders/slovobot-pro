@@ -16,7 +16,7 @@ use crate::config::LlmConfig;
 use crate::db::anek::{self, CachedJoke};
 use crate::error::{AppError, AppResult};
 use crate::features::text::escape_html;
-use crate::observability::{AnekdotOutcome, Metrics, record_span_error};
+use crate::observability::{AnekdotOutcome, AnekdotSource, Metrics, record_span_error};
 use crate::render::assets::read_response_bytes_limited;
 
 pub const ANEKDOT_BASE_URL: &str = "https://www.anekdot.ru";
@@ -216,9 +216,11 @@ pub async fn get_anekdot(
         Some(query) => format!("search:{}", query.to_lowercase()),
         None => path.to_string(),
     };
+    let mut served_from_remote = false;
     let entry = if let Some(entry) = searches.get(&key) {
         entry
     } else {
+        served_from_remote = true;
         let jokes = anekdot_fetch(
             metrics,
             async { fetch_anekdot_page(http, base_url, &path, query.as_deref()).await },
@@ -241,6 +243,11 @@ pub async fn get_anekdot(
         });
         searches.entry(key).or_insert(entry).into_value()
     };
+    metrics.record_anekdot_served(if served_from_remote {
+        AnekdotSource::Remote
+    } else {
+        AnekdotSource::Db
+    });
     let cursor = entry.cursor.fetch_add(1, Ordering::Relaxed);
     Ok(Some(entry.jokes[cursor % entry.jokes.len()].clone()))
 }
@@ -255,12 +262,16 @@ async fn get_category_anekdot(
 ) -> AppResult<Option<CachedJoke>> {
     let hours = category.freshness_hours();
     let stats = anek::count_category_buffer(pool, category.as_str(), hours).await?;
+    if let Some(age) = stats.oldest_unserved_age_secs {
+        metrics.set_anekdot_cache_age_secs(age.max(0) as u64);
+    }
     let available = if hours > 0 {
         stats.fresh_unserved
     } else {
         stats.unserved
     };
     let mut stale_fallback = false;
+    let mut fetched_remote = false;
     if available == 0 {
         let paths = category.path();
         let paths = [paths.as_ref(), ANEKDOT_MONTH_PATH, ANEKDOT_YEAR_PATH];
@@ -270,14 +281,19 @@ async fn get_category_anekdot(
             match fetch_and_cache_anekdots(pool, http, metrics, base_url, category, path).await {
                 Ok(0) => continue,
                 Ok(_) if try_archive => {
+                    fetched_remote = true;
                     // A refreshed duplicate may already have been served.
                     if let Some(joke) =
                         anek::pop_joke(pool, category.as_str(), Some(hours), true).await?
                     {
+                        metrics.record_anekdot_served(AnekdotSource::Remote);
                         return Ok(Some(joke));
                     }
                 }
-                Ok(_) => break,
+                Ok(_) => {
+                    fetched_remote = true;
+                    break;
+                }
                 Err(err) if !matches!(err, AppError::Database(_)) => {
                     warn!(
                         error_kind = err.kind_str(),
@@ -322,14 +338,26 @@ async fn get_category_anekdot(
         );
     }
 
+    let source = if fetched_remote {
+        AnekdotSource::Remote
+    } else {
+        AnekdotSource::Db
+    };
     if hours > 0 {
         let unserved_only = category == AnekCategory::Best;
         let recent = anek::pop_joke(pool, category.as_str(), Some(hours), unserved_only).await?;
         if recent.is_some() || (category == AnekCategory::Fresh && !stale_fallback) {
+            if recent.is_some() {
+                metrics.record_anekdot_served(source);
+            }
             return Ok(recent);
         }
     }
-    anek::pop_lru_joke(pool, category.as_str()).await
+    let joke = anek::pop_lru_joke(pool, category.as_str()).await?;
+    if joke.is_some() {
+        metrics.record_anekdot_served(source);
+    }
+    Ok(joke)
 }
 
 async fn fetch_and_cache_anekdots(

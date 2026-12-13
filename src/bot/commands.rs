@@ -13,6 +13,7 @@ pub enum BotCommand {
     Toxic,
     NofuckChallenge,
     NofuckHardcore,
+    NofuckPardon,
     Rating,
     RatingCommands,
     RatingSwitch,
@@ -35,10 +36,12 @@ pub enum BotCommand {
     ChangelogPost,
     ChangelogStatus,
     Cooldown,
+    Privacy,
+    ForgetMe,
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 34] = [
         Self::Start,
         Self::Help,
         Self::Commands,
@@ -48,6 +51,7 @@ impl BotCommand {
         Self::Toxic,
         Self::NofuckChallenge,
         Self::NofuckHardcore,
+        Self::NofuckPardon,
         Self::Rating,
         Self::RatingCommands,
         Self::RatingSwitch,
@@ -70,6 +74,8 @@ impl BotCommand {
         Self::ChangelogPost,
         Self::ChangelogStatus,
         Self::Cooldown,
+        Self::Privacy,
+        Self::ForgetMe,
     ];
 
     pub fn metric_name(&self) -> &'static str {
@@ -87,6 +93,7 @@ impl BotCommand {
             Self::Toxic => "toxic",
             Self::NofuckChallenge => "nofuck_challenge",
             Self::NofuckHardcore => "nofuck_hardcore",
+            Self::NofuckPardon => "nofuck_pardon",
             Self::Rating => "rating",
             Self::RatingCommands => "rating_commands",
             Self::RatingSwitch => "rating_switch",
@@ -105,6 +112,8 @@ impl BotCommand {
             Self::QuoteTop => "qtop",
             Self::QuoteSettings => "qsettings",
             Self::Cooldown => "cooldown",
+            Self::Privacy => "privacy",
+            Self::ForgetMe => "forget_me",
         }
     }
 
@@ -125,6 +134,7 @@ impl BotCommand {
             "toxic" => Self::Toxic,
             "nofuck_challenge" => Self::NofuckChallenge,
             "nofuck_hardcore" => Self::NofuckHardcore,
+            "nofuck_pardon" | "pardon" => Self::NofuckPardon,
             "rating" => Self::Rating,
             "rating_commands" => Self::RatingCommands,
             "rating_switch" => Self::RatingSwitch,
@@ -145,6 +155,8 @@ impl BotCommand {
             "qtop" | "stickertop" | "top_stickers" => Self::QuoteTop,
             "qsettings" => Self::QuoteSettings,
             "cooldown" | "cd" | "кулдаун" => Self::Cooldown,
+            "privacy" | "приватность" => Self::Privacy,
+            "forget_me" | "забыть_меня" => Self::ForgetMe,
             _ => return None,
         };
         Some(kind)
@@ -185,6 +197,8 @@ impl BotCommand {
                 | Self::Quote
                 | Self::QuoteTop
                 | Self::Cooldown
+                | Self::Privacy
+                | Self::ForgetMe
         )
     }
 

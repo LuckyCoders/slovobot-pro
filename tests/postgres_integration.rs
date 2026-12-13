@@ -510,7 +510,8 @@ async fn full_postgres_integration_suite() {
             &idem_msg,
             Some(carol),
             &idem_inc,
-            &idem_tokens
+            &idem_tokens,
+            true,
         )
         .await
         .unwrap()
@@ -521,7 +522,8 @@ async fn full_postgres_integration_suite() {
             &idem_msg,
             Some(carol),
             &idem_inc,
-            &idem_tokens
+            &idem_tokens,
+            true,
         )
         .await
         .unwrap(),
@@ -545,7 +547,8 @@ async fn full_postgres_integration_suite() {
         let p = pool.clone();
         let uid = if i % 2 == 0 { alice } else { bob };
         handles.push(tokio::spawn(async move {
-            let (tokens, wc) = tokenize_words("компилятор телеграм цитата компилятор postgres", 4);
+            let text = "компилятор телеграм цитата компилятор postgres";
+            let (tokens, wc) = tokenize_words(text, 4);
             let inc = CounterIncrement {
                 word_count: wc,
                 char_count: 50,
@@ -555,9 +558,30 @@ async fn full_postgres_integration_suite() {
                 is_reply: false,
                 is_forward: false,
             };
-            db_stats::record_message_analytics(&p, chat_id, uid, &inc, &tokens, now)
-                .await
-                .expect("concurrent analytics upsert must not deadlock");
+            let msg = NewMessage {
+                chat_id,
+                message_id: 200 + i,
+                message_thread_id: None,
+                user_id: Some(uid),
+                sender_chat_id: None,
+                sender_name_cache: Some("User"),
+                reply_to_message_id: None,
+                forward_origin: None,
+                text: Some(text),
+                entities: None,
+                media_type: "text",
+                file_id: None,
+                file_unique_id: None,
+                media_group_id: None,
+                special_payload: None,
+                is_topic_message: false,
+                created_at: now,
+            };
+            assert!(
+                db_stats::ingest_message_and_analytics(&p, &msg, Some(uid), &inc, &tokens, true)
+                    .await
+                    .expect("concurrent analytics upsert must not deadlock")
+            );
         }));
     }
     for h in handles {
@@ -839,10 +863,17 @@ async fn full_postgres_integration_suite() {
     assert!(matches!(nf_start, ChallengeStartOutcome::Started { .. }));
     let active_pairs = nofuck::load_active_participants(pool).await.unwrap();
     assert!(active_pairs.contains(&(chat_id, alice)));
-    let stale =
-        nofuck::record_violation(pool, chat_id, alice, now - Duration::seconds(1), None, now)
-            .await
-            .unwrap();
+    let stale = nofuck::record_violation(
+        pool,
+        chat_id,
+        alice,
+        now - Duration::seconds(1),
+        None,
+        now,
+        Some("test_rule"),
+    )
+    .await
+    .unwrap();
     assert!(stale.is_none());
     let same_second = DateTime::from_timestamp(now.timestamp(), 0).unwrap();
     let nf_viol = nofuck::record_violation(
@@ -852,6 +883,7 @@ async fn full_postgres_integration_suite() {
         same_second,
         None,
         now + Duration::seconds(3600),
+        Some("test_rule"),
     )
     .await
     .unwrap()
@@ -868,7 +900,7 @@ async fn full_postgres_integration_suite() {
     nofuck::start_or_status(pool, chat_id, alice, restart)
         .await
         .unwrap();
-    let ignored = nofuck::record_violation(pool, chat_id, alice, older, Some(edit), edit)
+    let ignored = nofuck::record_violation(pool, chat_id, alice, older, Some(edit), edit, None)
         .await
         .unwrap();
     assert!(
@@ -876,17 +908,25 @@ async fn full_postgres_integration_suite() {
         "an old message edit is ignored by default"
     );
     assert!(nofuck::toggle_hardcore(pool, chat_id).await.unwrap());
-    let early_edit = nofuck::record_violation(pool, chat_id, alice, older, Some(older), edit)
+    let early_edit = nofuck::record_violation(pool, chat_id, alice, older, Some(older), edit, None)
         .await
         .unwrap();
     assert!(
         early_edit.is_none(),
         "an edit before the start never counts"
     );
-    let hardcore = nofuck::record_violation(pool, chat_id, alice, older, Some(edit), edit)
-        .await
-        .unwrap()
-        .expect("hardcore mode counts an edit made during the streak");
+    let hardcore = nofuck::record_violation(
+        pool,
+        chat_id,
+        alice,
+        older,
+        Some(edit),
+        edit,
+        Some("hc_rule"),
+    )
+    .await
+    .unwrap()
+    .expect("hardcore mode counts an edit made during the streak");
     assert_eq!(hardcore.streak_secs, 5);
     assert!(!nofuck::toggle_hardcore(pool, chat_id).await.unwrap());
 
@@ -1191,16 +1231,35 @@ async fn full_postgres_integration_suite() {
 
     // Ensure empty BTreeMap analytics call is safe too
     let empty_tokens: BTreeMap<String, i64> = BTreeMap::new();
-    db_stats::record_message_analytics(
-        pool,
+    let photo_msg = NewMessage {
         chat_id,
-        carol,
+        message_id: 299,
+        message_thread_id: None,
+        user_id: Some(carol),
+        sender_chat_id: None,
+        sender_name_cache: Some("Carol"),
+        reply_to_message_id: None,
+        forward_origin: None,
+        text: None,
+        entities: None,
+        media_type: "photo",
+        file_id: None,
+        file_unique_id: None,
+        media_group_id: None,
+        special_payload: None,
+        is_topic_message: false,
+        created_at: now,
+    };
+    db_stats::ingest_message_and_analytics(
+        pool,
+        &photo_msg,
+        Some(carol),
         &CounterIncrement {
             media_type: "photo".to_owned(),
             ..Default::default()
         },
         &empty_tokens,
-        now,
+        true,
     )
     .await
     .unwrap();
@@ -1561,6 +1620,7 @@ async fn full_postgres_integration_suite() {
     verify_message_edits(&bot, &state, chat_id, bob).await;
     verify_active_traffic_heals_membership(&bot, &state, chat_id, alice).await;
     verify_word_stats_backfill(pool, chat_id, alice).await;
+    verify_v1_3_0_rollback_parity_pardon_and_privacy(pool).await;
 }
 
 fn test_bot_state(db: &Database) -> (AppBot, AppState) {
@@ -1570,6 +1630,10 @@ fn test_bot_state(db: &Database) -> (AppBot, AppState) {
     let bot = Bot::with_client("test-token", http.clone())
         .set_api_url("http://localhost:0".parse().unwrap())
         .throttle(Default::default());
+    let metrics = Arc::new(slovobot_pro::observability::Metrics::default());
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let outbound =
+        slovobot_pro::bot::outbound::OutboundSender::new(Arc::clone(&metrics), shutdown.clone());
     let state = AppState {
         assets: AssetCache::new(
             cfg.storage.cache_dir.clone(),
@@ -1581,16 +1645,19 @@ fn test_bot_state(db: &Database) -> (AppBot, AppState) {
         llm_http: http.clone(),
         http,
         renderer: QuoteRenderer::new(1),
-        metrics: Default::default(),
+        metrics,
+        outbound,
         bot_username: Arc::new("testbot".to_owned()),
         bot_user_id: 1,
         anekdot_base_url: slovobot_pro::features::jokes::ANEKDOT_BASE_URL.into(),
         anek_searches: slovobot_pro::features::jokes::anek_search_cache(),
         llm_cooldowns: Cache::new(10),
+        llm_daily_usage: Cache::new(10),
         command_cooldowns,
         dm_forward_batches: Default::default(),
+        command_tasks: Default::default(),
         tasks: Default::default(),
-        shutdown: Default::default(),
+        shutdown,
         active_nofuck: Default::default(),
         pending_bot_memberships: Default::default(),
         known_chats: Cache::new(10),
@@ -1599,9 +1666,11 @@ fn test_bot_state(db: &Database) -> (AppBot, AppState) {
         chat_cooldowns: Cache::new(10),
         rating_enabled: Cache::new(10),
         gif_enabled: Cache::new(10),
+        archive_texts: Cache::new(10),
         gif_cleanup: Default::default(),
         toxic_holders: Cache::new(10),
         chat_ranks: Cache::new(10),
+        chat_ranks_table: Cache::new(4),
         pack_locks: Default::default(),
         pending_pack_creations: Cache::new(10),
         pending_pack_imports: Cache::new(10),
@@ -2349,4 +2418,334 @@ async fn verify_word_stats_backfill(pool: &PgPool, chat_id: i64, user_id: i64) {
     .await
     .unwrap();
     assert!(group_counted > 0);
+}
+
+async fn verify_v1_3_0_rollback_parity_pardon_and_privacy(pool: &PgPool) {
+    // 1. Rollback compatibility: a migrator missing the newest additive migration (0016)
+    // must succeed against a DB already migrated to 0016 when `ignore_missing` is enabled.
+    let base_migrator = sqlx::migrate!("./migrations");
+    let mut older_migrations: Vec<_> = base_migrator.migrations.iter().cloned().collect();
+    let latest_version = older_migrations.iter().map(|m| m.version).max().unwrap();
+    older_migrations.retain(|m| m.version < latest_version);
+    let mut rollback_migrator = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(older_migrations),
+        ..base_migrator
+    };
+    rollback_migrator.set_ignore_missing(true);
+    rollback_migrator
+        .run(pool)
+        .await
+        .expect("older binary migrator must start cleanly against newer additive schema");
+
+    // 2. Concurrent ingest + edit aggregate equality vs SQL-chunked staging backfill.
+    let chat_id = -100_991_301i64;
+    let user_a = 991_301i64;
+    let user_b = 991_302i64;
+    let now = Utc::now();
+
+    for stmt in [
+        "DELETE FROM messages WHERE chat_id = $1",
+        "DELETE FROM word_stats WHERE chat_id = $1",
+        "DELETE FROM chat_word_stats WHERE chat_id = $1",
+        "DELETE FROM user_chat_counters WHERE chat_id = $1",
+        "DELETE FROM nofuck_challenges WHERE chat_id = $1",
+    ] {
+        sqlx::query(stmt).bind(chat_id).execute(pool).await.unwrap();
+    }
+    archive::upsert_chat(
+        pool,
+        chat_id,
+        "supergroup",
+        Some("v130 Parity"),
+        None,
+        false,
+        true,
+    )
+    .await
+    .unwrap();
+    for (uid, name) in [(user_a, "Alice130"), (user_b, "Bob130")] {
+        archive::upsert_user(pool, uid, Some(name), name, None, false)
+            .await
+            .unwrap();
+    }
+
+    let mut tasks = Vec::new();
+    for idx in 0..16i32 {
+        let p = pool.clone();
+        let uid = if idx % 2 == 0 { user_a } else { user_b };
+        tasks.push(tokio::spawn(async move {
+            let text = format!("компилятор сервер телеметрия слово{idx} компилятор");
+            let (tokens, wc, chars, emojis, is_cmd) =
+                slovobot_pro::features::text::extract_text_stats(Some(&text), 4);
+            let inc = CounterIncrement {
+                word_count: wc,
+                char_count: chars,
+                emoji_count: emojis,
+                is_command: is_cmd,
+                media_type: "text".to_owned(),
+                is_reply: false,
+                is_forward: false,
+            };
+            let msg = NewMessage {
+                chat_id,
+                message_id: 1000 + idx,
+                message_thread_id: None,
+                user_id: Some(uid),
+                sender_chat_id: None,
+                sender_name_cache: Some("User"),
+                reply_to_message_id: None,
+                forward_origin: None,
+                text: Some(&text),
+                entities: None,
+                media_type: "text",
+                file_id: None,
+                file_unique_id: None,
+                media_group_id: None,
+                special_payload: None,
+                is_topic_message: false,
+                created_at: now,
+            };
+            db_stats::ingest_message_and_analytics(&p, &msg, Some(uid), &inc, &tokens, true)
+                .await
+                .unwrap();
+
+            if idx % 4 == 0 {
+                let edited_text = format!("отредактировано компилятор постгрес слово{idx}");
+                let edited_msg = NewMessage {
+                    text: Some(&edited_text),
+                    ..msg
+                };
+                let edit = slovobot_pro::db::archive::EditedMessage {
+                    message: edited_msg,
+                    edited_at: now + Duration::seconds(5),
+                };
+                db_stats::apply_edited_message_and_analytics(&p, &edit, Some(uid), 4, true)
+                    .await
+                    .unwrap();
+            }
+        }));
+    }
+    for h in tasks {
+        h.await.unwrap();
+    }
+
+    // Truncate deprecated user_word_stats to prove DM global stats read purely from word_stats.
+    sqlx::query("DELETE FROM user_word_stats WHERE user_id = ANY($1)")
+        .bind([user_a, user_b].as_slice())
+        .execute(pool)
+        .await
+        .unwrap();
+    let dm_before = db_stats::get_user_global_stats(pool, user_a).await.unwrap();
+    assert!(dm_before.lexicon_size > 0);
+    assert!(dm_before.top_words.iter().any(|w| w.word == "компилятор"));
+
+    let live_ws: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT user_id, word, cnt FROM word_stats WHERE chat_id = $1 ORDER BY user_id, word",
+    )
+    .bind(chat_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let live_cws: Vec<(String, i64)> =
+        sqlx::query_as("SELECT word, cnt FROM chat_word_stats WHERE chat_id = $1 ORDER BY word")
+            .bind(chat_id)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let live_ucc: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT user_id, msg_count, word_count FROM user_chat_counters WHERE chat_id = $1 ORDER BY user_id",
+    )
+    .bind(chat_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+
+    db_stats::rebuild_word_stats_from_archive(pool, 4)
+        .await
+        .unwrap();
+
+    let rebuilt_ws: Vec<(i64, String, i64)> = sqlx::query_as(
+        "SELECT user_id, word, cnt FROM word_stats WHERE chat_id = $1 ORDER BY user_id, word",
+    )
+    .bind(chat_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let rebuilt_cws: Vec<(String, i64)> =
+        sqlx::query_as("SELECT word, cnt FROM chat_word_stats WHERE chat_id = $1 ORDER BY word")
+            .bind(chat_id)
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let rebuilt_ucc: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT user_id, msg_count, word_count FROM user_chat_counters WHERE chat_id = $1 ORDER BY user_id",
+    )
+    .bind(chat_id)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        live_ws, rebuilt_ws,
+        "live word_stats must match chunked staging rebuild"
+    );
+    assert_eq!(
+        live_cws, rebuilt_cws,
+        "live chat_word_stats must match chunked staging rebuild"
+    );
+    assert_eq!(
+        live_ucc, rebuilt_ucc,
+        "live user_chat_counters must match chunked staging rebuild"
+    );
+
+    // 3. NoFuck pardon restores broken streak & rule_id cleanly.
+    nofuck::start_or_status(pool, chat_id, user_a, now - Duration::seconds(600))
+        .await
+        .unwrap();
+    let viol = nofuck::record_violation(pool, chat_id, user_a, now, None, now, Some("mat_blya"))
+        .await
+        .unwrap()
+        .expect("violation recorded");
+    assert_eq!(viol.streak_secs, 600);
+    let pardoned =
+        nofuck::pardon_last_violation(pool, chat_id, user_a, now + Duration::seconds(10))
+            .await
+            .unwrap();
+    assert_eq!(
+        pardoned,
+        nofuck::PardonOutcome::Restored {
+            restored_secs: 610,
+            rule_id: Some("mat_blya".to_owned()),
+        }
+    );
+    assert_eq!(
+        nofuck::pardon_last_violation(pool, chat_id, user_a, now + Duration::seconds(15))
+            .await
+            .unwrap(),
+        nofuck::PardonOutcome::AlreadyActive
+    );
+    assert_eq!(
+        nofuck::pardon_last_violation(pool, chat_id, user_b, now)
+            .await
+            .unwrap(),
+        nofuck::PardonOutcome::NothingToPardon
+    );
+    // Violations older than 48h cannot be pardoned.
+    nofuck::start_or_status(pool, chat_id, user_b, now - Duration::hours(72))
+        .await
+        .unwrap();
+    let old_break = now - Duration::hours(50);
+    nofuck::record_violation(
+        pool,
+        chat_id,
+        user_b,
+        old_break,
+        None,
+        old_break,
+        Some("mat_blya"),
+    )
+    .await
+    .unwrap()
+    .expect("old violation recorded");
+    assert_eq!(
+        nofuck::pardon_last_violation(pool, chat_id, user_b, now)
+            .await
+            .unwrap(),
+        nofuck::PardonOutcome::Expired
+    );
+
+    // 4. Privacy redaction helpers (user forget_me, full chat purge, rebuild guard, edit safety).
+    let words_before_redact: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(cnt), 0)::bigint FROM word_stats WHERE chat_id = $1 AND user_id = $2",
+    )
+    .bind(chat_id)
+    .bind(user_a)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert!(words_before_redact > 0);
+
+    let redacted_user = archive::redact_user_texts_in_chat(pool, chat_id, user_a)
+        .await
+        .unwrap();
+    assert_eq!(redacted_user, 8);
+    let user_a_texts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND user_id = $2 AND text IS NOT NULL",
+    )
+    .bind(chat_id)
+    .bind(user_a)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(user_a_texts, 0);
+
+    // Destructive rebuild must skip once any texts have been redacted so preserved stats survive.
+    let skipped = db_stats::rebuild_word_stats_from_archive(pool, 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        skipped, 0,
+        "rebuild must skip when archive has redacted texts"
+    );
+    let words_after_rebuild: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(cnt), 0)::bigint FROM word_stats WHERE chat_id = $1 AND user_id = $2",
+    )
+    .bind(chat_id)
+    .bind(user_a)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(words_after_rebuild, words_before_redact);
+
+    // Editing a previously redacted message must NOT double-count words or restore its text.
+    let edited_after_redact = archive::EditedMessage {
+        message: NewMessage {
+            chat_id,
+            message_id: 1002,
+            message_thread_id: None,
+            user_id: Some(user_a),
+            sender_chat_id: None,
+            sender_name_cache: Some("Alpha"),
+            reply_to_message_id: None,
+            forward_origin: None,
+            text: Some("новое слово после очистки"),
+            entities: None,
+            media_type: "text",
+            file_id: None,
+            file_unique_id: None,
+            media_group_id: None,
+            special_payload: None,
+            is_topic_message: false,
+            created_at: now,
+        },
+        edited_at: now + Duration::seconds(20),
+    };
+    db_stats::apply_edited_message_and_analytics(pool, &edited_after_redact, Some(user_a), 4, true)
+        .await
+        .unwrap();
+    let words_after_redacted_edit: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(cnt), 0)::bigint FROM word_stats WHERE chat_id = $1 AND user_id = $2",
+    )
+    .bind(chat_id)
+    .bind(user_a)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        words_after_redacted_edit, words_before_redact,
+        "editing a redacted message must not double-count words"
+    );
+    let redacted_msg_text: Option<String> =
+        sqlx::query_scalar("SELECT text FROM messages WHERE chat_id = $1 AND message_id = 1002")
+            .bind(chat_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert!(
+        redacted_msg_text.is_none(),
+        "editing a redacted message must keep text redacted (NULL) in archive"
+    );
+
+    let redacted_chat = archive::redact_chat_texts(pool, chat_id).await.unwrap();
+    assert_eq!(redacted_chat, 8);
 }

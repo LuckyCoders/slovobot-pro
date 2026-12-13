@@ -728,12 +728,14 @@ pub async fn migrate_chat_id(
         r#"
         INSERT INTO chats (
             chat_id, chat_type, title, username, is_forum,
-            rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns, created_at, updated_at,
+            rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns,
+            archive_texts, delete_archive_on_leave, created_at, updated_at,
             bot_status, bot_is_admin, bot_status_updated_at,
             release_notifications, release_notification_version
         )
         SELECT $2, 'supergroup', title, username, is_forum,
-               rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns, created_at, NOW(),
+               rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns,
+               archive_texts, delete_archive_on_leave, created_at, NOW(),
                bot_status, bot_is_admin, bot_status_updated_at,
                release_notifications, release_notification_version
         FROM chats
@@ -747,6 +749,8 @@ pub async fn migrate_chat_id(
             nofuck_hardcore = EXCLUDED.nofuck_hardcore,
             custom_rep_triggers = chats.custom_rep_triggers OR EXCLUDED.custom_rep_triggers,
             command_cooldowns = COALESCE(chats.command_cooldowns, EXCLUDED.command_cooldowns),
+            archive_texts = chats.archive_texts AND EXCLUDED.archive_texts,
+            delete_archive_on_leave = chats.delete_archive_on_leave OR EXCLUDED.delete_archive_on_leave,
             bot_status = CASE WHEN chats.bot_status_updated_at IS NULL
                               THEN EXCLUDED.bot_status ELSE chats.bot_status END,
             bot_is_admin = CASE WHEN chats.bot_status_updated_at IS NULL
@@ -1147,9 +1151,13 @@ pub async fn migrate_chat_id(
     sqlx::query(
         r#"
         INSERT INTO nofuck_challenges (
-            chat_id, user_id, active, started_at, best_secs, attempts, violations, updated_at
+            chat_id, user_id, active, started_at, best_secs, attempts, violations,
+            last_broken_started_at, last_broken_best_secs, last_broken_at, last_broken_rule_id,
+            updated_at
         )
-        SELECT $2, user_id, active, started_at, best_secs, attempts, violations, updated_at
+        SELECT $2, user_id, active, started_at, best_secs, attempts, violations,
+               last_broken_started_at, last_broken_best_secs, last_broken_at, last_broken_rule_id,
+               updated_at
         FROM nofuck_challenges
         WHERE chat_id = $1
         ON CONFLICT (chat_id, user_id) DO UPDATE SET
@@ -1158,6 +1166,10 @@ pub async fn migrate_chat_id(
             best_secs = GREATEST(nofuck_challenges.best_secs, EXCLUDED.best_secs),
             attempts = nofuck_challenges.attempts + EXCLUDED.attempts,
             violations = nofuck_challenges.violations + EXCLUDED.violations,
+            last_broken_started_at = COALESCE(nofuck_challenges.last_broken_started_at, EXCLUDED.last_broken_started_at),
+            last_broken_best_secs = COALESCE(nofuck_challenges.last_broken_best_secs, EXCLUDED.last_broken_best_secs),
+            last_broken_at = COALESCE(nofuck_challenges.last_broken_at, EXCLUDED.last_broken_at),
+            last_broken_rule_id = COALESCE(nofuck_challenges.last_broken_rule_id, EXCLUDED.last_broken_rule_id),
             updated_at = NOW()
         "#,
     )
@@ -1264,4 +1276,186 @@ pub async fn migrate_chat_id(
 
     tx.commit().await?;
     Ok(true)
+}
+
+/// Per-chat privacy flags stored on `chats`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChatPrivacySettings {
+    pub archive_texts: bool,
+    pub delete_archive_on_leave: bool,
+}
+
+impl Default for ChatPrivacySettings {
+    fn default() -> Self {
+        Self {
+            archive_texts: true,
+            delete_archive_on_leave: false,
+        }
+    }
+}
+
+pub async fn get_chat_privacy(pool: &PgPool, chat_id: i64) -> AppResult<ChatPrivacySettings> {
+    let row = sqlx::query_as::<_, (bool, bool)>(
+        "SELECT archive_texts, delete_archive_on_leave FROM chats WHERE chat_id = $1",
+    )
+    .bind(chat_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row
+        .map(
+            |(archive_texts, delete_archive_on_leave)| ChatPrivacySettings {
+                archive_texts,
+                delete_archive_on_leave,
+            },
+        )
+        .unwrap_or_default())
+}
+
+pub async fn set_chat_archive_texts(pool: &PgPool, chat_id: i64, enabled: bool) -> AppResult<()> {
+    sqlx::query("UPDATE chats SET archive_texts = $2, updated_at = NOW() WHERE chat_id = $1")
+        .bind(chat_id)
+        .bind(enabled)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn set_chat_delete_archive_on_leave(
+    pool: &PgPool,
+    chat_id: i64,
+    enabled: bool,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE chats SET delete_archive_on_leave = $2, updated_at = NOW() WHERE chat_id = $1",
+    )
+    .bind(chat_id)
+    .bind(enabled)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Redact archived message texts, entities, and special payloads for one user in one chat
+/// in bounded 5000-row batches, keeping aggregate word/message/reputation statistics intact.
+pub async fn redact_user_texts_in_chat(
+    pool: &PgPool,
+    chat_id: i64,
+    user_id: i64,
+) -> AppResult<u64> {
+    const BATCH_LIMIT: i64 = 5000;
+    let mut total = 0u64;
+    loop {
+        let res = sqlx::query(
+            r#"
+            WITH doomed AS (
+                SELECT chat_id, message_id
+                FROM messages
+                WHERE chat_id = $1 AND user_id = $2
+                  AND (text IS NOT NULL OR entities IS NOT NULL OR special_payload IS NOT NULL)
+                LIMIT $3
+            )
+            UPDATE messages m
+            SET text = NULL, entities = NULL, special_payload = NULL, text_redacted = TRUE
+            FROM doomed d
+            WHERE m.chat_id = d.chat_id AND m.message_id = d.message_id
+            "#,
+        )
+        .bind(chat_id)
+        .bind(user_id)
+        .bind(BATCH_LIMIT)
+        .execute(pool)
+        .await?;
+        let affected = res.rows_affected();
+        total += affected;
+        if affected < BATCH_LIMIT as u64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(total)
+}
+
+/// Redact all archived message texts, entities, and special payloads in a chat (admin purge or
+/// bot leave) in bounded 5000-row batches so large chats never hold long table locks.
+pub async fn redact_chat_texts(pool: &PgPool, chat_id: i64) -> AppResult<u64> {
+    const BATCH_LIMIT: i64 = 5000;
+    let mut total = 0u64;
+    loop {
+        let res = sqlx::query(
+            r#"
+            WITH doomed AS (
+                SELECT chat_id, message_id
+                FROM messages
+                WHERE chat_id = $1
+                  AND (text IS NOT NULL OR entities IS NOT NULL OR special_payload IS NOT NULL)
+                LIMIT $2
+            )
+            UPDATE messages m
+            SET text = NULL, entities = NULL, special_payload = NULL, text_redacted = TRUE
+            FROM doomed d
+            WHERE m.chat_id = d.chat_id AND m.message_id = d.message_id
+            "#,
+        )
+        .bind(chat_id)
+        .bind(BATCH_LIMIT)
+        .execute(pool)
+        .await?;
+        let affected = res.rows_affected();
+        total += affected;
+        if affected < BATCH_LIMIT as u64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(total)
+}
+
+/// Periodic retention sweeper: redact archived message texts, entities, and special payloads older
+/// than `retention_days` in bounded 5000-row batches so large archives never hold long table locks.
+pub async fn redact_expired_message_texts(pool: &PgPool, retention_days: u32) -> AppResult<u64> {
+    redact_expired_message_texts_until(pool, retention_days, None).await
+}
+
+pub async fn redact_expired_message_texts_until(
+    pool: &PgPool,
+    retention_days: u32,
+    shutdown: Option<&tokio_util::sync::CancellationToken>,
+) -> AppResult<u64> {
+    if retention_days == 0 {
+        return Ok(0);
+    }
+    const BATCH_LIMIT: i64 = 5000;
+    let days = i32::try_from(retention_days).unwrap_or(i32::MAX);
+    let mut total = 0u64;
+    loop {
+        if shutdown.is_some_and(|token| token.is_cancelled()) {
+            break;
+        }
+        let res = sqlx::query(
+            r#"
+            WITH doomed AS (
+                SELECT chat_id, message_id
+                FROM messages
+                WHERE created_at < NOW() - make_interval(days => $1)
+                  AND (text IS NOT NULL OR entities IS NOT NULL OR special_payload IS NOT NULL)
+                LIMIT $2
+            )
+            UPDATE messages m
+            SET text = NULL, entities = NULL, special_payload = NULL, text_redacted = TRUE
+            FROM doomed d
+            WHERE m.chat_id = d.chat_id AND m.message_id = d.message_id
+            "#,
+        )
+        .bind(days)
+        .bind(BATCH_LIMIT)
+        .execute(pool)
+        .await?;
+        let affected = res.rows_affected();
+        total += affected;
+        if affected < BATCH_LIMIT as u64 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    Ok(total)
 }

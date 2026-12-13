@@ -17,6 +17,7 @@ const BEST_RETENTION_HOURS: i32 = 48;
 pub struct AnekBufferStats {
     pub unserved: i64,
     pub fresh_unserved: i64,
+    pub oldest_unserved_age_secs: Option<i64>,
 }
 
 pub fn hash_joke(body: &str) -> String {
@@ -163,7 +164,8 @@ pub async fn count_category_buffer(
     let stats = sqlx::query_as::<_, AnekBufferStats>(
         r#"
         SELECT COUNT(*) AS unserved,
-               COUNT(*) FILTER (WHERE fetched_at >= NOW() - make_interval(hours => $2)) AS fresh_unserved
+               COUNT(*) FILTER (WHERE fetched_at >= NOW() - make_interval(hours => $2)) AS fresh_unserved,
+               EXTRACT(EPOCH FROM (NOW() - MIN(fetched_at)))::BIGINT AS oldest_unserved_age_secs
         FROM anek_cache
         WHERE category = $1 AND serve_count = 0
         "#,

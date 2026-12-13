@@ -485,3 +485,54 @@ fn renders_all_special_cards_service_pill_and_album_collage() {
         let _ = std::fs::write(out_dir.join("sample_special_cards_album.png"), &out.bytes);
     }
 }
+
+#[test]
+fn golden_snapshot_determinism_and_unicode_math_symbols() {
+    use sha2::{Digest, Sha256};
+
+    let job = QuoteRenderJob {
+        messages: vec![QuoteBubbleInput {
+            sender_id: 7777,
+            sender_name: "Математик ∑".to_owned(),
+            role_badge: Some("профессор".to_owned()),
+            topic_name: Some("Формулы".to_owned()),
+            avatar_rgba: Some(synthetic_avatar()),
+            text: "Инвариант: ∀x ∈ ℝ, x² ≥ 0 ⇒ ∑ᵢ aᵢ ≈ ∞ ✓ ★".to_owned(),
+            entities: vec![],
+            quoted_fragment: Some(QuotedFragment {
+                text: "∀x ∈ ℝ: x² ≥ 0".to_owned(),
+                entities: vec![],
+            }),
+            reply: None,
+            media_rgba: None,
+            album_media: vec![],
+            special: None,
+            custom_emojis: HashMap::new(),
+        }],
+        scale: 2.0,
+        style: QuoteBubbleStyle::Glass,
+        output_format: QuoteOutputFormat::PngImage,
+        show_role_badge: true,
+        show_topic_badge: true,
+        smart_crop: false,
+        twemoji_map: HashMap::new(),
+    };
+
+    let run1 = render_sync(&job).expect("first deterministic render succeeds");
+    let run2 = render_sync(&job).expect("second deterministic render succeeds");
+    assert_eq!(run1.width, run2.width);
+    assert_eq!(run1.height, run2.height);
+    assert_eq!(
+        Sha256::digest(&run1.bytes).as_slice(),
+        Sha256::digest(&run2.bytes).as_slice(),
+        "quote renderer must be byte-deterministic for identical inputs"
+    );
+
+    let decoded = image::load_from_memory(&run1.bytes).unwrap().to_rgba8();
+    let opaque_ratio = decoded.pixels().filter(|p| p.0[3] > 200).count() as f64
+        / (run1.width * run1.height) as f64;
+    assert!(
+        (0.20..=0.95).contains(&opaque_ratio),
+        "unexpected opaque ratio {opaque_ratio:.3} for Glass bubble snapshot"
+    );
+}

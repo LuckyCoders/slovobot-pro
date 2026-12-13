@@ -14,7 +14,7 @@ use crate::bot::quote_handler::{enqueue_dm_forwarded_quote, extract_forward_json
 use crate::bot::telegram::{
     EventNotice, append_rating_context, chat_type_str, extract_media_info,
     extract_profanity_skip_ranges, extract_quote_entities, extract_special_card, is_forum_chat,
-    is_group_chat, send_event_notice,
+    is_group_chat,
 };
 use crate::bot::{AppBot, AppState, ChatMeta, UserMeta};
 use crate::db::archive::{self, EditedMessage, NewMessage};
@@ -30,14 +30,32 @@ use crate::features::reputation::{format_rep_outcome, match_rep_emoji, match_rep
 use crate::features::text::{escape_html, extract_text_stats, format_ru_duration};
 use crate::features::toxic::{format_passive_outcome, is_toxic_reply_trigger};
 use crate::observability::{HandlerKind, UpdateKind, record_span_error};
-use crate::render::QuoteEntity;
+use crate::render::{QuoteEntity, QuoteSpecialCard};
 
 use super::commands::{dispatch_command, handle_toxic_nomination};
 use super::lifecycle::{handle_chat_migration, retry_bot_membership_with_lock};
-use super::{get_cached_rating_enabled, get_cached_rep_triggers, update_span, user_display_name};
+use super::{
+    get_cached_archive_texts, get_cached_rating_enabled, get_cached_rep_triggers, update_span,
+    user_display_name,
+};
+
+fn sanitize_special_card_for_archive(card: QuoteSpecialCard) -> Option<QuoteSpecialCard> {
+    // Strip PII (phone numbers and exact GPS coordinates) before persisting to PostgreSQL.
+    // Live `/q` replies still render directly from the incoming Telegram `Message`.
+    match card {
+        QuoteSpecialCard::Contact { .. } | QuoteSpecialCard::Location { .. } => None,
+        other => Some(other),
+    }
+}
 
 pub async fn handle_message(bot: AppBot, msg: Message, state: AppState) -> ResponseResult<()> {
+    state.metrics.record_poll_ok();
     state.metrics.record_update(UpdateKind::Message);
+    let lag_secs = Utc::now()
+        .signed_duration_since(msg.date)
+        .num_seconds()
+        .max(0) as u64;
+    state.metrics.record_update_lag_secs(lag_secs);
     let span = update_span("message", Some(&msg.chat));
     async {
         if let Err(err) = process_message(&bot, &msg, &state).await {
@@ -64,6 +82,7 @@ pub async fn handle_edited_message(
     msg: Message,
     state: AppState,
 ) -> ResponseResult<()> {
+    state.metrics.record_poll_ok();
     state.metrics.record_update(UpdateKind::EditedMessage);
     let span = update_span("edited_message", Some(&msg.chat));
     async {
@@ -157,17 +176,15 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
                     } else {
                         EventNotice::StickerVote
                     };
-                    let _ = send_event_notice(
+                    state.outbound.enqueue_event_notice(
                         bot,
                         state,
                         chat_id,
                         thread_id,
-                        msg.id,
+                        Some(msg.id),
                         kind,
-                        &format!("{status_ru} (рейтинг: {})", outcome.score),
-                    )
-                    .await
-                    .inspect_err(|err| state.metrics.record_app_error(err));
+                        format!("{status_ru} (рейтинг: {})", outcome.score),
+                    );
                     return Ok(());
                 }
             }
@@ -232,6 +249,7 @@ pub async fn handle_message_reaction(
     reaction: MessageReactionUpdated,
     state: AppState,
 ) -> ResponseResult<()> {
+    state.metrics.record_poll_ok();
     state.metrics.record_update(UpdateKind::MessageReaction);
     async {
         if let Err(err) = process_message_reaction(&bot, &reaction, &state).await {
@@ -256,6 +274,7 @@ pub async fn handle_message_reaction_count(
     reaction: teloxide::types::MessageReactionCountUpdated,
     state: AppState,
 ) -> ResponseResult<()> {
+    state.metrics.record_poll_ok();
     state.metrics.record_update(UpdateKind::MessageReaction);
     state
         .gif_cleanup
@@ -406,8 +425,8 @@ async fn report_rating(
     let target_id = target.id.0 as i64;
     if get_cached_rating_enabled(state, chat_id.0).await? {
         // Reputation notices never ping either participant via @mentions or Telegram replies.
-        let target_label = user_display_name(target).replace('@', "＠");
-        let giver = user_display_name(actor).replace('@', "＠");
+        let target_label = user_display_name(target);
+        let giver = user_display_name(actor);
         if let Some(mut text) = format_rep_outcome(&giver, &target_label, &outcome) {
             let (kind, reply_to) = if applied {
                 append_rating_context(
@@ -420,9 +439,9 @@ async fn report_rating(
             } else {
                 (EventNotice::ReputationRejected, context.reply_to)
             };
-            let _ = send_event_notice(bot, state, chat_id, thread_id, reply_to, kind, &text)
-                .await
-                .inspect_err(|err| state.metrics.record_app_error(err));
+            state
+                .outbound
+                .enqueue_event_notice(bot, state, chat_id, thread_id, reply_to, kind, text);
         }
     }
     if !matches!(outcome, rep::RepChangeOutcome::Applied { delta, .. } if delta < 0) {
@@ -483,17 +502,15 @@ async fn report_rating(
             .metrics
             .toxic_events_total
             .fetch_add(1, Ordering::Relaxed);
-        let _ = send_event_notice(
+        state.outbound.enqueue_event_notice(
             bot,
             state,
             chat_id,
             thread_id,
             context.reply_to,
             EventNotice::Toxic,
-            &text,
-        )
-        .await
-        .inspect_err(|err| state.metrics.record_app_error(err));
+            text,
+        );
     }
     Ok(())
 }
@@ -543,6 +560,7 @@ async fn check_nofuck_violation(
         msg.date,
         msg.edit_date().copied(),
         Utc::now(),
+        Some(rule_id),
     )
     .await?;
     if let Some(violation) = violation {
@@ -552,6 +570,7 @@ async fn check_nofuck_violation(
             rule_id,
             "nofuck profanity violation detected"
         );
+        state.metrics.record_profanity_rule(rule_id);
         state.active_nofuck.remove(&(chat_id.0, uid));
         state
             .metrics
@@ -571,17 +590,15 @@ async fn check_nofuck_violation(
             escape_html(&label),
             dur,
         );
-        let _ = send_event_notice(
+        state.outbound.enqueue_event_notice(
             bot,
             state,
             chat_id,
             thread_id,
-            msg.id,
+            Some(msg.id),
             EventNotice::NoFuck,
-            &alert,
-        )
-        .await
-        .inspect_err(|err| state.metrics.record_app_error(err));
+            alert,
+        );
     }
     Ok(())
 }
@@ -733,13 +750,22 @@ async fn persist_message(
         sender_name_cache = sc.title().map(str::to_owned);
     }
 
-    let entities_json = if entities.is_empty() {
+    let should_archive_text =
+        !is_group_chat(&msg.chat) || get_cached_archive_texts(state, chat_id).await?;
+    let archived_text = if should_archive_text { text } else { None };
+    let entities_json = if !should_archive_text || entities.is_empty() {
         None
     } else {
         serde_json::to_value(entities).ok()
     };
     let forward_origin = extract_forward_json(msg);
-    let special_payload = extract_special_card(msg).and_then(|c| serde_json::to_value(c).ok());
+    let special_payload = if should_archive_text {
+        extract_special_card(msg)
+            .and_then(sanitize_special_card_for_archive)
+            .and_then(|c| serde_json::to_value(c).ok())
+    } else {
+        None
+    };
     let media_group_id = msg.media_group_id().map(|g| g.0.as_str());
 
     let new_msg = NewMessage {
@@ -751,7 +777,7 @@ async fn persist_message(
         sender_name_cache: sender_name_cache.as_deref(),
         reply_to_message_id: msg.reply_to_message().map(|r| r.id.0),
         forward_origin,
-        text,
+        text: archived_text,
         entities: entities_json,
         media_type,
         file_id: file_id.as_deref(),
@@ -784,6 +810,7 @@ async fn persist_message(
             &edit,
             user_id_for_stats,
             state.cfg.analytics.min_word_len,
+            state.cfg.storage.synchronous_commit,
         )
         .await;
     }
@@ -799,7 +826,7 @@ async fn persist_message(
         let _ = archive::upsert_forum_topic(pool, chat_id, tid, name).await;
     }
 
-    // Prepare analytics for non-bot users in regular group messages (1 round-trip, idempotent)
+    // Prepare analytics for non-bot users in regular group messages
     let (tokens, inc) = if user_id_for_stats.is_some() {
         let (tokens, word_count, char_count, emoji_count, is_command) =
             extract_text_stats(text, state.cfg.analytics.min_word_len);
@@ -820,9 +847,15 @@ async fn persist_message(
         )
     };
 
-    let inserted =
-        db_stats::ingest_message_and_analytics(pool, &new_msg, user_id_for_stats, &inc, &tokens)
-            .await?;
+    let inserted = db_stats::ingest_message_and_analytics(
+        pool,
+        &new_msg,
+        user_id_for_stats,
+        &inc,
+        &tokens,
+        state.cfg.storage.synchronous_commit,
+    )
+    .await?;
 
     if inserted {
         state

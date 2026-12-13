@@ -1,8 +1,9 @@
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use dashmap::DashMap;
 use sqlx::PgPool;
 use teloxide::RequestError;
 
@@ -11,7 +12,12 @@ use crate::error::AppError;
 
 const QUOTE_BOUNDS: [u64; 10] = [25, 50, 100, 150, 250, 400, 600, 1000, 2000, 5000];
 const COMMAND_BOUNDS: [u64; 12] = [5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000];
+const COMMAND_BY_NAME_BOUNDS: [u64; 6] = [50, 250, 1000, 2500, 5000, 10000];
 const DB_BOUNDS: [u64; 11] = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 5000];
+const UPDATE_LAG_BOUNDS: [u64; 7] = [0, 1, 2, 5, 10, 30, 60];
+const OUTBOUND_WAIT_BOUNDS: [u64; 7] = [1, 5, 25, 100, 500, 2000, 10000];
+const TG_SEND_BOUNDS: [u64; 8] = [25, 100, 250, 500, 1000, 2500, 5000, 10000];
+const IMAGE_DECODE_WAIT_BOUNDS: [u64; 6] = [1, 5, 25, 100, 500, 2000];
 const ERROR_KINDS: [&str; 6] = ["database", "telegram", "http", "render", "config", "other"];
 
 macro_rules! labels {
@@ -28,12 +34,15 @@ labels!(UpdateKind { Message => "message", EditedMessage => "edited_message", Me
 labels!(HandlerKind { Message => "message", EditedMessage => "edited_message", MessageReaction => "message_reaction", MyChatMember => "my_chat_member", CallbackQuery => "callback_query", OffloadedCommand => "offloaded_command", DmBatch => "dm_batch" });
 labels!(TwemojiOutcome { RamHit => "ram_hit", DiskHit => "disk_hit", NetworkOk => "network_ok", NotFound => "not_found", Error => "error", OfflineSkip => "offline_skip" });
 labels!(AnekdotOutcome { Ok => "ok", Empty => "empty", Error => "error" });
+labels!(AnekdotSource { Db => "db", Remote => "remote" });
+labels!(OutboundDropReason { Full => "full", Expired => "expired", Closed => "closed" });
 labels!(StickerPackOp { Create => "create", Add => "add", Delete => "delete", Reorder => "reorder", Rename => "rename", Link => "link", Import => "import" });
 labels!(StickerPackOutcome { Ok => "ok", PackFull => "pack_full", NeedsStart => "needs_start", Error => "error" });
 
 #[derive(Default)]
 pub struct RuntimeSnapshot {
     pub in_flight_tasks: usize,
+    pub outbound_queue_depth: usize,
     pub dm_batches_pending: usize,
     pub active_nofuck_participants: usize,
     pub known_chats: usize,
@@ -113,12 +122,25 @@ pub struct Metrics {
     runtime_probe: OnceLock<Arc<dyn Fn() -> RuntimeSnapshot + Send + Sync>>,
     quote_duration: FixedHistogram<10>,
     command_duration: FixedHistogram<12>,
+    command_duration_by_name: [FixedHistogram<6>; BotCommand::ALL.len()],
     db_duration: FixedHistogram<11>,
+    update_lag_secs: FixedHistogram<7>,
+    outbound_queue_wait_ms: FixedHistogram<7>,
+    telegram_send_duration_ms: FixedHistogram<8>,
+    image_decode_wait_ms: FixedHistogram<6>,
     updates: [AtomicU64; UpdateKind::LABELS.len()],
     commands: [AtomicU64; BotCommand::ALL.len()],
     handler_errors: [[AtomicU64; ERROR_KINDS.len()]; HandlerKind::LABELS.len()],
     twemoji: [AtomicU64; 6],
     anekdot: [AtomicU64; 3],
+    anekdot_served: [AtomicU64; 2],
+    anekdot_cache_age_secs: AtomicU64,
+    outbound_dropped: [AtomicU64; 3],
+    last_poll_ok_unix: AtomicU64,
+    poll_error_streak: AtomicU64,
+    poll_conflict: AtomicBool,
+    shutting_down: AtomicBool,
+    profanity_matches: DashMap<&'static str, u64>,
     sticker_ops: [[AtomicU64; 4]; 7],
     otel_dropped: AtomicU64,
     otel_errors: AtomicU64,
@@ -144,12 +166,25 @@ impl Default for Metrics {
             runtime_probe: OnceLock::new(),
             quote_duration: FixedHistogram::default(),
             command_duration: FixedHistogram::default(),
+            command_duration_by_name: std::array::from_fn(|_| FixedHistogram::default()),
             db_duration: FixedHistogram::default(),
+            update_lag_secs: FixedHistogram::default(),
+            outbound_queue_wait_ms: FixedHistogram::default(),
+            telegram_send_duration_ms: FixedHistogram::default(),
+            image_decode_wait_ms: FixedHistogram::default(),
             updates: std::array::from_fn(|_| AtomicU64::new(0)),
             commands: std::array::from_fn(|_| AtomicU64::new(0)),
             handler_errors: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
             twemoji: std::array::from_fn(|_| AtomicU64::new(0)),
             anekdot: std::array::from_fn(|_| AtomicU64::new(0)),
+            anekdot_served: std::array::from_fn(|_| AtomicU64::new(0)),
+            anekdot_cache_age_secs: AtomicU64::new(0),
+            outbound_dropped: std::array::from_fn(|_| AtomicU64::new(0)),
+            last_poll_ok_unix: AtomicU64::new(0),
+            poll_error_streak: AtomicU64::new(0),
+            poll_conflict: AtomicBool::new(false),
+            shutting_down: AtomicBool::new(false),
+            profanity_matches: DashMap::new(),
             sticker_ops: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
             otel_dropped: AtomicU64::new(0),
             otel_errors: AtomicU64::new(0),
@@ -178,6 +213,88 @@ impl Metrics {
     }
     pub fn record_anekdot_fetch(&self, outcome: AnekdotOutcome) {
         self.anekdot[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn record_anekdot_served(&self, source: AnekdotSource) {
+        self.anekdot_served[source as usize].fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn set_anekdot_cache_age_secs(&self, age_secs: u64) {
+        self.anekdot_cache_age_secs
+            .store(age_secs, Ordering::Relaxed);
+    }
+    pub fn record_outbound_drop(&self, reason: OutboundDropReason) {
+        self.outbound_dropped[reason as usize].fetch_add(1, Ordering::Relaxed);
+    }
+    pub fn record_outbound_queue_wait_ms(&self, ms: u64) {
+        self.outbound_queue_wait_ms
+            .record(&OUTBOUND_WAIT_BOUNDS, ms);
+    }
+    pub fn record_telegram_send_duration_ms(&self, ms: u64) {
+        self.telegram_send_duration_ms.record(&TG_SEND_BOUNDS, ms);
+    }
+    pub fn record_update_lag_secs(&self, secs: u64) {
+        self.update_lag_secs.record(&UPDATE_LAG_BOUNDS, secs);
+    }
+    pub fn record_image_decode_wait_ms(&self, ms: u64) {
+        self.image_decode_wait_ms
+            .record(&IMAGE_DECODE_WAIT_BOUNDS, ms);
+    }
+    pub fn record_profanity_rule(&self, rule_id: &'static str) {
+        self.profanity_matches
+            .entry(rule_id)
+            .and_modify(|count| *count += 1)
+            .or_insert(1);
+    }
+    pub fn mark_shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::Release);
+        self.ready.store(false, Ordering::Release);
+    }
+    pub fn poll_error_streak(&self) -> u64 {
+        self.poll_error_streak.load(Ordering::Relaxed)
+    }
+    pub fn has_poll_conflict(&self) -> bool {
+        self.poll_conflict.load(Ordering::Acquire)
+    }
+    pub fn record_poll_ok(&self) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.last_poll_ok_unix.store(now, Ordering::Relaxed);
+        let had_conflict = self.poll_conflict.swap(false, Ordering::AcqRel);
+        let prev_streak = self.poll_error_streak.swap(0, Ordering::Relaxed);
+        if (prev_streak >= 3 || had_conflict) && !self.shutting_down.load(Ordering::Acquire) {
+            self.ready.store(true, Ordering::Relaxed);
+        }
+    }
+    /// Called by the background `getMe` recovery probe when polling has experienced transient
+    /// network errors. Never clears a `409 Conflict` (`TerminatedByOtherGetUpdates`) so a
+    /// conflicting second poller can never be masked by a healthy `getMe` response.
+    pub fn record_poll_probe_ok(&self) {
+        if self.poll_conflict.load(Ordering::Acquire) || self.shutting_down.load(Ordering::Acquire)
+        {
+            return;
+        }
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.last_poll_ok_unix.store(now, Ordering::Relaxed);
+        if self.poll_error_streak.swap(0, Ordering::Relaxed) >= 3 {
+            self.ready.store(true, Ordering::Relaxed);
+        }
+    }
+    pub fn record_poll_conflict(&self) {
+        self.poll_conflict.store(true, Ordering::Release);
+        self.poll_error_streak.fetch_add(1, Ordering::Relaxed);
+        self.ready.store(false, Ordering::Release);
+    }
+    pub fn record_poll_error(&self) {
+        let streak = self.poll_error_streak.fetch_add(1, Ordering::Relaxed) + 1;
+        if streak >= 3 {
+            self.ready.store(false, Ordering::Relaxed);
+        }
+    }
+    pub fn record_command_duration_for(&self, command: BotCommand, ms: u64) {
+        self.command_duration.record(&COMMAND_BOUNDS, ms);
+        self.command_duration_by_name[command as usize].record(&COMMAND_BY_NAME_BOUNDS, ms);
     }
     pub fn record_sticker_pack_op(&self, op: StickerPackOp, outcome: StickerPackOutcome) {
         self.sticker_ops[op as usize][outcome as usize].fetch_add(1, Ordering::Relaxed);
@@ -290,8 +407,66 @@ impl Metrics {
             .render(&mut output, "slovobot_command_duration_ms", &COMMAND_BOUNDS);
         self.db_duration
             .render(&mut output, "slovobot_db_ingest_duration_ms", &DB_BOUNDS);
+        self.update_lag_secs.render(
+            &mut output,
+            "slovobot_update_lag_seconds",
+            &UPDATE_LAG_BOUNDS,
+        );
+        self.outbound_queue_wait_ms.render(
+            &mut output,
+            "slovobot_outbound_queue_wait_ms",
+            &OUTBOUND_WAIT_BOUNDS,
+        );
+        self.telegram_send_duration_ms.render(
+            &mut output,
+            "slovobot_telegram_send_duration_ms",
+            &TG_SEND_BOUNDS,
+        );
+        self.image_decode_wait_ms.render(
+            &mut output,
+            "slovobot_image_decode_wait_ms",
+            &IMAGE_DECODE_WAIT_BOUNDS,
+        );
+        output.push_str("# TYPE slovobot_command_duration_by_name_ms histogram\n");
+        for command in BotCommand::ALL {
+            let hist = &self.command_duration_by_name[command as usize];
+            let total: u64 = hist
+                .buckets
+                .iter()
+                .map(|b| b.load(Ordering::Relaxed))
+                .sum::<u64>()
+                + hist.overflow.load(Ordering::Relaxed);
+            if total == 0 {
+                continue;
+            }
+            let mut count = 0u64;
+            let name = command.metric_name();
+            for (bound, bucket) in COMMAND_BY_NAME_BOUNDS.iter().zip(&hist.buckets) {
+                count += bucket.load(Ordering::Relaxed);
+                writeln!(
+                    output,
+                    "slovobot_command_duration_by_name_ms_bucket{{command=\"{name}\",le=\"{bound}\"}} {count}"
+                )
+                .unwrap();
+            }
+            count += hist.overflow.load(Ordering::Relaxed);
+            writeln!(
+                output,
+                "slovobot_command_duration_by_name_ms_bucket{{command=\"{name}\",le=\"+Inf\"}} {count}\nslovobot_command_duration_by_name_ms_sum{{command=\"{name}\"}} {}\nslovobot_command_duration_by_name_ms_count{{command=\"{name}\"}} {count}",
+                hist.sum.load(Ordering::Relaxed)
+            )
+            .unwrap();
+        }
         for (name, value) in [
             ("slovobot_uptime_seconds", self.started.elapsed().as_secs()),
+            (
+                "slovobot_last_poll_ok_timestamp_seconds",
+                self.last_poll_ok_unix.load(Ordering::Relaxed),
+            ),
+            (
+                "slovobot_anekdot_cache_age_seconds",
+                self.anekdot_cache_age_secs.load(Ordering::Relaxed),
+            ),
             (
                 "slovobot_process_resident_memory_bytes",
                 resident_memory_bytes(),
@@ -310,6 +485,10 @@ impl Metrics {
             .unwrap_or_default();
         for (name, value) in [
             ("slovobot_in_flight_tasks", snapshot.in_flight_tasks as u64),
+            (
+                "slovobot_outbound_queue_depth",
+                snapshot.outbound_queue_depth as u64,
+            ),
             (
                 "slovobot_dm_batches_pending",
                 snapshot.dm_batches_pending as u64,
@@ -396,6 +575,36 @@ impl Metrics {
             AnekdotOutcome::LABELS,
             &self.anekdot,
         );
+        labelled(
+            &mut output,
+            "slovobot_anekdot_served_total",
+            "source",
+            AnekdotSource::LABELS,
+            &self.anekdot_served,
+        );
+        labelled(
+            &mut output,
+            "slovobot_outbound_dropped_total",
+            "reason",
+            OutboundDropReason::LABELS,
+            &self.outbound_dropped,
+        );
+        if !self.profanity_matches.is_empty() {
+            output.push_str("# TYPE slovobot_profanity_matches_total counter\n");
+            let mut rules: Vec<(&'static str, u64)> = self
+                .profanity_matches
+                .iter()
+                .map(|entry| (*entry.key(), *entry.value()))
+                .collect();
+            rules.sort_unstable_by_key(|(rule_id, _)| *rule_id);
+            for (rule_id, count) in rules {
+                writeln!(
+                    output,
+                    "slovobot_profanity_matches_total{{rule_id=\"{rule_id}\"}} {count}"
+                )
+                .unwrap();
+            }
+        }
         output.push_str("# TYPE slovobot_sticker_pack_ops_total counter\n");
         for (op, counts) in StickerPackOp::LABELS.iter().zip(&self.sticker_ops) {
             for (outcome, count) in StickerPackOutcome::LABELS.iter().zip(counts) {
@@ -555,5 +764,44 @@ mod tests {
         auxv.extend_from_slice(&16384usize.to_ne_bytes());
         assert_eq!(parse_auxv_page_size(&auxv), 16384);
         assert_eq!(parse_auxv_page_size(&[]), 4096);
+    }
+
+    #[test]
+    fn poll_health_recovers_until_shutdown_pins_unready() {
+        let metrics = Metrics::default();
+        metrics.set_ready(true);
+        assert!(metrics.is_ready());
+
+        metrics.record_poll_error();
+        metrics.record_poll_error();
+        assert!(metrics.is_ready());
+        metrics.record_poll_error();
+        assert!(!metrics.is_ready());
+        assert_eq!(metrics.poll_error_streak(), 3);
+
+        metrics.record_poll_probe_ok();
+        assert!(metrics.is_ready());
+        assert_eq!(metrics.poll_error_streak(), 0);
+
+        // 409 Conflict drops readiness immediately and cannot be masked by getMe probe.
+        metrics.record_poll_conflict();
+        assert!(!metrics.is_ready());
+        assert!(metrics.has_poll_conflict());
+        metrics.record_poll_probe_ok();
+        assert!(!metrics.is_ready());
+        // Only actual update flow clears poll conflict.
+        metrics.record_poll_ok();
+        assert!(metrics.is_ready());
+        assert!(!metrics.has_poll_conflict());
+
+        metrics.record_poll_error();
+        metrics.record_poll_error();
+        metrics.record_poll_error();
+        assert!(!metrics.is_ready());
+
+        // Once shutdown starts, late update handlers calling record_poll_ok must NEVER restore ready.
+        metrics.mark_shutting_down();
+        metrics.record_poll_ok();
+        assert!(!metrics.is_ready());
     }
 }

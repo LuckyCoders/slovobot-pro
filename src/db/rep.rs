@@ -38,10 +38,18 @@ pub struct RatingEntry {
 
 impl RatingEntry {
     pub fn display_name(&self) -> String {
-        match &self.last_name {
+        let base = match &self.last_name {
             Some(l) if !l.trim().is_empty() => format!("{} {}", self.first_name, l),
             _ => self.first_name.clone(),
-        }
+        };
+        let clean = if !base.trim().is_empty() {
+            base
+        } else if let Some(u) = self.username.as_deref().filter(|u| !u.trim().is_empty()) {
+            u.to_owned()
+        } else {
+            format!("id:{}", self.user_id)
+        };
+        clean.replace('@', "＠")
     }
 }
 

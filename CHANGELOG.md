@@ -2,6 +2,27 @@
 
 Изменения разложены по версиям. Формат опирается на [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), номера версий следуют [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-13
+
+### Для пользователей
+
+- В активных чатах бот быстрее обрабатывает команды и не тормозит соседние группы; при сильной перегрузке часть фоновых уведомлений может пропускаться.
+- Админы могут отменить ошибочный сброс в вызове «Без мата» командой /nofuck_pardon в течение 48 часов (ответом или по нику), и серия вернется с рекордом.
+- Появились команды /privacy (режим только статистики, очистка при выходе бота или ручная очистка) и /forget_me (удаляет ваши тексты, сохраняя статистику и готовые стикеры).
+- Телефоны из контактов и координаты геолокаций очищены и больше не сохраняются в архиве бота, а живые цитаты через /q продолжают их рисовать.
+- Для /ia добавлен дневной лимит 50 запросов на чат (ошибки и паузы не тратят квоту).
+- В цитатах через /q корректно отображаются математические и технические символы.
+
+### Для разработчиков
+
+- Вынесена асинхронная ограниченная очередь отправки `OutboundSender` (`src/bot/outbound.rs`, per-chat cap `32`, global cap `2048`, приоритет `Interactive > Background`, per-item TTL, `TaskTracker` с чистым `drain()` на `SIGTERM`): синхронные обработчики команд и уведомлений больше не блокируют `teloxide::Dispatcher` на ожидании `Throttle<Bot>` (`#36`).
+- Перенос `OwnedSemaphorePermit` внутрь `spawn_blocking` в `QuoteRenderer::render`, переключение `panic = "unwind"` в `[profile.release]` с `AssertUnwindSafe(...).catch_unwind()` в `spawn_heavy_command`, ранний контроль размеров и байтового бюджета декодирования изображений (`IMAGE_DECODE_SLOTS` настраивается через env, метрика `slovobot_image_decode_wait_ms`, `#37`).
+- Миграция `0016` (аддитивная, `IF NOT EXISTS`, совместимая с `set_ignore_missing(true)`): добавлены поля `last_broken_*` для `/nofuck_pardon` (48-часовое окно амнистии), индекс `idx_word_stats_user_word` (index-only scan для ЛС `/me` и `/top` с отказом от записи `user_word_stats` на горячем пути), staging-таблицы и `backfill_progress` для memory-bounded SQL-chunked пересчета архива, флаги приватности `chats.archive_texts` / `chats.delete_archive_on_leave`, маркер `messages.text_redacted` (защищает статистику от разрушительного пересчета и двойного подсчета при правках) и одноразовая очистка исторических `contact`/`location` PII из `messages.special_payload`.
+- В `src/db/stats.rs` добавлен bounded retry на транзиентные коды PostgreSQL (`40P01`, `40001`, `23505`), настраиваемый `storage.synchronous_commit` (по умолчанию `true`), глобальный короткоживущий кэш рангов `get_all_chat_activity_ranks`, удален дублирующий `record_message_analytics`.
+- Вынесены доменные сервисы (`src/bot/services.rs`: `ChatSettingsService`, `AnalyticsService`, `QuoteService`, `ReputationService`), разорвана циклическая зависимость `config -> bot`, включен `#[serde(deny_unknown_fields)]` и fail-fast парсинг env в `src/config.rs`, зафиксирована версия `twemoji@15.1.0`, добавлен `daily_chat_limit` для `/ia` и фоновая автоочистка текстов по `MESSAGE_TEXT_RETENTION_DAYS`.
+- Словарь и правила `src/features/profanity.rs` вынесены в `src/features/profanity_rules.toml`, окно `FragmentRun` переведено с `O(k^2)` на инкрементальный суффиксный проход `O(k)`, добавлены корпус русских лемм, `proptest` (мат, UTF-16 entities, HTML-чанкинг) и детерминированный golden-тест рендера + шрифт `NotoSansMath-Regular.ttf` в `Dockerfile`.
+- Обновлены `compose.prod.yml` (read-only `./config:/etc/slovobot:ro`, `stop_grace_period: 50s`, новые env), `.github/workflows/deploy.yml` (проверка `/readyz` с детекцией `409 Conflict` и автовосстановлением, сохранение и откат `compose.prod.yml.prev` + чистка новых записей `_sqlx_migrations` при откате на старый бинарник), `deploy/backup-postgres.sh` (потоковое шифрование `pg_dump | gzip | age` через `BACKUP_AGE_RECIPIENT` без незашифрованного файла на диске) и `bench/loadgen` (раздельный RPS, `hot_plus_normal`, `quote_media_burst`, Heaps'-law словарь, warm-up/repeats, peak RSS, SLO pass/fail).
+
 ## [1.2.1] - 2026-12-13
 
 ### Для пользователей

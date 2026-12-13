@@ -12,9 +12,11 @@ use tokio::sync::{Mutex, Notify};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scenario {
     HotChat,
+    HotPlusNormal,
     Distributed,
     Ramp,
     QuoteBurst,
+    QuoteMediaBurst,
     ProfanityStress,
     FaultsDupes,
 }
@@ -23,13 +25,15 @@ impl Scenario {
     fn parse(raw: &str) -> Self {
         match raw {
             "hot_chat" => Self::HotChat,
+            "hot_plus_normal" => Self::HotPlusNormal,
             "distributed" => Self::Distributed,
             "ramp" => Self::Ramp,
             "quote_burst" => Self::QuoteBurst,
+            "quote_media_burst" => Self::QuoteMediaBurst,
             "profanity_stress" => Self::ProfanityStress,
             "faults_dupes" => Self::FaultsDupes,
             other => panic!(
-                "unknown --scenario {other:?}; expected one of: hot_chat, distributed, ramp, quote_burst, profanity_stress, faults_dupes"
+                "unknown --scenario {other:?}; expected one of: hot_chat, hot_plus_normal, distributed, ramp, quote_burst, quote_media_burst, profanity_stress, faults_dupes"
             ),
         }
     }
@@ -37,9 +41,11 @@ impl Scenario {
     fn as_str(self) -> &'static str {
         match self {
             Self::HotChat => "hot_chat",
+            Self::HotPlusNormal => "hot_plus_normal",
             Self::Distributed => "distributed",
             Self::Ramp => "ramp",
             Self::QuoteBurst => "quote_burst",
+            Self::QuoteMediaBurst => "quote_media_burst",
             Self::ProfanityStress => "profanity_stress",
             Self::FaultsDupes => "faults_dupes",
         }
@@ -52,8 +58,13 @@ struct CliArgs {
     scenario: Scenario,
     rps: u64,
     duration_secs: u64,
+    warmup_secs: u64,
+    repeats: u64,
     drain_timeout_secs: u64,
     inject_429_every: u64,
+    slo_p99_ms: Option<u64>,
+    slo_max_errors: Option<u64>,
+    json_out: Option<String>,
     server_only: bool,
 }
 
@@ -67,8 +78,13 @@ impl CliArgs {
         let mut scenario = Scenario::HotChat;
         let mut rps = 50u64;
         let mut duration_secs = 20u64;
+        let mut warmup_secs = 2u64;
+        let mut repeats = 1u64;
         let mut drain_timeout_secs = 30u64;
         let mut inject_429_every = 0u64;
+        let mut slo_p99_ms = None;
+        let mut slo_max_errors = None;
+        let mut json_out = None;
         let mut server_only = false;
 
         while let Some(flag) = args.next() {
@@ -79,6 +95,17 @@ impl CliArgs {
                 "--rps" => rps = args.next().expect("--rps value").parse().expect("u64"),
                 "--duration" => {
                     duration_secs = args.next().expect("--duration value").parse().expect("u64")
+                }
+                "--warmup" => {
+                    warmup_secs = args.next().expect("--warmup value").parse().expect("u64")
+                }
+                "--repeats" => {
+                    repeats = args
+                        .next()
+                        .expect("--repeats value")
+                        .parse::<u64>()
+                        .expect("u64")
+                        .max(1)
                 }
                 "--drain-timeout" => {
                     drain_timeout_secs = args
@@ -94,6 +121,23 @@ impl CliArgs {
                         .parse()
                         .expect("u64")
                 }
+                "--slo-p99-ms" => {
+                    slo_p99_ms = Some(
+                        args.next()
+                            .expect("--slo-p99-ms value")
+                            .parse()
+                            .expect("u64"),
+                    )
+                }
+                "--slo-max-errors" => {
+                    slo_max_errors = Some(
+                        args.next()
+                            .expect("--slo-max-errors value")
+                            .parse()
+                            .expect("u64"),
+                    )
+                }
+                "--json-out" => json_out = Some(args.next().expect("--json-out value")),
                 "--server-only" => server_only = true,
                 other => panic!("unknown argument: {other}"),
             }
@@ -109,12 +153,19 @@ impl CliArgs {
             scenario,
             rps,
             duration_secs,
+            warmup_secs,
+            repeats,
             drain_timeout_secs,
             inject_429_every,
+            slo_p99_ms,
+            slo_max_errors,
+            json_out,
             server_only,
         }
     }
 }
+
+const HOT_CHAT_ID: i64 = -100_500_001;
 
 struct MockState {
     queue: Mutex<VecDeque<Value>>,
@@ -133,6 +184,9 @@ struct MockState {
     /// Map `(chat_id, trigger_message_id)` -> enqueue timestamp for end-to-end reply latency.
     pending_cmd_times: Mutex<HashMap<(i64, i32), Instant>>,
     reply_latencies_ms: Mutex<Vec<u64>>,
+    hot_reply_latencies_ms: Mutex<Vec<u64>>,
+    normal_reply_latencies_ms: Mutex<Vec<u64>>,
+    sample_png: Vec<u8>,
 }
 
 impl MockState {
@@ -153,6 +207,9 @@ impl MockState {
             inject_429_every: AtomicU64::new(inject_429_every),
             pending_cmd_times: Mutex::new(HashMap::new()),
             reply_latencies_ms: Mutex::new(Vec::with_capacity(4096)),
+            hot_reply_latencies_ms: Mutex::new(Vec::with_capacity(2048)),
+            normal_reply_latencies_ms: Mutex::new(Vec::with_capacity(2048)),
+            sample_png: build_synthetic_png(640, 640),
         }
     }
 
@@ -232,153 +289,281 @@ async fn main() {
     wait_for_queue_drain(&state, Duration::from_secs(10)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
 
-    // Reset measurement counters after seeding.
-    state.offered_updates.store(0, Ordering::Relaxed);
-    state.delivered_updates.store(0, Ordering::Relaxed);
-    state.max_queue_depth.store(0, Ordering::Relaxed);
-    state.send_message_calls.store(0, Ordering::Relaxed);
-    state.send_sticker_calls.store(0, Ordering::Relaxed);
-    state.injected_429s.store(0, Ordering::Relaxed);
-    state.pending_cmd_times.lock().await.clear();
-    state.reply_latencies_ms.lock().await.clear();
-
-    let metrics_run_start = scrape_metrics(&args.metrics_addr).await;
-    let run_started = Instant::now();
-
-    match args.scenario {
-        Scenario::Ramp => {
-            let steps: &[(u64, u64)] = &[
-                (10, 8),
-                (25, 8),
-                (50, 8),
-                (100, 8),
-                (150, 8),
-                (200, 8),
-                (20, 8),
-            ];
-            for &(step_rps, step_secs) in steps {
-                let step_start = Instant::now();
-                let before_q = state.queue_len().await;
-                let before_lat_len = state.reply_latencies_ms.lock().await.len();
-                run_constant_rate(&state, Scenario::HotChat, step_rps, step_secs).await;
-                let end_q = state.queue_len().await;
-                let lats = state.reply_latencies_ms.lock().await;
-                let slice = &lats[before_lat_len..];
-                let (p50, p95, p99, max) = percentiles(slice);
-                eprintln!(
-                    "[ramp] target_rps={step_rps} duration={}ms q_start={before_q} q_end={end_q} replies={} p50={p50}ms p95={p95}ms p99={p99}ms max={max}ms",
-                    step_start.elapsed().as_millis(),
-                    slice.len()
-                );
-            }
-        }
-        other => {
-            run_constant_rate(&state, other, args.rps, args.duration_secs).await;
-        }
+    // Warm-up phase (not counted in reported metrics) so caches & PG buffers stabilize.
+    if args.warmup_secs > 0 && args.scenario != Scenario::Ramp {
+        run_constant_rate(&state, args.scenario, args.rps.clamp(5, 30), args.warmup_secs).await;
+        wait_for_queue_drain(&state, Duration::from_secs(15)).await;
+        wait_for_in_flight_idle(&args.metrics_addr, Duration::from_secs(15)).await;
     }
 
-    let load_elapsed = run_started.elapsed();
-    let drain_started = Instant::now();
-    let drained = wait_for_queue_drain(&state, Duration::from_secs(args.drain_timeout_secs)).await;
-    // Wait briefly for in-flight handlers & offloaded tasks to finish writing/responding.
-    wait_for_in_flight_idle(&args.metrics_addr, Duration::from_secs(15)).await;
-    let drain_elapsed = drain_started.elapsed();
+    let mut run_reports: Vec<Value> = Vec::new();
+    let mut all_slos_passed = true;
 
-    let metrics_after = scrape_metrics(&args.metrics_addr).await;
+    for repeat_idx in 0..args.repeats {
+        // Reset measurement counters before each repeat.
+        state.offered_updates.store(0, Ordering::Relaxed);
+        state.delivered_updates.store(0, Ordering::Relaxed);
+        state.max_queue_depth.store(0, Ordering::Relaxed);
+        state.send_message_calls.store(0, Ordering::Relaxed);
+        state.send_sticker_calls.store(0, Ordering::Relaxed);
+        state.injected_429s.store(0, Ordering::Relaxed);
+        state.pending_cmd_times.lock().await.clear();
+        state.reply_latencies_ms.lock().await.clear();
+        state.hot_reply_latencies_ms.lock().await.clear();
+        state.normal_reply_latencies_ms.lock().await.clear();
 
-    let offered = state.offered_updates.load(Ordering::Relaxed);
-    let delivered = state.delivered_updates.load(Ordering::Relaxed);
-    let max_q = state.max_queue_depth.load(Ordering::Relaxed);
-    let send_msgs = state.send_message_calls.load(Ordering::Relaxed);
-    let send_stickers = state.send_sticker_calls.load(Ordering::Relaxed);
-    let injected_429 = state.injected_429s.load(Ordering::Relaxed);
-    let lats = state.reply_latencies_ms.lock().await;
-    let (p50, p95, p99, max_lat) = percentiles(&lats);
+        let metrics_run_start = scrape_metrics(&args.metrics_addr).await;
+        let peak_rss = Arc::new(AtomicU64::new(
+            metrics_run_start.counter("slovobot_process_resident_memory_bytes"),
+        ));
+        let max_outbound_depth = Arc::new(AtomicU64::new(0));
+        let sampling_active = Arc::new(AtomicBool::new(true));
+        let sampler = {
+            let addr = args.metrics_addr.clone();
+            let peak_rss = Arc::clone(&peak_rss);
+            let max_outbound_depth = Arc::clone(&max_outbound_depth);
+            let sampling_active = Arc::clone(&sampling_active);
+            tokio::spawn(async move {
+                while sampling_active.load(Ordering::Relaxed) {
+                    let m = scrape_metrics(&addr).await;
+                    peak_rss.fetch_max(
+                        m.counter("slovobot_process_resident_memory_bytes"),
+                        Ordering::Relaxed,
+                    );
+                    max_outbound_depth.fetch_max(
+                        m.counter("slovobot_outbound_queue_depth"),
+                        Ordering::Relaxed,
+                    );
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            })
+        };
 
-    let updates_delta = metrics_after
-        .counter("slovobot_updates_total")
-        .saturating_sub(metrics_run_start.counter("slovobot_updates_total"));
-    let handler_errors_delta = metrics_after
-        .sum_prefix("slovobot_handler_errors_total{")
-        .saturating_sub(metrics_run_start.sum_prefix("slovobot_handler_errors_total{"));
-    let tg_429_delta = metrics_after
-        .counter("slovobot_telegram_api_429_total")
-        .saturating_sub(metrics_run_start.counter("slovobot_telegram_api_429_total"));
-    let rss_bytes = metrics_after.counter("slovobot_process_resident_memory_bytes");
-    let rss_before = metrics_before.counter("slovobot_process_resident_memory_bytes");
-    let db_ingest_p50 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_db_ingest_duration_ms_bucket",
-        0.50,
-    );
-    let db_ingest_p95 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_db_ingest_duration_ms_bucket",
-        0.95,
-    );
-    let db_ingest_p99 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_db_ingest_duration_ms_bucket",
-        0.99,
-    );
-    let cmd_p95 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_command_duration_ms_bucket",
-        0.95,
-    );
-    let cmd_p99 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_command_duration_ms_bucket",
-        0.99,
-    );
-    let quote_p95 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_quote_render_duration_ms_bucket",
-        0.95,
-    );
-    let quote_p99 = histogram_quantile_delta(
-        &metrics_run_start,
-        &metrics_after,
-        "slovobot_quote_render_duration_ms_bucket",
-        0.99,
-    );
-    let achieved_rps = if load_elapsed.as_secs_f64() > 0.0 {
-        updates_delta as f64 / load_elapsed.as_secs_f64()
+        let run_started = Instant::now();
+
+        match args.scenario {
+            Scenario::Ramp => {
+                let steps: &[(u64, u64)] = &[
+                    (10, 8),
+                    (25, 8),
+                    (50, 8),
+                    (100, 8),
+                    (150, 8),
+                    (200, 8),
+                    (20, 8),
+                ];
+                for &(step_rps, step_secs) in steps {
+                    let step_start = Instant::now();
+                    let before_q = state.queue_len().await;
+                    let before_lat_len = state.reply_latencies_ms.lock().await.len();
+                    run_constant_rate(&state, Scenario::HotChat, step_rps, step_secs).await;
+                    let end_q = state.queue_len().await;
+                    let lats = state.reply_latencies_ms.lock().await;
+                    let slice = &lats[before_lat_len..];
+                    let (p50, p95, p99, max) = percentiles(slice);
+                    eprintln!(
+                        "[ramp] target_rps={step_rps} duration={}ms q_start={before_q} q_end={end_q} replies={} p50={p50}ms p95={p95}ms p99={p99}ms max={max}ms",
+                        step_start.elapsed().as_millis(),
+                        slice.len()
+                    );
+                }
+            }
+            other => {
+                run_constant_rate(&state, other, args.rps, args.duration_secs).await;
+            }
+        }
+
+        let load_elapsed = run_started.elapsed();
+        let drain_started = Instant::now();
+        let drained =
+            wait_for_queue_drain(&state, Duration::from_secs(args.drain_timeout_secs)).await;
+        wait_for_in_flight_idle(&args.metrics_addr, Duration::from_secs(20)).await;
+        let drain_elapsed = drain_started.elapsed();
+        sampling_active.store(false, Ordering::Relaxed);
+        let _ = sampler.await;
+
+        let metrics_after = scrape_metrics(&args.metrics_addr).await;
+        let total_elapsed = load_elapsed + drain_elapsed;
+
+        let offered = state.offered_updates.load(Ordering::Relaxed);
+        let delivered = state.delivered_updates.load(Ordering::Relaxed);
+        let max_q = state.max_queue_depth.load(Ordering::Relaxed);
+        let send_msgs = state.send_message_calls.load(Ordering::Relaxed);
+        let send_stickers = state.send_sticker_calls.load(Ordering::Relaxed);
+        let injected_429 = state.injected_429s.load(Ordering::Relaxed);
+        let lats = state.reply_latencies_ms.lock().await;
+        let (p50, p95, p99, max_lat) = percentiles(&lats);
+        let hot_lats = state.hot_reply_latencies_ms.lock().await;
+        let (hot_p50, hot_p95, hot_p99, hot_max) = percentiles(&hot_lats);
+        let normal_lats = state.normal_reply_latencies_ms.lock().await;
+        let (norm_p50, norm_p95, norm_p99, norm_max) = percentiles(&normal_lats);
+
+        let updates_delta = metrics_after
+            .counter("slovobot_updates_total")
+            .saturating_sub(metrics_run_start.counter("slovobot_updates_total"));
+        let committed_delta = metrics_after
+            .counter("slovobot_messages_archived_total")
+            .saturating_sub(metrics_run_start.counter("slovobot_messages_archived_total"));
+        let handler_errors_delta = metrics_after
+            .sum_prefix("slovobot_handler_errors_total{")
+            .saturating_sub(metrics_run_start.sum_prefix("slovobot_handler_errors_total{"));
+        let tg_429_delta = metrics_after
+            .counter("slovobot_telegram_api_429_total")
+            .saturating_sub(metrics_run_start.counter("slovobot_telegram_api_429_total"));
+        let outbound_dropped_delta = metrics_after
+            .sum_prefix("slovobot_outbound_dropped_total{")
+            .saturating_sub(metrics_run_start.sum_prefix("slovobot_outbound_dropped_total{"));
+        let rss_bytes = metrics_after.counter("slovobot_process_resident_memory_bytes");
+        let rss_before = metrics_before.counter("slovobot_process_resident_memory_bytes");
+        let peak_rss_bytes = peak_rss.load(Ordering::Relaxed).max(rss_bytes);
+
+        let db_ingest_p50 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_db_ingest_duration_ms_bucket",
+            0.50,
+        );
+        let db_ingest_p95 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_db_ingest_duration_ms_bucket",
+            0.95,
+        );
+        let db_ingest_p99 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_db_ingest_duration_ms_bucket",
+            0.99,
+        );
+        let cmd_p95 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_command_duration_ms_bucket",
+            0.95,
+        );
+        let cmd_p99 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_command_duration_ms_bucket",
+            0.99,
+        );
+        let quote_p95 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_quote_render_duration_ms_bucket",
+            0.95,
+        );
+        let quote_p99 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_quote_render_duration_ms_bucket",
+            0.99,
+        );
+        let outbound_wait_p95 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_outbound_queue_wait_ms_bucket",
+            0.95,
+        );
+        let outbound_wait_p99 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_outbound_queue_wait_ms_bucket",
+            0.99,
+        );
+        let tg_send_p95 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_telegram_send_duration_ms_bucket",
+            0.95,
+        );
+        let decode_wait_p95 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_image_decode_wait_ms_bucket",
+            0.95,
+        );
+        let decode_wait_p99 = histogram_quantile_delta(
+            &metrics_run_start,
+            &metrics_after,
+            "slovobot_image_decode_wait_ms_bucket",
+            0.99,
+        );
+
+        let load_secs = load_elapsed.as_secs_f64().max(0.001);
+        let total_secs = total_elapsed.as_secs_f64().max(0.001);
+        let round1 = |v: f64| (v * 10.0).round() / 10.0;
+
+        let slo_latency_ok = args.slo_p99_ms.is_none_or(|cap| p99 <= cap);
+        let slo_errors_ok = args
+            .slo_max_errors
+            .is_none_or(|cap| handler_errors_delta <= cap);
+        let slo_passed = drained && slo_latency_ok && slo_errors_ok;
+        if !slo_passed {
+            all_slos_passed = false;
+        }
+
+        run_reports.push(json!({
+            "repeat": repeat_idx + 1,
+            "scenario": args.scenario.as_str(),
+            "target_rps": args.rps,
+            "duration_ms": load_elapsed.as_millis(),
+            "drain_ms": drain_elapsed.as_millis(),
+            "offered_updates": offered,
+            "delivered_updates": delivered,
+            "processed_updates_delta": updates_delta,
+            "committed_messages_delta": committed_delta,
+            "throughput_rps": {
+                "offered": round1(offered as f64 / load_secs),
+                "received": round1(updates_delta as f64 / total_secs),
+                "committed": round1(committed_delta as f64 / total_secs),
+                "outbound_completed": round1((send_msgs + send_stickers) as f64 / total_secs),
+            },
+            "max_queue_depth": max_q,
+            "max_outbound_queue_depth": max_outbound_depth.load(Ordering::Relaxed),
+            "outbound_dropped_delta": outbound_dropped_delta,
+            "queue_drained": drained,
+            "bot_send_message_calls": send_msgs,
+            "bot_send_sticker_calls": send_stickers,
+            "injected_429s": injected_429,
+            "bot_observed_429s": tg_429_delta,
+            "handler_errors_delta": handler_errors_delta,
+            "e2e_reply_samples": lats.len(),
+            "e2e_reply_ms": { "p50": p50, "p95": p95, "p99": p99, "max": max_lat },
+            "hot_chat_reply_ms": { "samples": hot_lats.len(), "p50": hot_p50, "p95": hot_p95, "p99": hot_p99, "max": hot_max },
+            "normal_chats_reply_ms": { "samples": normal_lats.len(), "p50": norm_p50, "p95": norm_p95, "p99": norm_p99, "max": norm_max },
+            "db_ingest_ms": { "p50": db_ingest_p50, "p95": db_ingest_p95, "p99": db_ingest_p99 },
+            "command_ms": { "p95": cmd_p95, "p99": cmd_p99 },
+            "quote_render_ms": { "p95": quote_p95, "p99": quote_p99 },
+            "outbound_queue_wait_ms": { "p95": outbound_wait_p95, "p99": outbound_wait_p99 },
+            "telegram_send_ms": { "p95": tg_send_p95 },
+            "image_decode_wait_ms": { "p95": decode_wait_p95, "p99": decode_wait_p99 },
+            "bot_rss_mb_before": round1(rss_before as f64 / 1_048_576.0),
+            "bot_rss_mb_peak": round1(peak_rss_bytes as f64 / 1_048_576.0),
+            "bot_rss_mb_after": round1(rss_bytes as f64 / 1_048_576.0),
+            "slo_passed": slo_passed,
+        }));
+    }
+
+    let final_output = if run_reports.len() == 1 {
+        run_reports.pop().unwrap()
     } else {
-        0.0
+        json!({
+            "scenario": args.scenario.as_str(),
+            "repeats": args.repeats,
+            "slo_passed": all_slos_passed,
+            "runs": run_reports,
+        })
     };
-
-    let report = json!({
-        "scenario": args.scenario.as_str(),
-        "target_rps": args.rps,
-        "duration_ms": load_elapsed.as_millis(),
-        "offered_updates": offered,
-        "delivered_updates": delivered,
-        "processed_updates_delta": updates_delta,
-        "achieved_rps": (achieved_rps * 10.0).round() / 10.0,
-        "max_queue_depth": max_q,
-        "queue_drained": drained,
-        "drain_ms": drain_elapsed.as_millis(),
-        "bot_send_message_calls": send_msgs,
-        "bot_send_sticker_calls": send_stickers,
-        "injected_429s": injected_429,
-        "bot_observed_429s": tg_429_delta,
-        "handler_errors_delta": handler_errors_delta,
-        "e2e_reply_samples": lats.len(),
-        "e2e_reply_ms": { "p50": p50, "p95": p95, "p99": p99, "max": max_lat },
-        "db_ingest_ms": { "p50": db_ingest_p50, "p95": db_ingest_p95, "p99": db_ingest_p99 },
-        "command_ms": { "p95": cmd_p95, "p99": cmd_p99 },
-        "quote_render_ms": { "p95": quote_p95, "p99": quote_p99 },
-        "bot_rss_mb_before": (rss_before as f64 / 1_048_576.0 * 10.0).round() / 10.0,
-        "bot_rss_mb_after": (rss_bytes as f64 / 1_048_576.0 * 10.0).round() / 10.0,
-    });
-    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    let rendered = serde_json::to_string_pretty(&final_output).unwrap();
+    if let Some(path) = args.json_out.as_deref() {
+        std::fs::write(path, &rendered)
+            .unwrap_or_else(|e| panic!("failed writing --json-out {path}: {e}"));
+    }
+    println!("{rendered}");
+    if !all_slos_passed {
+        std::process::exit(2);
+    }
 }
 
 async fn seed_scenario(state: &MockState, scenario: Scenario) {
@@ -469,8 +654,19 @@ async fn run_constant_rate(state: &MockState, scenario: Scenario, rps: u64, dura
 
         match scenario {
             Scenario::HotChat | Scenario::Ramp => {
-                let chat_id = -100_500_001i64;
+                let chat_id = HOT_CHAT_ID;
                 let user_id = 10_000 + (idx as i64 % 40);
+                enqueue_mixed_event(state, update_id, chat_id, msg_id, user_id, idx, now).await;
+            }
+            Scenario::HotPlusNormal => {
+                // 70% burst into 1 hot chat + 30% across 49 normal sibling chats to test isolation.
+                let is_hot = (idx % 10) < 7;
+                let chat_id = if is_hot {
+                    HOT_CHAT_ID
+                } else {
+                    -100_600_000i64 - (idx as i64 % 49)
+                };
+                let user_id = 20_000 + (idx as i64 % 400);
                 enqueue_mixed_event(state, update_id, chat_id, msg_id, user_id, idx, now).await;
             }
             Scenario::Distributed => {
@@ -479,15 +675,43 @@ async fn run_constant_rate(state: &MockState, scenario: Scenario, rps: u64, dura
                 enqueue_mixed_event(state, update_id, chat_id, msg_id, user_id, idx, now).await;
             }
             Scenario::QuoteBurst => {
-                let chat_id = -100_500_002i64;
-                let user_id = 60_000 + (idx as i64 % 10);
+                let chat_id = -100_500_002i64 - (idx as i64 % 10);
+                let user_id = 60_000 + (idx as i64 % 40);
                 let reply_to = make_reply_stub(
                     chat_id,
                     100 + (idx as i32 % 10),
-                    60_000 + (idx as i64 % 10),
+                    user_id,
                     "Тестовая цитата для замера рендера WebP в стиле glass с переносами и шрифтами.",
                     now - 10,
                 );
+                let upd = make_message_update(
+                    update_id,
+                    chat_id,
+                    msg_id,
+                    user_id,
+                    "/q",
+                    now,
+                    Some(reply_to),
+                );
+                state.enqueue(upd, Some((chat_id, msg_id))).await;
+            }
+            Scenario::QuoteMediaBurst => {
+                let chat_id = -100_510_000i64 - (idx as i64 % 10);
+                let user_id = 70_000 + (idx as i64 % 40);
+                let reply_to = json!({
+                    "message_id": 100 + (idx as i32 % 10),
+                    "date": now - 10,
+                    "chat": {"id": chat_id, "type": "supergroup", "title": format!("Media Chat {chat_id}")},
+                    "from": {"id": user_id, "is_bot": false, "first_name": format!("User{user_id}")},
+                    "caption": "Цитата с крупным фото для замера декодирования IMAGE_DECODE_SLOTS",
+                    "photo": [{
+                        "file_id": format!("photo_file_{}", idx % 16),
+                        "file_unique_id": format!("photo_uniq_{}", idx % 16),
+                        "width": 640,
+                        "height": 640,
+                        "file_size": state.sample_png.len()
+                    }]
+                });
                 let upd = make_message_update(
                     update_id,
                     chat_id,
@@ -557,13 +781,7 @@ async fn enqueue_mixed_event(
 ) {
     let bucket = idx % 100;
     if bucket < 75 {
-        let vocab = [
-            "компилятор процессор память база данных сервер запрос",
-            "телеметрия метрики трассировка контейнер докер деплой",
-            "цитата стикер картинка шрифт палитра рендер",
-            "репутация рейтинг статистика лексикон группа форум",
-        ];
-        let text = format!("{} слово{}", vocab[(idx as usize) % vocab.len()], idx % 200);
+        let text = heaps_sentence(idx, user_id);
         let upd = make_message_update(update_id, chat_id, msg_id, user_id, &text, now, None);
         state.enqueue(upd, None).await;
     } else if bucket < 83 {
@@ -734,6 +952,12 @@ async fn handle_http_conn(socket: TcpStream, state: Arc<MockState>) -> std::io::
         };
         let socket = reader.get_mut();
 
+        // Mock Telegram file downloads (used by QuoteMediaBurst)
+        if path.starts_with("/file/") {
+            write_http(socket, 200, "image/png", &state.sample_png).await?;
+            continue;
+        }
+
         // Mock anekdot.ru endpoints
         if path.starts_with("/release/")
             || path.starts_with("/random/")
@@ -781,6 +1005,18 @@ async fn handle_http_conn(socket: TcpStream, state: Arc<MockState>) -> std::io::
                 let resp = json!({
                     "ok": true,
                     "result": {"status": "administrator", "user": {"id": 10_000, "is_bot": false, "first_name": "Admin"}, "is_anonymous": false}
+                });
+                write_json(socket, 200, &resp).await?;
+            }
+            "getfile" => {
+                let resp = json!({
+                    "ok": true,
+                    "result": {
+                        "file_id": "photo_file_0",
+                        "file_unique_id": "photo_uniq_0",
+                        "file_size": state.sample_png.len(),
+                        "file_path": "photos/sample_photo.png"
+                    }
                 });
                 write_json(socket, 200, &resp).await?;
             }
@@ -843,11 +1079,17 @@ async fn handle_http_conn(socket: TcpStream, state: Arc<MockState>) -> std::io::
                 if let (Some(cid), Some(rid)) = (chat_id, reply_id)
                     && let Some(started) = state.pending_cmd_times.lock().await.remove(&(cid, rid))
                 {
-                    state
-                        .reply_latencies_ms
-                        .lock()
-                        .await
-                        .push(started.elapsed().as_millis() as u64);
+                    let elapsed_ms = started.elapsed().as_millis() as u64;
+                    state.reply_latencies_ms.lock().await.push(elapsed_ms);
+                    if cid == HOT_CHAT_ID {
+                        state.hot_reply_latencies_ms.lock().await.push(elapsed_ms);
+                    } else {
+                        state
+                            .normal_reply_latencies_ms
+                            .lock()
+                            .await
+                            .push(elapsed_ms);
+                    }
                 }
                 let bot_mid = state.next_bot_msg_id.fetch_add(1, Ordering::Relaxed);
                 let resp = json!({
@@ -943,11 +1185,127 @@ async fn wait_for_in_flight_idle(metrics_addr: &str, timeout: Duration) {
     let started = Instant::now();
     while started.elapsed() < timeout {
         let m = scrape_metrics(metrics_addr).await;
-        if m.counter("slovobot_in_flight_tasks") == 0 {
+        if m.counter("slovobot_in_flight_tasks") == 0
+            && m.counter("slovobot_outbound_queue_depth") == 0
+        {
             return;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// Generates realistic Zipf/Heaps'-law Russian+tech text with long-tail vocabulary growth
+/// (core frequent words + power-law rare words across 12,000+ distinct stems).
+fn heaps_sentence(idx: u64, user_id: i64) -> String {
+    const CORE: &[&str] = &[
+        "компилятор",
+        "процессор",
+        "память",
+        "сервер",
+        "запрос",
+        "телеметрия",
+        "метрики",
+        "контейнер",
+        "докер",
+        "деплой",
+        "цитата",
+        "стикер",
+        "картинка",
+        "шрифт",
+        "рендер",
+        "репутация",
+        "рейтинг",
+        "статистика",
+        "лексикон",
+        "группа",
+        "форум",
+        "индекс",
+        "транзакция",
+        "журнал",
+    ];
+    let mut x = idx
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(user_id as u64);
+    let mut next_u64 = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let w1 = CORE[(next_u64() as usize) % CORE.len()];
+    let w2 = CORE[(next_u64() as usize) % CORE.len()];
+    // Zipf-like rank: small ranks very frequent, tail stretches past 15,000 unique stems.
+    let u = (next_u64() % 10_000) as f64 / 10_000.0;
+    let rank = ((15_000.0_f64).powf(u)).floor() as u64;
+    let rare_rank = ((8_000.0_f64).powf(((next_u64() % 10_000) as f64) / 10_000.0)).floor() as u64;
+    format!("{w1} {w2} термин{rank} деталь{rare_rank}")
+}
+
+/// Builds a valid uncompressed RGB PNG in pure Rust so `QuoteMediaBurst` exercises
+/// real PNG header checks + pixel decoding without external crate dependencies.
+fn build_synthetic_png(width: u32, height: u32) -> Vec<u8> {
+    let mut raw = Vec::with_capacity((height as usize) * (1 + (width as usize) * 3));
+    for y in 0..height {
+        raw.push(0); // PNG filter type None
+        for x in 0..width {
+            raw.push(((x * 255) / width.max(1)) as u8);
+            raw.push(((y * 255) / height.max(1)) as u8);
+            raw.push((((x ^ y) * 3) & 0xFF) as u8);
+        }
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + 64);
+    zlib.push(0x78);
+    zlib.push(0x01);
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let remaining = raw.len() - offset;
+        let block_len = remaining.min(65_535);
+        let is_final = u8::from(offset + block_len == raw.len());
+        zlib.push(is_final);
+        let len_u16 = block_len as u16;
+        zlib.extend_from_slice(&len_u16.to_le_bytes());
+        zlib.extend_from_slice(&(!len_u16).to_le_bytes());
+        zlib.extend_from_slice(&raw[offset..offset + block_len]);
+        offset += block_len;
+    }
+    // Adler-32
+    let mut s1: u32 = 1;
+    let mut s2: u32 = 0;
+    for &b in &raw {
+        s1 = (s1 + u32::from(b)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    let adler = (s2 << 16) | s1;
+    zlib.extend_from_slice(&adler.to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 128);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    write_png_chunk(&mut png, b"IHDR", &ihdr);
+    write_png_chunk(&mut png, b"IDAT", &zlib);
+    write_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
 }
 
 #[derive(Default)]

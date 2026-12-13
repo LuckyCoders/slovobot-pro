@@ -1,0 +1,375 @@
+# Russian & transliterated profanity detection rules and safe-word allowlists.
+# Embedded at compile time via `include_str!("profanity_rules.toml")`.
+
+safe_exact = ["тебе", "небо", "бляха", "себу"]
+
+safe_prefixes = [
+    "бляшк",
+    "блямб",
+    "хулиган",
+    "хулио",
+    "хулия",
+    "хулиан",
+    "хулит",
+    "хулител",
+    "хуйчжоу",
+    "себаст",
+    "себоре",
+    "себряк",
+    "подебат",
+    "подебош",
+    "ибатул",
+    "ибанез",
+    "наиболее",
+    "себе",
+    "себя",
+    "ебург",
+]
+
+safe_stems = [
+    "оскорбл",
+    "употребл",
+    "углубл",
+    "влюбл",
+    "расслабл",
+    "истребл",
+    "колебл",
+    "корабл",
+    "стебл",
+    "ансамбл",
+    "скипидар",
+    "подстрах",
+    "перестрах",
+    "застрах",
+    "вебинар",
+    "дебат",
+    "дебош",
+    "требов",
+    "потребн",
+    "потребу",
+    "учебн",
+    "лечебн",
+]
+
+latin_safe_exact = [
+    "ebay",
+    "ebpf",
+    "ebola",
+    "ebony",
+    "debian",
+    "debug",
+    "debate",
+    "debut",
+    "disable",
+    "enable",
+    "rebased",
+    "reboot",
+    "table",
+    "public",
+    "publish",
+    "push",
+    "build",
+    "proxy",
+    "script",
+    "hub",
+    "github",
+    "hello",
+    "hyper",
+    "byte",
+    "ruby",
+    "python",
+    "hue",
+    "web",
+    "pebble",
+    "bubble",
+    "stub",
+    "sub",
+    "club",
+    "pub",
+    "cup",
+    "hubs",
+    "hu",
+    "hui",
+    "hulu",
+    "huynh",
+    "sebald",
+    "ebates",
+    "ebanks",
+    "ebla",
+    "mudlogging",
+    "marchen",
+    "arger",
+    "bar",
+    "uber",
+    "cafe",
+    "naive",
+    "resume",
+    "base64",
+    "sha256",
+    "h264",
+    "x86",
+    "utf8",
+    "ipv4",
+    "ipv6",
+    "mp4",
+    "k8s",
+    "i18n",
+    "l10n",
+    "b2b",
+    "7zip",
+]
+
+latin_safe_prefixes = [
+    "ebay",
+    "ebpf",
+    "ebola",
+    "ebony",
+    "debian",
+    "debug",
+    "debat",
+    "debut",
+    "publish",
+    "huynh",
+    "sebald",
+    "ebate",
+    "ebank",
+    "mudlog",
+]
+
+pi_safe_latin_exact = [
+    "door",
+    "doors",
+    "dork",
+    "dorks",
+    "dark",
+    "dare",
+    "dares",
+    "dart",
+    "darts",
+    "dear",
+    "deer",
+    "dora",
+]
+
+pi_safe_cyr_prefixes = ["здан", "здесь", "здор"]
+
+pi_safe_split_cyr_exact = [
+    "дар",
+    "дара",
+    "дару",
+    "дары",
+    "даре",
+    "даром",
+    "даров",
+    "дарам",
+    "дарах",
+    "дарами",
+]
+
+[[mat_rules]]
+id = "mat_hu"
+pattern = '^(?:на|по|па|но|о|а|об|от|до|за|при|про|пере|под|вы|вз|раз|рас|с|у|ни|не|сука)?ху[йяеию][а-я]*$'
+
+[[mat_rules]]
+id = "mat_hul"
+pattern = '^хул[ие][а-я]*$'
+
+[[mat_rules]]
+id = "mat_pizd"
+pattern = '^(?:о|а|об|от|до|за|на|по|при|про|пере|под|вы|вз|раз|рас|с|у|не|ни|в)?(?:п[ие]зд|писд)[а-я]*$'
+
+[[mat_rules]]
+id = "mat_pistec"
+pattern = '^пистец[а-я]*$'
+
+[[mat_rules]]
+id = "mat_blya"
+pattern = '^бля$'
+
+[[mat_rules]]
+id = "mat_blyad"
+pattern = '^бля(?:[дт][а-я]*|ц[кт][а-я]*)$'
+
+[[mat_rules]]
+id = "mat_blead"
+pattern = '^блеа[дт][а-я]*$'
+
+[[mat_rules]]
+id = "mat_prefix_blyad"
+pattern = '^(?:вы|за|на|о|об|от|пере|по|под|при|про|раз|рас|с|у)бляд[а-я]*$'
+
+[[mat_rules]]
+id = "mat_eb_bare"
+pattern = '^еб$'
+
+[[mat_rules]]
+id = "mat_eb"
+pattern = '^еб(?:а(?:[тлншчрскмвгпбдзй][а-я]*)?|л[а-я]*|н[а-я]*|у[а-я]*|ы[а-я]*|и[сш][а-я]*|о[шс][а-я]*|е(?:[тшм][а-я]*|н[ьяеию][а-я]*))$'
+
+[[mat_rules]]
+id = "mat_eb_prefix"
+pattern = '^(?:вы|вз|до|за|из|на|недо|о|об|от|пере|по|под|при|про|раз|рас|с|у|долбо|мозго|козло|осто)[ъь]?еб(?:$|[а-гж-ьюя][а-я]*|е[тшмн][а-я]*)$'
+
+[[mat_rules]]
+id = "mat_eb_v_hard"
+pattern = '^в[ъь]еб(?:$|[а-гж-ьюя][а-я]*|е[тшмн][а-я]*)$'
+
+[[mat_rules]]
+id = "mat_ib"
+pattern = '^(?:за|ва|на|по|про|от)?иб(?:а(?:ть|л|н|т|ч|ш)|е[тшм])[а-я]*$'
+
+[[mat_rules]]
+id = "mat_zaib"
+pattern = '^за(?:и|я)б[аеу][а-я]*$'
+
+[[mat_rules]]
+id = "mat_pidor"
+pattern = '^(?:рас|за|о)?пид[оае]?р[а-я]*$'
+
+[[mat_rules]]
+id = "mat_pederast"
+pattern = '^педераст[а-я]*$'
+
+[[mat_rules]]
+id = "mat_mudak"
+pattern = '^муд(?:ак|ац|ач|ил|л[оаеу]|озв|оеб|н[яие])[а-я]*$'
+
+[[mat_rules]]
+id = "mat_gondon"
+pattern = '^г[ао]ндон[а-я]*$'
+
+[[mat_rules]]
+id = "mat_zalup"
+pattern = '^(?:под|на|от)?залуп[а-я]*$'
+
+[[mat_rules]]
+id = "mat_shlyuh"
+pattern = '^шлю(?:х[а-я]*|шк[а-я]*)$'
+
+[[mat_rules]]
+id = "mat_ept"
+pattern = '^епт[а-я]*$'
+
+[[mat_rules]]
+id = "mat_manda"
+pattern = '^манд(?:а|ы|е|у|ой|ою|ами|ах|ам|ов|ав[оа]ш[а-я]*)$'
+
+[[latin_mat_rules]]
+id = "latin_huy"
+pattern = '^(?:na|po|pa|za|ni|ne|o|a)?(?:kh|h|x)u(?:y[a-z]*|i(?:lo|nya|n[a-z]*))$'
+
+[[latin_mat_rules]]
+id = "latin_hui"
+pattern = '^(?:(?:na|po|pa|o|a)(?:kh|h|x)?|kh|x)ui$'
+
+[[latin_mat_rules]]
+id = "latin_xyu"
+pattern = '^(?:na|po|pa|o|a)?xy[iu][a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_ohue"
+pattern = '^(?:o|a)(?:h|x)ue[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_huli"
+pattern = '^(?:k?h|x)uli[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_pizd"
+pattern = '^(?:o|a|za|na|po|pri|pro|pere|pod|vy|raz|ras|s|u)?p[ie]zd[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_blya"
+pattern = '^bl(?:ya|ia|ja)(?:[dt][a-z]*)?$'
+
+[[latin_mat_rules]]
+id = "latin_prefix_blyad"
+pattern = '^(?:vy|za|na|o|ob|ot|pere|po|pod|pri|pro|raz|ras|s|u)bl(?:ya|ia|ja)d[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_eb_end"
+pattern = "^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)[yj']?eb$"
+
+[[latin_mat_rules]]
+id = "latin_eb"
+pattern = "^(?:za|vy|vi|na|po|pro|pere|pod|ot|ob|raz|s|u|dolbo|mozgo|osto)?[yj']?eb(?:at[a-z]*|al[a-z]*|an[a-z]*|ash[a-z]*|uch[a-z]*|lan[a-z]*|nut[a-z]*|nu[a-z]*|lo|la|ut|is|ys|et|esh)$"
+
+[[latin_mat_rules]]
+id = "latin_pidor"
+pattern = '^(?:ras|za|o)?pid[oa]?r[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_pederast"
+pattern = '^pederast[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_gondon"
+pattern = '^g[ao]ndon[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_mudak"
+pattern = '^mud(?:ak|il|lo|ozvon)[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_zalup"
+pattern = '^zalup[a-z]*$'
+
+[[latin_mat_rules]]
+id = "latin_shlyuh"
+pattern = '^shl(?:yu|iu|u)(?:kh|h)[a-z]*$'
+
+[[pi_cyr_rules]]
+id = "pi_cyr_zd"
+pattern = '^зд[аяеиоуыюцн][а-я]*$'
+
+[[pi_cyr_rules]]
+id = "pi_cyr_sd"
+pattern = '^сд(?:а$|ец|еж|и[тшл]|ю[кшл])[а-я]*$'
+
+[[pi_cyr_rules]]
+id = "pi_cyr_stec"
+pattern = '^стец[а-я]*$'
+
+[[pi_cyr_rules]]
+id = "pi_cyr_dor"
+pattern = '^д(?:ор(?:$|а$|у$|ы$|е$|ом$|ов$|ам$|ах$|ами$|ас|аз|ок|ня|ск|ил|ик)|ар(?:$|а$|у$|ы$|е$|ом$|ов$|ам$|ах$|ами$|ас|аз|ок|ня|ск|ил)|рас|рил)[а-я]*$'
+
+[[pi_latin_rules]]
+id = "pi_latin_zd"
+pattern = '^zd[aeiouyc][a-z]*$'
+
+[[pi_latin_rules]]
+id = "pi_latin_sd"
+pattern = '^s(?:dec|dets|dezh|tec|tets)[a-z]*$'
+
+[[pi_latin_rules]]
+id = "pi_latin_dor"
+pattern = '^d(?:or(?:$|a$|u$|y$|e$|om$|ov$|am$|ah$|akh$|as|az|ok|nya|sk|il|ik)|ar(?:$|a$|u$|y$|e$|om$|ov$|am$|ah$|akh$|as|az|ok|nya|sk|il)|ras|ril)[a-z]*$'
+
+[[masked_mat_rules]]
+id = "masked_hu"
+pattern = '^(?:на|по|па|о|а|за|ни|не)?х\*[йяеию][а-я]*$'
+
+[[masked_mat_rules]]
+id = "masked_blya"
+pattern = '^бл\*(?:ть|дь|т|д|д[иауоес][а-я]*)$'
+
+[[masked_mat_rules]]
+id = "masked_pizd"
+pattern = '^(?:[оа]?)п\*зд[а-я]*$'
+
+[[masked_mat_rules]]
+id = "masked_eb"
+pattern = '^(?:за|вы|на|по|про|пере|под|от|у|с|долбо)?[ъь]?(?:еб\*т[а-я]*|е\*а[лтнчш][а-я]*|еб\*н[а-я]*|еб\*ш[а-я]*|за\*б[а-я]*|вы\*б[а-я]*|на\*б[а-я]*|про\*б[а-я]*|у\*б[а-я]*)$'
+
+[[masked_mat_rules]]
+id = "masked_pidor"
+pattern = '^п\*д[оа]?р[а-я]*$'
+
+[[masked_mat_rules]]
+id = "masked_gondon"
+pattern = '^г[ао]нд\*н[а-я]*$'
+
+[[masked_mat_rules]]
+id = "masked_shlyuh"
+pattern = '^шл\*х[а-я]*$'

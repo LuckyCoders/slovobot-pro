@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, LazyLock, Weak};
+use std::time::{Duration, Instant, SystemTime};
 
 use fast_image_resize::{FilterType as FirFilterType, ResizeAlg};
 use futures_util::stream::{self, StreamExt};
@@ -16,7 +16,14 @@ use crate::render::encode::resize_rgba;
 
 use crate::observability::{Metrics, TwemojiOutcome};
 
-static IMAGE_DECODE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+static IMAGE_DECODE_SLOTS: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| {
+    let slots = std::env::var("IMAGE_DECODE_SLOTS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .clamp(1, 4);
+    tokio::sync::Semaphore::new(slots)
+});
 const MAX_TWEMOJI_BYTES: usize = 1024 * 1024;
 const MAX_DECODE_DIM: u32 = 4096;
 const MAX_DECODE_ALLOC_BYTES: u64 = 64 * 1024 * 1024;
@@ -51,6 +58,21 @@ fn decode_rgba(bytes: &[u8], raster_only: bool) -> Option<RgbaImage> {
     {
         return None;
     }
+    // Check declared header dimensions BEFORE decompressing to reject decompression bombs early.
+    if let Ok((w, h)) = reader.into_dimensions() {
+        let rgba_bytes = (w as u64).saturating_mul(h as u64).saturating_mul(4);
+        if w == 0
+            || h == 0
+            || w > MAX_DECODE_DIM
+            || h > MAX_DECODE_DIM
+            || rgba_bytes > MAX_DECODE_ALLOC_BYTES
+        {
+            return None;
+        }
+    }
+    reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DECODE_DIM);
     limits.max_image_height = Some(MAX_DECODE_DIM);
@@ -65,19 +87,36 @@ pub async fn decode_rgba_bounded_async(bytes: Vec<u8>) -> Option<RgbaImage> {
 }
 
 pub async fn decode_and_cap_rgba_async(bytes: Vec<u8>, max_edge: Option<u32>) -> Option<RgbaImage> {
-    decode_and_cap(bytes, max_edge, false).await
+    decode_and_cap(bytes, max_edge, false, None).await
 }
 
-pub(crate) async fn decode_quote_attachment(bytes: Vec<u8>, max_edge: u32) -> Option<RgbaImage> {
-    decode_and_cap(bytes, Some(max_edge), true).await
+pub async fn decode_and_cap_rgba_with_metrics(
+    bytes: Vec<u8>,
+    max_edge: Option<u32>,
+    metrics: Option<&Metrics>,
+) -> Option<RgbaImage> {
+    decode_and_cap(bytes, max_edge, false, metrics).await
+}
+
+pub(crate) async fn decode_quote_attachment_with_metrics(
+    bytes: Vec<u8>,
+    max_edge: u32,
+    metrics: Option<&Metrics>,
+) -> Option<RgbaImage> {
+    decode_and_cap(bytes, Some(max_edge), true, metrics).await
 }
 
 async fn decode_and_cap(
     bytes: Vec<u8>,
     max_edge: Option<u32>,
     raster_only: bool,
+    metrics: Option<&Metrics>,
 ) -> Option<RgbaImage> {
+    let wait_started = Instant::now();
     let permit = IMAGE_DECODE_SLOTS.acquire().await.ok()?;
+    if let Some(m) = metrics {
+        m.record_image_decode_wait_ms(wait_started.elapsed().as_millis() as u64);
+    }
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let img = decode_rgba(&bytes, raster_only)?;
@@ -279,7 +318,8 @@ impl AssetCache {
             .cache_dir
             .join("twemoji")
             .join(format!("{hex_key}.png"));
-        if let Some(img) = load_image_from_disk(&path, None, None).await {
+        let metrics_ref = self.metrics.upgrade();
+        if let Some(img) = load_image_from_disk(&path, None, None, metrics_ref.as_deref()).await {
             self.ram_images
                 .insert(cache_key, Some(Arc::clone(&img)))
                 .await;
@@ -303,16 +343,25 @@ impl AssetCache {
         {
             Ok(resp) if resp.status().is_success() => {
                 match read_response_bytes_limited(resp, MAX_TWEMOJI_BYTES).await {
-                    Some(bytes) => match decode_rgba_bounded_async(bytes.clone()).await {
-                        Some(rgba) => {
-                            write_cache_file(&path, &bytes).await;
-                            (Some(Arc::new(rgba)), false, TwemojiOutcome::NetworkOk)
+                    Some(bytes) => {
+                        let metrics_ref = self.metrics.upgrade();
+                        match decode_and_cap_rgba_with_metrics(
+                            bytes.clone(),
+                            None,
+                            metrics_ref.as_deref(),
+                        )
+                        .await
+                        {
+                            Some(rgba) => {
+                                write_cache_file(&path, &bytes).await;
+                                (Some(Arc::new(rgba)), false, TwemojiOutcome::NetworkOk)
+                            }
+                            None => {
+                                debug!(hex = %hex_key, "failed decoding twemoji png");
+                                (None, true, TwemojiOutcome::Error)
+                            }
                         }
-                        None => {
-                            debug!(hex = %hex_key, "failed decoding twemoji png");
-                            (None, true, TwemojiOutcome::Error)
-                        }
-                    },
+                    }
                     None => (None, false, TwemojiOutcome::Error),
                 }
             }
@@ -366,11 +415,19 @@ impl AssetCache {
         };
         let dir = self.cache_dir.join(subdir);
         let raw_path = dir.join(format!("{safe_id}.img"));
-        let loaded = match load_image_from_disk(&raw_path, max_age, max_edge).await {
+        let metrics_ref = self.metrics.upgrade();
+        let loaded = match load_image_from_disk(
+            &raw_path,
+            max_age,
+            max_edge,
+            metrics_ref.as_deref(),
+        )
+        .await
+        {
             Some(img) => Some(img),
             None => {
                 let legacy_path = dir.join(format!("{safe_id}.png"));
-                load_image_from_disk(&legacy_path, max_age, max_edge).await
+                load_image_from_disk(&legacy_path, max_age, max_edge, metrics_ref.as_deref()).await
             }
         };
         if let Some(img) = loaded {
@@ -412,7 +469,10 @@ impl AssetCache {
         } else {
             Some(raw_bytes.clone())
         };
-        let img = Arc::new(decode_and_cap_rgba_async(raw_bytes, max_edge).await?);
+        let metrics_ref = self.metrics.upgrade();
+        let img = Arc::new(
+            decode_and_cap_rgba_with_metrics(raw_bytes, max_edge, metrics_ref.as_deref()).await?,
+        );
         if let Some(bytes) = disk_bytes {
             let path = self.cache_dir.join(subdir).join(format!("{safe_id}.img"));
             write_cache_file(&path, &bytes).await;
@@ -437,6 +497,7 @@ async fn load_image_from_disk(
     path: &Path,
     max_age: Option<Duration>,
     max_edge: Option<u32>,
+    metrics: Option<&Metrics>,
 ) -> Option<Arc<RgbaImage>> {
     if let Some(limit) = max_age {
         let meta = tokio::fs::metadata(path).await.ok()?;
@@ -450,7 +511,7 @@ async fn load_image_from_disk(
         }
     }
     let bytes = tokio::fs::read(path).await.ok()?;
-    decode_and_cap_rgba_async(bytes, max_edge)
+    decode_and_cap_rgba_with_metrics(bytes, max_edge, metrics)
         .await
         .map(Arc::new)
 }

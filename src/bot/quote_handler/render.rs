@@ -21,8 +21,8 @@ use crate::db::quotes;
 use crate::error::AppResult;
 use crate::features::stats::effective_reply_parent;
 use crate::render::assets::{
-    AVATAR_CACHE_MAX_EDGE, CEMOJI_CACHE_MAX_EDGE, CachedImageLookup, decode_and_cap_rgba_async,
-    decode_quote_attachment,
+    AVATAR_CACHE_MAX_EDGE, CEMOJI_CACHE_MAX_EDGE, CachedImageLookup,
+    decode_and_cap_rgba_with_metrics, decode_quote_attachment_with_metrics,
 };
 use crate::render::{
     PartialQuoteMode, QuoteBubbleInput, QuoteBubbleStyle, QuoteEntity, QuoteEntityKind,
@@ -237,7 +237,11 @@ pub async fn handle_quote_command(
         }
     }
 
-    if (replied.document().is_some() || replied.audio().is_some())
+    if (replied.document().is_some()
+        || replied.audio().is_some()
+        || replied.contact().is_some()
+        || replied.location().is_some()
+        || replied.venue().is_some())
         && let Some(row) = archived_list
             .iter_mut()
             .find(|row| row.message_id == replied.id.0)
@@ -778,13 +782,25 @@ pub(super) async fn hydrate_bubbles(
                 let (fid, limit) = &file;
                 let image = if let Some(limit) = limit {
                     match download_file_bytes_limited(bot, &state.metrics, fid, *limit).await {
-                        Some(bytes) => decode_quote_attachment(bytes, MAX_QUOTE_PREVIEW_EDGE).await,
+                        Some(bytes) => {
+                            decode_quote_attachment_with_metrics(
+                                bytes,
+                                MAX_QUOTE_PREVIEW_EDGE,
+                                Some(&state.metrics),
+                            )
+                            .await
+                        }
                         None => None,
                     }
                 } else {
                     match download_file_bytes(bot, &state.metrics, fid).await {
                         Some(bytes) => {
-                            decode_and_cap_rgba_async(bytes, Some(MAX_QUOTE_PREVIEW_EDGE)).await
+                            decode_and_cap_rgba_with_metrics(
+                                bytes,
+                                Some(MAX_QUOTE_PREVIEW_EDGE),
+                                Some(&state.metrics),
+                            )
+                            .await
                         }
                         None => None,
                     }
@@ -1272,7 +1288,7 @@ mod preview_tests {
             .write_to(&mut bytes, image::ImageFormat::Png)
             .unwrap();
         assert!(
-            decode_quote_attachment(bytes.into_inner(), 768)
+            decode_quote_attachment_with_metrics(bytes.into_inner(), 768, None)
                 .await
                 .is_some()
         );
@@ -1282,7 +1298,7 @@ mod preview_tests {
             .write_to(&mut bytes, image::ImageFormat::Gif)
             .unwrap();
         assert!(
-            decode_quote_attachment(bytes.into_inner(), 768)
+            decode_quote_attachment_with_metrics(bytes.into_inner(), 768, None)
                 .await
                 .is_none()
         );

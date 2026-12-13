@@ -57,9 +57,19 @@
 
 Работает как переключатель (вкл/выкл) для команд `/gif` и `/gfi` в текущем чате. На индексацию новых стикеров и команды `/sfi` и `/sif` этот флаг не влияет.
 
-#### Хардкор-режим «Без мата» (`/nofuck_hardcore`)
+#### Хардкор-режим и амнистия «Без мата» (`/nofuck_hardcore`, `/nofuck_pardon`)
 
-Переключатель для текущего чата, по умолчанию выключен. В обычном режиме правка сообщения, отправленного до начала серии, ее не прерывает. В хардкор-режиме мат в любой правке, сделанной после старта серии, засчитывается как нарушение. Пересылки не прерывают серию ни в каком режиме. При переходе группы в супергруппу настройка сохраняется.
+Переключатель `/nofuck_hardcore` по умолчанию выключен. В обычном режиме правка сообщения, отправленного до начала серии, ее не прерывает. В хардкор-режиме мат в любой правке, сделанной после старта серии, засчитывается как нарушение. Пересылки не прерывают серию ни в каком режиме. При переходе группы в супергруппу настройка сохраняется.
+
+Команда `/nofuck_pardon` (алиас `/pardon`) позволяет администратору отменить последний сброс серии участника (ответом на сообщение или через `/nofuck_pardon @ник`), восстанавливая исходную длительность серии, прежний личный рекорд и запись в активном кэше чата.
+
+#### Приватность и управление архивом (`/privacy`, `/forget_me`)
+
+- `/privacy` показывает текущие настройки приватности чата (`archive_texts`, `delete_archive_on_leave`, срок хранения текстов `MESSAGE_TEXT_RETENTION_DAYS`).
+- `/privacy archive off|on` переключает чат между полным архивом и режимом только статистики (в режиме только статистики тексты и `special_payload` не записываются в `messages`, но подсчет слов, репутация и «Без мата» продолжают работать).
+- `/privacy delete_on_leave on|off` включает автоматическое обезличивание всех сохраненных текстов группы при удалении или выходе бота (`my_chat_member`).
+- `/privacy purge confirm` немедленно очищает все сохраненные тексты сообщений в группе с сохранением агрегатов и репутации.
+- `/forget_me` доступна любому участнику в группе и очищает его собственные сохраненные тексты сообщений в этом чате. Контакты (телефоны) и геолокации (координаты) не сохраняются в `messages.special_payload` ни при каком режиме.
 
 #### Кулдауны команд (`/cooldown`)
 
@@ -139,14 +149,18 @@
 | `OTEL_SERVICE_NAME` | переменная среды | `slovobot-pro` | Имя сервиса в трассах |
 | `OTEL_ENVIRONMENT` или `DEPLOYMENT_ENVIRONMENT` | переменная среды | не задан | Имя окружения в трассах |
 | `CACHE_DIR` | `storage.cache_dir` | `/var/lib/slovobot/cache` | Дисковый кэш сырых аватаров (TTL 24ч), Twemoji и Custom Emoji (RAM <= 24 МБ; суточная автоочистка файлов > 30д и `bot_sent_media` > 14д) |
-| `FONT_DIR` | переменная среды | `/usr/share/fonts/slovobot` | Каталог с 10 отобранными статическими TTF-шрифтами (4,1 МБ) в Distroless-образе |
-| `TWEMOJI_BASE_URL` | `storage.twemoji_base_url` | `jsDelivr jdecked/twemoji` | Источник PNG 72x72 для эмодзи в цитатах (для офлайн-тестов: `TWEMOJI_OFFLINE=1`) |
+| `FONT_DIR` | переменная среды | `/usr/share/fonts/slovobot` | Каталог с 11 отобранными статическими TTF-шрифтами (включая `NotoSansMath`) в Distroless-образе |
+| `TWEMOJI_BASE_URL` | `storage.twemoji_base_url` | `jsDelivr jdecked/twemoji@15.1.0` | Источник PNG 72x72 для эмодзи в цитатах (зафиксированная версия; для офлайн-тестов: `TWEMOJI_OFFLINE=1`) |
 | `ANEKDOT_BASE_URL` | `storage.anekdot_base_url` | `https://www.anekdot.ru` | Базовый URL источника анекдотов (для локального тестирования и нагрузочного стенда) |
 | `MEDIA_POOL_SCOPE` | `storage.media_pool_scope` | `chat` | Изоляция пула медиа: `chat` (отдельно на группу) или `global` (общий пул) |
+| `STORAGE_SYNCHRONOUS_COMMIT` | `storage.synchronous_commit` | `true` | Синхронная фиксация WAL при записи сообщений (`false` ускоряет запись, но допускает потерю последних миллисекунд при аварийном падении PG) |
+| `MESSAGE_TEXT_RETENTION_DAYS` | `storage.message_text_retention_days` | `0` | Автоочистка сохраненных текстов старше N дней (`0` отключает; проверяется каждые 6 часов) |
+| `IMAGE_DECODE_SLOTS` | переменная среды | `1` | Число параллельных слотов декодирования изображений (`1..=4`, защищает 512 МБ cgroup от пиковых аллокаций) |
 | нет | `storage.gif_approval_score` | `1` | Минимальный суммарный рейтинг GIF для `/gif`, целое число от 1. При запуске бот применяет порог и к ранее сохраненным GIF. Для стикеров порог всегда равен 1 |
 | `LLM_BASE_URL` | `llm.base_url` | `https://api.openai.com/v1` | OpenAI-совместимый endpoint (`/chat/completions`); HTTP-редиректы отключены |
 | `LLM_API_KEY` | `llm.api_key` | пусто | Bearer-ключ для `/ia`. При подключении по loopback ключ можно опустить |
 | `LLM_MODEL` | `llm.model` | `gpt-4o-mini` | Имя модели (`timeout_secs = 25`, `user_cooldown_secs = 30`) |
+| `LLM_DAILY_CHAT_LIMIT` | `llm.daily_chat_limit` | `50` | Суточный лимит запросов `/ia` на один чат (`0` снимает лимит) |
 
 Дополнительные игровые и рендер-параметры настраиваются через `config.toml` (валидируются при старте):
 - В `[reputation]` задаются `max_delta = 10` (`1..=100`) и `base_cooldown_secs = 15`. Оценка `N/10` меняет репутацию не больше чем на 10 очков, поэтому `max_delta` выше 10 ничего не меняет. При `allow_negative_self_balance = true` оценка от двух очков может увести баланс отправителя в минус. Баланс получателя оценки в минус не уводят.
@@ -160,7 +174,7 @@
 
 - Имена переменных из `.env` и ключей из `config.toml` сохраняются в серии v1.x. Переменные окружения имеют приоритет над файлом. Ключи перечислены в таблице выше, шаблонах [.env.example](../.env.example) и [config.example.toml](../config.example.toml), параметры контейнеров в [compose.prod.yml](../compose.prod.yml).
 - Имена команд из руководств и их псевдонимы сохраняются. В том числе `/start`, `/help`, `/commands`, `/q`, `/nofuck_challenge` и команды администрирования. [Руководство пользователя](USER_GUIDE.md).
-- При запуске PostgreSQL 19 получает миграции `0001..0015` по порядку. В серии v1.x изменения схемы оформляются отдельными миграциями. Миграция `0007` сохраняет старый кэш анекдотов в категории `random` и вводит уникальность по категории и хешу текста, миграция `0014` добавляет журнал однократных задач обслуживания и флаг `messages.analytics_counted`, а миграция `0015` добавляет `chats.command_cooldowns` для пер-чат кулдаунов команд. [Миграции](../migrations).
+- При запуске PostgreSQL 19 получает миграции `0001..0016` по порядку. Начиная с `v1.3.0`, мигратор работает с `ignore_missing = true`, поэтому откат на более ранний образ серии `1.3+` при аддитивной миграции не ломает старт. При автоматическом откате в `deploy.yml` на образ старше `v1.3.0` записи новых аддитивных миграций удаляются из `_sqlx_migrations`, чтобы старый бинарник без `ignore_missing` запустился без ошибки. Если требуется ручной откат с `v1.3.0` на `v1.2.1` уже после боевого трафика, выполните `DELETE FROM _sqlx_migrations WHERE version = 16;` и пересинхронизируйте `user_word_stats` из `word_stats`: `TRUNCATE user_word_stats; INSERT INTO user_word_stats (user_id, word, cnt) SELECT user_id, word, SUM(cnt) FROM word_stats GROUP BY user_id, word;`. Миграция `0016` добавляет поля амнистии `nofuck_challenges`, индекс `idx_word_stats_user_word` (index-only scan для ЛС `/me` и `/top` без синхронной записи в `user_word_stats`), staging-таблицы пересчета, флаги приватности чатов и одноразово очищает исторические телефоны и координаты из `messages.special_payload`. [Миграции](../migrations).
 
 ### Первичная подготовка VPS
 
@@ -186,11 +200,11 @@
 2. Дождитесь зеленого прогона `CI`: он соберет `amd64` и `arm64`, сольет multi-arch OCI-индекс в GHCR, приложит SBOM обеих архитектур, `IMAGE_DIGEST.txt` и `SHA256SUMS.txt` к GitHub Release.
 3. Откройте Actions -> `Deploy Release` -> `Run workflow`, введите `v0.2.1` и подтвердите деплой в Environment `production`.
 
-Перед переключением `deploy.yml` заново сканирует точный digest через Trivy, делает дамп БД на VPS, останавливает старый контейнер `bot` (чтобы избежать `409 Conflict` от Telegram при двух одновременно работающих поллерах), запускает новый образ и проверяет локальный `/healthz`. Если проба не отвечает за 45 секунд, скрипт автоматически откатывает контейнер на прошлый дайджест из `.last_good_image`.
+Перед переключением `deploy.yml` заново сканирует точный digest через Trivy, делает дамп БД на VPS, останавливает старый контейнер `bot` (чтобы избежать `409 Conflict` от Telegram при двух одновременно работающих поллерах), запускает новый образ и проверяет локальный `/readyz` (подтверждает и PostgreSQL, и готовность Telegram polling). Если проба не отвечает за 45 секунд, скрипт автоматически откатывает контейнер на прошлый дайджест из `.last_good_image`.
 
-### Бэкапы PostgreSQL 19
+### Бэкапы PostgreSQL 19 и шифрование
 
-Скрипт [deploy/backup-postgres.sh](../deploy/backup-postgres.sh) берет `POSTGRES_USER` и `POSTGRES_DB` прямо из запущенного контейнера `postgres`, делает `pg_dump --format=plain --no-owner --no-privileges | gzip -9`, проверяет целостность архива через `gzip -t`, выставляет права `chmod 600` и удаляет дампы старше `RETENTION_DAYS` (по умолчанию 7 дней).
+Скрипт [deploy/backup-postgres.sh](../deploy/backup-postgres.sh) берет `POSTGRES_USER` и `POSTGRES_DB` прямо из запущенного контейнера `postgres`, выставляет права `chmod 600` и удаляет дампы старше `RETENTION_DAYS` (по умолчанию 7 дней). Без шифрования создается `pg_dump --format=plain --no-owner --no-privileges | gzip -9` с проверкой целостности через `gzip -t`. Если задана переменная `BACKUP_AGE_RECIPIENT=age1...`, поток идет напрямую `pg_dump | gzip -9 | age` в `*.sql.gz.age`, поэтому незашифрованный дамп вообще не попадает на диск и архивы можно безопасно копировать во внешнее хранилище (S3, Backblaze B2, Restic или Borg на отдельном хосте).
 
 CI запускает [тест восстановления](../tests/backup_restore.sh) на временном экземпляре PostgreSQL 19. Тест применяет миграции, создает дамп штатным скриптом, восстанавливает данные в отдельную базу и сверяет запись чата, сообщение и запись кеша `/anek`. Для локального запуска с Docker Compose используйте `bash tests/backup_restore.sh`.
 
@@ -233,13 +247,13 @@ SQL
 Внутренний HTTP-сервер по умолчанию слушает порт `9095` на loopback.
 
 - `GET /livez` возвращает `200 OK` и `{"status":"alive"}`, пока HTTP-сервер отвечает. Запросов к PostgreSQL и Telegram в этой пробе нет.
-- `GET /readyz` возвращает `200 OK` и `{"status":"ready"}` после успешного `getMe`, завершения стартовой настройки и успешного `SELECT 1` в PostgreSQL. Таймаут SQL-запроса составляет 2 секунды. При ответе `503 Service Unavailable` поля `telegram_ready` и `db_ok` показывают, какое условие не выполнено.
-- `GET /healthz` проверяет PostgreSQL через `SELECT 1` с тем же таймаутом. Ответ `200 OK` содержит `{"status":"ok"}`, ответ `503 Service Unavailable` содержит `{"status":"degraded"}`. Эту пробу используют Docker `HEALTHCHECK` и сценарий развертывания.
-- `GET /metrics` отдает метрики Prometheus в текстовом формате 0.0.4. `slovobot_ready` отражает состояние запуска и остановки бота. Состояние PostgreSQL проверяет `/readyz`.
+- `GET /readyz` возвращает `200 OK` и `{"status":"ready"}` после успешного `getMe`, завершения стартовой настройки и успешного `SELECT 1` в PostgreSQL. Таймаут SQL-запроса составляет 2 секунды. После 3 подряд ошибок Telegram polling готовность автоматически сбрасывается в `503` до первого успешного обновления. Эту пробу использует `deploy.yml`.
+- `GET /healthz` проверяет PostgreSQL через `SELECT 1` с тем же таймаутом. Ответ `200 OK` содержит `{"status":"ok"}`, ответ `503 Service Unavailable` содержит `{"status":"degraded"}`. Эту пробу использует Docker `HEALTHCHECK`.
+- `GET /metrics` отдает метрики Prometheus в текстовом формате 0.0.4. `slovobot_ready` отражает состояние запуска и остановки бота, `slovobot_last_poll_ok_timestamp_seconds` время последнего успешного обновления, `slovobot_update_lag_seconds` задержку доставки Telegram. Состояние PostgreSQL проверяет `/readyz`.
 
 Гистограмма `slovobot_quote_render_duration_ms` измеряет время успешного рендера в миллисекундах. Серии `_bucket` накапливают значения до верхней границы включительно (25, 50, 100, 150, 250, 400, 600, 1000, 2000, 5000 мс и `+Inf`). Серия `_sum` хранит суммарное время, `_count` хранит число наблюдений.
 
-Гистограммы `slovobot_command_duration_ms` и `slovobot_db_ingest_duration_ms` измеряют время команд и записи сообщений. Показатели процесса, пула PostgreSQL, задач и кэшей доступны через `slovobot_uptime_seconds`, `slovobot_process_resident_memory_bytes`, `slovobot_db_pool_acquired`, `slovobot_in_flight_tasks`, `slovobot_dm_batches_pending`, `slovobot_active_nofuck_participants`, `slovobot_cache_entries` и `slovobot_ram_image_cache_bytes`. Версию показывает `slovobot_build_info`.
+Гистограммы `slovobot_command_duration_ms`, `slovobot_command_duration_by_name_ms`, `slovobot_db_ingest_duration_ms`, `slovobot_outbound_queue_wait_ms`, `slovobot_telegram_send_duration_ms` и `slovobot_image_decode_wait_ms` измеряют время команд, записи в БД, ожидания в очереди отправки, сетевых вызовов Telegram и декодирования изображений. Состояние очереди и отказов видно по `slovobot_outbound_queue_depth` и `slovobot_outbound_dropped_total{reason}`, источники анекдотов по `slovobot_anekdot_served_total{source}` и `slovobot_anekdot_cache_age_seconds`, срабатывания фильтра мата по `slovobot_profanity_matches_total{rule_id}`. Показатели процесса, пула PostgreSQL, задач и кэшей доступны через `slovobot_uptime_seconds`, `slovobot_process_resident_memory_bytes`, `slovobot_db_pool_acquired`, `slovobot_in_flight_tasks`, `slovobot_dm_batches_pending`, `slovobot_active_nofuck_participants`, `slovobot_cache_entries` и `slovobot_ram_image_cache_bytes`. Версию показывает `slovobot_build_info`.
 
 Метрика `slovobot_cache_entries{cache="anek_searches"}` показывает размер кэша результатов поиска и явных запросов за период. В памяти хранится до 256 запросов на 30 минут. При ошибке источника или пустом результате бот повторит загрузку при следующем запросе. Темы поиска в метрики, логи и трассы бота не попадают.
 

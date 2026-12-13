@@ -76,6 +76,11 @@ impl TestContext {
         cfg.storage.twemoji_base_url = mock.url().join("twemoji").unwrap().to_string();
 
         let metrics = Arc::new(Metrics::default());
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let outbound = slovobot_pro::bot::outbound::OutboundSender::new(
+            Arc::clone(&metrics),
+            shutdown.clone(),
+        );
         let command_cooldowns = slovobot_pro::bot::cooldowns::CommandCooldowns::new(&cfg.cooldowns);
         let state = AppState {
             assets: AssetCache::new(
@@ -90,15 +95,18 @@ impl TestContext {
             http,
             renderer: QuoteRenderer::new(1),
             metrics,
+            outbound,
             bot_username: Arc::new("e2etestbot".to_owned()),
             bot_user_id: BOT_ID,
             anekdot_base_url: mock.url().to_string().into(),
             anek_searches: slovobot_pro::features::jokes::anek_search_cache(),
             llm_cooldowns: Cache::new(100),
+            llm_daily_usage: Cache::new(100),
             command_cooldowns,
             dm_forward_batches: Default::default(),
+            command_tasks: Default::default(),
             tasks: Default::default(),
-            shutdown: Default::default(),
+            shutdown,
             active_nofuck: Default::default(),
             pending_bot_memberships: Default::default(),
             known_chats: Cache::new(100),
@@ -107,9 +115,11 @@ impl TestContext {
             chat_cooldowns: Cache::new(100),
             rating_enabled: Cache::new(100),
             gif_enabled: Cache::new(100),
+            archive_texts: Cache::new(100),
             gif_cleanup: Default::default(),
             toxic_holders: Cache::new(100),
             chat_ranks: Cache::new(100),
+            chat_ranks_table: Cache::new(4),
             pack_locks: Default::default(),
             pending_pack_creations: Cache::new(100),
             pending_pack_imports: Cache::new(100),
@@ -122,6 +132,12 @@ impl TestContext {
     }
 
     async fn send(&self, raw: Value) -> Message {
+        let msg = self.send_nowait(raw).await;
+        self.state.outbound.drain().await;
+        msg
+    }
+
+    async fn send_nowait(&self, raw: Value) -> Message {
         let msg: Message = serde_json::from_value(raw).expect("deserialize Telegram message");
         handle_message(self.bot.clone(), msg.clone(), self.state.clone())
             .await
@@ -135,6 +151,7 @@ impl TestContext {
         handle_edited_message(self.bot.clone(), msg.clone(), self.state.clone())
             .await
             .unwrap();
+        self.state.outbound.drain().await;
         msg
     }
 
@@ -146,14 +163,29 @@ impl TestContext {
         handle_callback_query(self.bot.clone(), query, self.state.clone())
             .await
             .unwrap();
+        self.state.outbound.drain().await;
     }
 
     async fn drain(&self) {
-        self.state.tasks.close();
-        tokio::time::timeout(Duration::from_secs(20), self.state.tasks.wait())
-            .await
-            .expect("offloaded Telegram commands finished");
-        self.state.tasks.reopen();
+        loop {
+            self.state.command_tasks.close();
+            tokio::time::timeout(Duration::from_secs(20), self.state.command_tasks.wait())
+                .await
+                .expect("offloaded Telegram commands finished");
+            self.state.command_tasks.reopen();
+            self.state.outbound.drain().await;
+            self.state.tasks.close();
+            tokio::time::timeout(Duration::from_secs(20), self.state.tasks.wait())
+                .await
+                .expect("background timer tasks finished");
+            self.state.tasks.reopen();
+            if self.state.command_tasks.is_empty()
+                && self.state.tasks.is_empty()
+                && self.state.outbound.active_workers() == 0
+            {
+                break;
+            }
+        }
     }
 }
 
@@ -531,6 +563,7 @@ async fn admin_commands_fail_closed_and_callbacks_are_chat_bound() {
         let command_message = message(GROUP, 2 + i as i32, NON_ADMIN, command);
         ctx.send(reply(command_message, source.clone())).await;
         ctx.drain().await;
+        ctx.drain().await;
         assert_membership_lookup(&ctx.mock, GROUP, NON_ADMIN);
         let notice = only_request(&ctx.mock, "sendMessage");
         assert_eq!(notice.fields["chat_id"], GROUP);
@@ -658,6 +691,7 @@ async fn admin_commands_fail_closed_and_callbacks_are_chat_bound() {
     ctx.mock
         .enqueue_ok("sendMessage", message(GROUP, 40, BOT_ID, "Настройки цитат"));
     ctx.send(message(GROUP, 13, ADMIN, "/qsettings")).await;
+    ctx.drain().await;
     assert_membership_lookup(&ctx.mock, GROUP, ADMIN);
     let panel = only_request(&ctx.mock, "sendMessage");
     let button = panel.fields["reply_markup"]["inline_keyboard"]
@@ -713,6 +747,7 @@ async fn quote_settings_menu_and_pack_emoji() {
         ctx.mock.enqueue_ok("sendMessage", panel.clone());
         ctx.send(with_forum(message(scope, 1, ADMIN, "/qsettings")))
             .await;
+        ctx.drain().await;
         assert_quote_settings_buttons(
             &only_request(&ctx.mock, "sendMessage"),
             scope,
@@ -1161,6 +1196,7 @@ async fn native_reactions_apply_configured_reputation_only_once() {
     handle_message_reaction(ctx.bot.clone(), valid.clone(), ctx.state.clone())
         .await
         .unwrap();
+    ctx.state.outbound.drain().await;
     let reply = only_request(&ctx.mock, "sendMessage");
     assert!(reply.fields.get("reply_parameters").is_none());
     assert_eq!(reply.fields["message_thread_id"], 77);
@@ -1189,6 +1225,7 @@ async fn native_reactions_apply_configured_reputation_only_once() {
             .await
             .unwrap();
     }
+    ctx.state.outbound.drain().await;
     assert!(ctx.mock.take_requests().is_empty());
     let balance: i64 =
         sqlx::query_scalar("SELECT balance FROM rep_balances WHERE chat_id = $1 AND user_id = $2")
@@ -2384,6 +2421,7 @@ async fn rating_old_profane_message_preserves_archive_and_nofuck_streak() {
     handle_message_reaction(ctx.bot.clone(), make_reaction("👍"), ctx.state.clone())
         .await
         .unwrap();
+    ctx.state.outbound.drain().await;
     let cooldown_notice = only_request(&ctx.mock, "sendMessage");
     assert!(cooldown_notice.fields.get("reply_parameters").is_none());
     assert!(
@@ -2403,6 +2441,7 @@ async fn rating_old_profane_message_preserves_archive_and_nofuck_streak() {
     handle_message_reaction(ctx.bot.clone(), make_reaction("👎"), ctx.state.clone())
         .await
         .unwrap();
+    ctx.state.outbound.drain().await;
     let neg_notice = only_request(&ctx.mock, "sendMessage");
     assert!(neg_notice.fields.get("reply_parameters").is_none());
     let neg_text = neg_notice.fields["text"].as_str().unwrap();
@@ -2418,6 +2457,7 @@ async fn rating_old_profane_message_preserves_archive_and_nofuck_streak() {
     handle_message_reaction(ctx.bot.clone(), make_reaction("👎"), ctx.state.clone())
         .await
         .unwrap();
+    ctx.state.outbound.drain().await;
     assert!(ctx.mock.requests("sendMessage").is_empty());
     let balance_after_dup_reaction: i64 =
         sqlx::query_scalar("SELECT balance FROM rep_balances WHERE chat_id = $1 AND user_id = $2")
@@ -2962,4 +3002,292 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
         "expected fresh /help after reset+re-enable, got: {}",
         post_reset_help.fields["text"]
     );
+}
+
+#[tokio::test]
+async fn v1_3_0_pardon_privacy_pii_and_forum_cooldown_e2e() {
+    const GROUP: i64 = -100_880_901;
+    const ADMIN: i64 = 880_901;
+    const ALICE: i64 = 880_902;
+    const BOB: i64 = 880_903;
+    let Some(ctx) = TestContext::new(&[GROUP], &[ADMIN, ALICE, BOB]).await else {
+        return;
+    };
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "administrator"));
+
+    // 1. NoFuck violation + admin /nofuck_pardon reply restores streak & re-activates cache.
+    ctx.send(message(GROUP, 1, ALICE, "/nofuck_challenge"))
+        .await;
+    assert!(ctx.state.active_nofuck.contains(&(GROUP, ALICE)));
+    ctx.mock.take_requests();
+    let mut bad_payload = message(GROUP, 2, ALICE, "блять сломалось");
+    bad_payload["date"] = json!(chrono::Utc::now().timestamp() + 1);
+    let bad_msg = ctx.send(bad_payload).await;
+    assert!(!ctx.state.active_nofuck.contains(&(GROUP, ALICE)));
+    ctx.mock.take_requests();
+
+    let mut pardon_req = message(GROUP, 3, ADMIN, "/nofuck_pardon");
+    pardon_req["reply_to_message"] = serde_json::to_value(&bad_msg).unwrap();
+    ctx.send(pardon_req).await;
+    let pardon_reply = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        pardon_reply.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("отменен"),
+        "expected pardon confirmation, got: {}",
+        pardon_reply.fields["text"]
+    );
+    assert!(ctx.state.active_nofuck.contains(&(GROUP, ALICE)));
+
+    // 2. PII stripping: Contact and Location messages never persist phone/GPS in special_payload,
+    //    while live `/q` reply on the Contact/Location message still renders its rich card.
+    let mut contact_msg = message(GROUP, 4, ALICE, "");
+    contact_msg.as_object_mut().unwrap().remove("text");
+    contact_msg["contact"] = json!({"phone_number": "+79990001122", "first_name": "Secret"});
+    let sent_contact = ctx.send(contact_msg).await;
+
+    let mut loc_msg = message(GROUP, 5, ALICE, "");
+    loc_msg.as_object_mut().unwrap().remove("text");
+    loc_msg["location"] = json!({"latitude": 55.7558, "longitude": 37.6173});
+    let sent_loc = ctx.send(loc_msg).await;
+
+    let pii_rows: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND message_id IN (4, 5) AND special_payload IS NOT NULL",
+    )
+    .bind(GROUP)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(pii_rows, 0, "Contact/Location PII must not persist in DB");
+
+    // Live `/q` replying to Contact and Location must still render WebP stickers cleanly.
+    for (q_mid, replied) in [(104, &sent_contact), (105, &sent_loc)] {
+        ctx.mock.take_requests();
+        let mut q_req = message(GROUP, q_mid, ALICE, "/q");
+        q_req["reply_to_message"] = serde_json::to_value(replied).unwrap();
+        ctx.send(q_req).await;
+        ctx.drain().await;
+        let stickers = ctx.mock.requests("sendSticker");
+        assert_eq!(
+            stickers.len(),
+            1,
+            "live /q on Contact/Location must render a sticker even when DB strips PII"
+        );
+    }
+
+    // 3. /privacy archive off -> stats still count, text is NULL in DB.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 6, ADMIN, "/privacy archive off"))
+        .await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("только статистики")
+    );
+    ctx.send(message(GROUP, 7, BOB, "секретное приватное сообщение"))
+        .await;
+    let archived_text: Option<String> =
+        sqlx::query_scalar("SELECT text FROM messages WHERE chat_id = $1 AND message_id = 7")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert!(
+        archived_text.is_none(),
+        "archive off must not store message text"
+    );
+    let bob_words = slovobot_pro::db::stats::get_user_chat_stats(ctx.pool(), GROUP, BOB)
+        .await
+        .unwrap()
+        .expect("bob stats recorded in stats-only mode");
+    assert_eq!(bob_words.user_messages, 1);
+    assert!(bob_words.top_words.iter().any(|w| w.word == "секретное"));
+
+    // 4. Re-enable archive, test /forget_me redacts only caller's texts.
+    ctx.send(message(GROUP, 8, ADMIN, "/privacy archive on"))
+        .await;
+    ctx.send(message(GROUP, 9, ALICE, "текст алисы")).await;
+    ctx.send(message(GROUP, 10, BOB, "текст боба")).await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 11, ALICE, "/forget_me")).await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("удалены")
+    );
+    let alice_remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND user_id = $2 AND text IS NOT NULL",
+    )
+    .bind(GROUP)
+    .bind(ALICE)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(alice_remaining, 0);
+    let bob_remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND user_id = $2 AND text IS NOT NULL",
+    )
+    .bind(GROUP)
+    .bind(BOB)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert!(bob_remaining >= 1);
+
+    // 5. Forum topic /cooldown with implicit topic-root reply must show settings, not fail.
+    ctx.mock.take_requests();
+    let mut forum_cd = message(GROUP, 12, ADMIN, "/cooldown");
+    forum_cd["chat"]["is_forum"] = json!(true);
+    forum_cd["is_topic_message"] = json!(true);
+    forum_cd["message_thread_id"] = json!(4349);
+    forum_cd["reply_to_message"] = json!({
+        "message_id": 4349,
+        "date": 1_767_225_600,
+        "chat": {"id": GROUP, "type": "supergroup", "title": "Forum", "is_forum": true},
+        "from": {"id": ADMIN, "is_bot": false, "first_name": "Admin"},
+        "forum_topic_created": {"name": "Bot testing", "icon_color": 7322096}
+    });
+    ctx.send(forum_cd).await;
+    let cd_reply = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        cd_reply.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Кулдауны команд"),
+        "forum topic root reply must not break /cooldown: {}",
+        cd_reply.fields["text"]
+    );
+
+    // 6. delete_on_leave on -> bot kicked/left redacts all chat texts automatically.
+    ctx.send(message(GROUP, 13, ADMIN, "/privacy delete_on_leave on"))
+        .await;
+    let leave_upd: teloxide::types::ChatMemberUpdated = serde_json::from_value(json!({
+        "chat": {"id": GROUP, "type": "supergroup", "title": "Group"},
+        "from": user(ADMIN),
+        "date": 1_767_225_700,
+        "old_chat_member": {"status": "member", "user": {"id": BOT_ID, "is_bot": true, "first_name": "Bot"}},
+        "new_chat_member": {"status": "left", "user": {"id": BOT_ID, "is_bot": true, "first_name": "Bot"}}
+    }))
+    .unwrap();
+    slovobot_pro::bot::handlers::handle_my_chat_member(
+        ctx.bot.clone(),
+        leave_upd,
+        ctx.state.clone(),
+    )
+    .await
+    .unwrap();
+    let texts_after_leave: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND text IS NOT NULL")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        texts_after_leave, 0,
+        "delete_on_leave must redact all texts"
+    );
+}
+
+#[tokio::test]
+async fn outbound_sender_isolates_sibling_chats_and_enforces_ia_daily_budget() {
+    const HOT: i64 = -100_880_910;
+    const SIBLING: i64 = -100_880_911;
+    const USER: i64 = 880_910;
+    let Some(mut ctx) = TestContext::new(&[HOT, SIBLING], &[USER]).await else {
+        return;
+    };
+
+    // Spawn a tiny mock OpenAI-compatible HTTP server: 1st request returns 500 (proving upstream
+    // errors refund the daily quota), requests 2 & 3 return 200 OK jokes, so request 4 hits limit.
+    let llm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let llm_addr = llm_listener.local_addr().unwrap();
+    let llm_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let llm_hits_bg = Arc::clone(&llm_hits);
+    let llm_task = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        while let Ok((mut sock, _)) = llm_listener.accept().await {
+            let hit = llm_hits_bg.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf).await;
+            let resp = if hit == 0 {
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+                    .to_owned()
+            } else {
+                let body = r#"{"choices":[{"message":{"content":"Шутка про тест"}}]}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+
+    // Configure mock LLM with daily_chat_limit = 2 and zero cooldown for fast budget verification.
+    let mut cfg = (*ctx.state.cfg).clone();
+    cfg.llm.base_url = format!("http://{llm_addr}/v1");
+    cfg.llm.api_key = "test-llm-key".to_owned();
+    cfg.llm.user_cooldown_secs = 0;
+    cfg.llm.daily_chat_limit = 2;
+    cfg.cooldowns.user_secs = 0;
+    cfg.cooldowns.global_secs = 0;
+    ctx.state.cfg = Arc::new(cfg);
+
+    // 1. Burst hot chat via send_nowait while sending /help in sibling chat.
+    ctx.mock.take_requests();
+    for i in 1..=10 {
+        ctx.send_nowait(message(HOT, i, USER, "/help")).await;
+    }
+    ctx.send(message(SIBLING, 1, USER, "/help")).await;
+    ctx.drain().await;
+
+    let reqs = ctx.mock.take_requests();
+    let sibling_replies = reqs
+        .iter()
+        .filter(|r| {
+            r.method.eq_ignore_ascii_case("sendMessage")
+                && r.fields["chat_id"].as_i64() == Some(SIBLING)
+        })
+        .count();
+    assert_eq!(sibling_replies, 1, "sibling chat must receive its reply");
+    assert_eq!(
+        ctx.state.outbound.queue_depth(),
+        0,
+        "outbound queue must drain cleanly to 0"
+    );
+
+    // 2. /ia daily per-chat budget:
+    //    - call #1 fails upstream (500) -> refunds quota
+    //    - calls #2 and #3 succeed -> consume budget (2/2)
+    //    - call #4 hits daily limit notice without calling upstream
+    ctx.mock.take_requests();
+    ctx.send(message(SIBLING, 2, USER, "/ia тест0")).await;
+    ctx.drain().await;
+    ctx.send(message(SIBLING, 3, USER, "/ia тест1")).await;
+    ctx.drain().await;
+    ctx.send(message(SIBLING, 4, USER, "/ia тест2")).await;
+    ctx.drain().await;
+    ctx.mock.take_requests();
+    ctx.send(message(SIBLING, 5, USER, "/ia тест3")).await;
+    ctx.drain().await;
+    let limited = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        limited.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Дневной лимит"),
+        "expected daily /ia budget message, got: {}",
+        limited.fields["text"]
+    );
+    assert_eq!(
+        llm_hits.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "1 failed + 2 succeeded upstream calls; 4th must be blocked locally"
+    );
+    llm_task.abort();
 }

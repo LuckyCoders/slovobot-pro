@@ -133,7 +133,7 @@ jobs:
           fi
           SSH_OPTS=(-i ~/.ssh/deploy_key -p "${VPS_PORT}" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts -o ConnectTimeout=15)
           # shellcheck disable=SC2029
-          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${VPS_DEPLOY_DIR}/deploy'"
+          ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "mkdir -p '${VPS_DEPLOY_DIR}/deploy' '${VPS_DEPLOY_DIR}/config' && if [ -f '${VPS_DEPLOY_DIR}/compose.prod.yml' ]; then cp '${VPS_DEPLOY_DIR}/compose.prod.yml' '${VPS_DEPLOY_DIR}/compose.prod.yml.prev'; fi"
           scp -i ~/.ssh/deploy_key -P "${VPS_PORT}" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
             compose.prod.yml "${VPS_USER}@${VPS_HOST}:${VPS_DEPLOY_DIR}/compose.prod.yml"
           scp -i ~/.ssh/deploy_key -P "${VPS_PORT}" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts \
@@ -153,7 +153,7 @@ jobs:
             printf '%s\n' "${GHCR_READ_TOKEN}" | ssh "${SSH_OPTS[@]}" "${VPS_USER}@${VPS_HOST}" "docker login ghcr.io -u '${GHCR_USER}' --password-stdin >/dev/null"
           fi
 
-      - name: Backup Postgres, deploy immutable digest, and verify /healthz
+      - name: Backup Postgres, deploy immutable digest, and verify /readyz
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
@@ -189,8 +189,11 @@ jobs:
             fi
           fi
 
-          # 2. Ensure Postgres is running and take a verified pre-deploy backup
+          # 2. Ensure Postgres is running, record highest pre-deploy migration version, and take backup
           SLOVOBOT_IMAGE="${IMAGE_REF}" docker compose -f compose.prod.yml up -d postgres </dev/null
+          PRE_MIGRATION_VER="$(docker compose -f compose.prod.yml exec -T postgres \
+            sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "SELECT COALESCE(MAX(version), 0) FROM _sqlx_migrations"' \
+            </dev/null 2>/dev/null | tr -d '[:space:]' || echo 0)"
           COMPOSE_FILE=compose.prod.yml ./deploy/backup-postgres.sh </dev/null
 
           # 3. Pull exact immutable image digest
@@ -200,16 +203,16 @@ jobs:
           SLOVOBOT_IMAGE="${IMAGE_REF}" docker compose -f compose.prod.yml stop bot </dev/null || true
           SLOVOBOT_IMAGE="${IMAGE_REF}" docker compose -f compose.prod.yml up -d --no-deps --remove-orphans bot </dev/null
 
-          # 5. Wait for loopback /healthz and confirm container stays running on the exact digest
+          # 5. Wait for loopback /readyz and confirm container stays running on the exact digest
           ok=0
           for _ in $(seq 1 15); do
-            if curl -fsS --max-time 3 http://127.0.0.1:9095/healthz >/dev/null 2>&1; then
+            if curl -fsS --max-time 3 http://127.0.0.1:9095/readyz >/dev/null 2>&1; then
               sleep 2
               BOT_CID="$(docker compose -f compose.prod.yml ps -q bot </dev/null 2>/dev/null || true)"
               if [ -n "${BOT_CID}" ] \
                 && [ "$(docker inspect --format '{{.State.Running}}' "${BOT_CID}" 2>/dev/null || true)" = "true" ] \
                 && [ "$(docker inspect --format '{{.Config.Image}}' "${BOT_CID}" 2>/dev/null || true)" = "${IMAGE_REF}" ] \
-                && curl -fsS --max-time 3 http://127.0.0.1:9095/healthz >/dev/null 2>&1; then
+                && curl -fsS --max-time 3 http://127.0.0.1:9095/readyz >/dev/null 2>&1; then
                 ok=1
                 break
               fi
@@ -218,12 +221,39 @@ jobs:
           done
 
           if [ "${ok}" -ne 1 ]; then
-            echo "ERROR: new container failed /healthz check; dumping recent logs" >&2
+            echo "ERROR: new container failed /readyz check; dumping recent logs" >&2
             docker compose -f compose.prod.yml logs --tail=80 bot </dev/null >&2 || true
             if [ -n "${PREV_IMAGE}" ]; then
               echo "Rolling back to ${PREV_IMAGE}" >&2
               SLOVOBOT_IMAGE="${PREV_IMAGE}" docker compose -f compose.prod.yml stop bot </dev/null || true
+              if [ -f compose.prod.yml.prev ]; then
+                mv compose.prod.yml.prev compose.prod.yml
+              fi
+              # Additive migrations applied by the failed release are idempotent (IF NOT EXISTS),
+              # so removing their _sqlx_migrations rows lets older binaries without ignore_missing
+              # start cleanly on rollback and lets the next upgrade re-apply them cleanly.
+              if [[ "${PRE_MIGRATION_VER:-0}" =~ ^[0-9]+$ ]] && [ "${PRE_MIGRATION_VER:-0}" -gt 0 ]; then
+                if ! docker compose -f compose.prod.yml exec -T postgres \
+                  sh -c "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -c \"DELETE FROM _sqlx_migrations WHERE version > ${PRE_MIGRATION_VER};\"" \
+                  </dev/null >&2; then
+                  echo "WARNING: failed to remove failed-release rows from _sqlx_migrations during rollback" >&2
+                fi
+              fi
               SLOVOBOT_IMAGE="${PREV_IMAGE}" docker compose -f compose.prod.yml up -d --no-deps bot </dev/null
+              rb_ok=0
+              for _ in $(seq 1 10); do
+                if curl -fsS --max-time 3 http://127.0.0.1:9095/healthz >/dev/null 2>&1; then
+                  rb_ok=1
+                  break
+                fi
+                sleep 3
+              done
+              if [ "${rb_ok}" -ne 1 ]; then
+                echo "CRITICAL: rollback container ${PREV_IMAGE} failed /healthz check" >&2
+                docker compose -f compose.prod.yml logs --tail=60 bot </dev/null >&2 || true
+              else
+                echo "Rollback verified healthy: ${PREV_IMAGE}" >&2
+              fi
             fi
             exit 1
           fi

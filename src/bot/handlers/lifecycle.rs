@@ -27,22 +27,11 @@ fn is_inactive_bot_status(status: &str) -> bool {
 }
 
 fn invalidate_chat_caches(state: &AppState, chat_id: i64) {
-    state.known_chats.invalidate(&chat_id);
-    state.rep_triggers.invalidate(&chat_id);
-    state.chat_cooldowns.invalidate(&chat_id);
-    state.command_cooldowns.clear_chat(chat_id);
-    state.rating_enabled.invalidate(&chat_id);
-    state.gif_enabled.invalidate(&chat_id);
-    state.toxic_holders.invalidate(&chat_id);
-    state.chat_ranks.invalidate(&chat_id);
+    state.chat_settings().invalidate_chat(chat_id);
 }
 
 fn chat_pack_lock(state: &AppState, chat_id: i64) -> Arc<tokio::sync::Mutex<()>> {
-    state
-        .pack_locks
-        .entry(chat_id)
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone()
+    state.quotes().chat_pack_lock(chat_id)
 }
 
 #[derive(Clone)]
@@ -80,6 +69,20 @@ async fn persist_bot_membership(state: &AppState, pending: &PendingBotMembership
             state.active_nofuck.insert(pair);
         }
     }
+    // `update_bot_chat_membership` returns `true` for every active/non-migrated chat (including
+    // retries of the same inactive status) and `false` only for retired pre-migration `old_chat_id`s.
+    if updated && is_inactive_bot_status(new_status) {
+        let privacy = archive::get_chat_privacy(pool, chat_id).await?;
+        if privacy.delete_archive_on_leave {
+            let cleared = archive::redact_chat_texts(pool, chat_id).await?;
+            info!(
+                target: super::LOG_TARGET,
+                chat_id,
+                cleared,
+                "redacted chat message archive on bot leave"
+            );
+        }
+    }
     state
         .pending_bot_memberships
         .remove_if(&chat_id, |_, entry| entry.seq == pending.seq);
@@ -98,6 +101,7 @@ pub async fn handle_my_chat_member(
     update: ChatMemberUpdated,
     state: AppState,
 ) -> ResponseResult<()> {
+    state.metrics.record_poll_ok();
     let seq = state.metrics.record_update(UpdateKind::MyChatMember);
     state.gif_cleanup.cancel_chat(update.chat.id);
     let span = super::update_span("my_chat_member", Some(&update.chat));
