@@ -515,7 +515,21 @@ pub async fn send_ephemeral_html(
     html: &str,
 ) -> AppResult<()> {
     let chunks = split_telegram_html(html, MAX_TELEGRAM_HTML_UTF16);
-    send_ephemeral_html_chunks(bot, state, chat_id, thread_id, reply_to, &chunks).await
+    send_ephemeral_html_chunks_inner(bot, state, chat_id, thread_id, reply_to, &chunks, true).await
+}
+
+/// Sends an ephemeral HTML reply without ever scheduling `reply_to` for trigger-command deletion
+/// (used when replying to the bot's own content, such as a `/q` quote sticker).
+pub async fn send_ephemeral_html_keep_parent(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: Option<MessageId>,
+    html: &str,
+) -> AppResult<()> {
+    let chunks = split_telegram_html(html, MAX_TELEGRAM_HTML_UTF16);
+    send_ephemeral_html_chunks_inner(bot, state, chat_id, thread_id, reply_to, &chunks, false).await
 }
 
 pub(super) async fn send_ephemeral_html_chunks(
@@ -525,6 +539,18 @@ pub(super) async fn send_ephemeral_html_chunks(
     thread_id: Option<ThreadId>,
     reply_to: Option<MessageId>,
     chunks: &[String],
+) -> AppResult<()> {
+    send_ephemeral_html_chunks_inner(bot, state, chat_id, thread_id, reply_to, chunks, true).await
+}
+
+async fn send_ephemeral_html_chunks_inner(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: Option<MessageId>,
+    chunks: &[String],
+    cleanup_reply_to_trigger: bool,
 ) -> AppResult<()> {
     for (idx, chunk) in chunks.iter().enumerate() {
         let sent = send_html_single(
@@ -544,7 +570,10 @@ pub(super) async fn send_ephemeral_html_chunks(
                 "could not schedule bot message cleanup"
             );
         }
-        if idx == 0 && (sent.chat.is_group() || sent.chat.is_supergroup()) {
+        if cleanup_reply_to_trigger
+            && idx == 0
+            && (sent.chat.is_group() || sent.chat.is_supergroup())
+        {
             let seconds = state
                 .chat_settings()
                 .auto_cleanup_secs(chat_id.0)

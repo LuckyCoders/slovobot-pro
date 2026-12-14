@@ -16,7 +16,7 @@ use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::bot::telegram::{
-    interactive_panel_cleanup_ttl, is_chat_admin, is_group_chat, send_ephemeral_html,
+    interactive_panel_cleanup_ttl, is_chat_admin, is_group_chat, send_ephemeral_html_keep_parent,
     send_png_document, send_png_photo, send_webp_sticker_with_markup,
 };
 use crate::bot::{AppBot, AppState};
@@ -239,7 +239,7 @@ pub async fn handle_quote_action_callback(
 
             let bubbles = rebuild_bubbles(bot, state, chat_id.0, &stored).await?;
             if bubbles.is_empty() {
-                send_ephemeral_html(
+                send_ephemeral_html_keep_parent(
                     bot,
                     state,
                     chat_id,
@@ -410,8 +410,15 @@ pub async fn handle_quote_action_callback(
                         escape_html(&pack_name),
                         escape_html(&pack_title),
                     );
-                    send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), &html)
-                        .await?;
+                    send_ephemeral_html_keep_parent(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        &html,
+                    )
+                    .await?;
                 }
                 Ok(SaveVoteOutcome::NoActivePack) => {
                     let _ =
@@ -420,7 +427,7 @@ pub async fn handle_quote_action_callback(
                         .edit_message_reply_markup(chat_id, msg.id)
                         .reply_markup(group_quote_keyboard(votes, false))
                         .await;
-                    send_ephemeral_html(
+                    send_ephemeral_html_keep_parent(
                         bot,
                         state,
                         chat_id,
@@ -441,8 +448,15 @@ pub async fn handle_quote_action_callback(
                         "Пак «{}» заполнен (120/120). Админ может создать новый через /qpack.",
                         escape_html(&pack_title)
                     );
-                    send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), &html)
-                        .await?;
+                    send_ephemeral_html_keep_parent(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        &html,
+                    )
+                    .await?;
                 }
                 Err(err) => {
                     let _ =
@@ -452,7 +466,7 @@ pub async fn handle_quote_action_callback(
                         .reply_markup(group_quote_keyboard(votes, false))
                         .await;
                     warn!(chat_id = chat_id.0, error = %err, "failed saving voted quote to pack");
-                    send_ephemeral_html(
+                    send_ephemeral_html_keep_parent(
                         bot,
                         state,
                         chat_id,

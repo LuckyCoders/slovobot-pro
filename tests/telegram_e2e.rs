@@ -4787,11 +4787,16 @@ async fn v1_5_wave4_quote_actions_voting_and_stats_tabs() {
         .to_owned();
     assert!(dup_toast.contains("уже голосовали (1/5)"), "{dup_toast}");
 
-    // Admin 1-tap saves immediately into active pack
+    // Admin 1-tap saves immediately into active pack.
+    // Even with auto_cleanup_secs > 0 and delete_trigger_commands = true, the confirmation
+    // reply must NOT schedule the bot's own quote sticker (500) for deletion.
+    ctx.state.auto_cleanup_secs.insert(GROUP, 1);
     ctx.mock.take_requests();
     ctx.mock
         .set_response("getChatMember", member(ADMIN, "administrator"));
     ctx.mock.set_response("addStickerToSet", json!(true));
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 501, BOT_ID, "Added"));
     ctx.mock.set_response(
         "getStickerSet",
         json!({
@@ -4807,6 +4812,17 @@ async fn v1_5_wave4_quote_actions_voting_and_stats_tabs() {
     let saved_kb =
         only_request(&ctx.mock, "editMessageReplyMarkup").fields["reply_markup"].to_string();
     assert!(saved_kb.contains("qt:done"), "{saved_kb}");
+    assert_eq!(
+        cleanup_ttl(ctx.pool(), GROUP, 501).await,
+        Some(1),
+        "confirmation notice should still be auto-cleaned"
+    );
+    assert_eq!(
+        cleanup_ttl(ctx.pool(), GROUP, 500).await,
+        None,
+        "quote sticker must NEVER be scheduled for trigger deletion"
+    );
+    ctx.state.auto_cleanup_secs.insert(GROUP, 0);
 
     // 3. /stat shows period tabs & switches to Top Members via st:7d:mb; empty chat shows honest empty state
     ctx.mock.take_requests();
