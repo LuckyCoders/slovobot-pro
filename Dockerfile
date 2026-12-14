@@ -43,9 +43,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=slovobot-musl-target-${TARGETARCH},target=/build/target,sharing=locked \
     TARGET_TRIPLE="$(uname -m)-unknown-linux-musl" \
-    && mkdir -p src migrations \
+    && mkdir -p src migrations tests \
     && printf 'fn main() {}\n' > src/main.rs \
     && printf '' > src/lib.rs \
+    && touch tests/postgres_integration.rs tests/quote_renderer.rs tests/telegram_e2e.rs \
     && CC=musl-gcc \
        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
        CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc \
