@@ -129,15 +129,13 @@ async fn run_command(
                 return Ok(());
             }
             if is_group {
-                state.outbound.enqueue_collapsible_html(
+                state.outbound.enqueue_html(
                     bot,
                     state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
                     state.cfg.messages.group_help.as_str(),
-                    None,
-                    collapse_thresholds(state),
                 );
             } else {
                 state.outbound.enqueue_html(

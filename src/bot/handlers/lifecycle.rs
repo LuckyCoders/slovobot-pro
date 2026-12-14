@@ -5,7 +5,7 @@ use teloxide::prelude::*;
 use teloxide::types::{ChatMemberKind, ChatMemberUpdated};
 use tracing::{Instrument, info, warn};
 
-use crate::bot::telegram::{chat_type_str, is_forum_chat};
+use crate::bot::telegram::{chat_type_str, is_forum_chat, is_group_chat};
 use crate::bot::{AppBot, AppState};
 use crate::db::archive;
 use crate::db::nofuck;
@@ -97,7 +97,7 @@ async fn persist_bot_membership(state: &AppState, pending: &PendingBotMembership
 }
 
 pub async fn handle_my_chat_member(
-    _bot: AppBot,
+    bot: AppBot,
     update: ChatMemberUpdated,
     state: AppState,
 ) -> ResponseResult<()> {
@@ -105,12 +105,13 @@ pub async fn handle_my_chat_member(
     let seq = state.metrics.record_update(UpdateKind::MyChatMember);
     state.gif_cleanup.cancel_chat(update.chat.id);
     let span = super::update_span("my_chat_member", Some(&update.chat));
-    process_my_chat_member(update, state, seq)
+    process_my_chat_member(bot, update, state, seq)
         .instrument(span)
         .await
 }
 
 async fn process_my_chat_member(
+    bot: AppBot,
     update: ChatMemberUpdated,
     state: AppState,
     seq: u64,
@@ -130,6 +131,11 @@ async fn process_my_chat_member(
     let (old_status, _) = classify_bot_membership(&update.old_chat_member.kind);
     let (new_status, _) = classify_bot_membership(&update.new_chat_member.kind);
     let inactive = is_inactive_bot_status(new_status);
+    // Introduce the bot only when it genuinely joins a group (was absent, now present),
+    // never on promotion/demotion of an already active bot.
+    let welcome_target =
+        (!inactive && is_inactive_bot_status(old_status) && is_group_chat(&update.chat))
+            .then_some(update.chat.id);
     let reload_nofuck = !inactive
         && (is_inactive_bot_status(old_status)
             || state
@@ -145,7 +151,19 @@ async fn process_my_chat_member(
     let mut last_error = None;
     for delay in [Some(1), Some(2), Some(4), Some(8), None] {
         match retry_bot_membership_with_lock(&state, chat_id, Some(seq)).await {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                if let Some(welcome_chat) = welcome_target {
+                    state.outbound.enqueue_html(
+                        &bot,
+                        &state,
+                        welcome_chat,
+                        None,
+                        None,
+                        state.cfg.messages.group_welcome.as_str(),
+                    );
+                }
+                return Ok(());
+            }
             Err(err) => {
                 warn!(
                     target: super::LOG_TARGET,

@@ -898,6 +898,26 @@ async fn bot_membership_evicts_and_reloads_active_challenges() {
         }
         previous = next;
     }
+
+    // The bot introduces itself exactly when it (re)joins: left->member and kicked->member,
+    // but never on member->administrator promotion or on leaving.
+    ctx.drain().await;
+    let welcomes: Vec<_> = ctx
+        .mock
+        .take_requests()
+        .into_iter()
+        .filter(|r| {
+            r.method.eq_ignore_ascii_case("sendMessage")
+                && r.fields["chat_id"].as_i64() == Some(GROUP)
+                && r.fields["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Я Словобот Про"))
+        })
+        .collect();
+    assert_eq!(welcomes.len(), 2, "welcome must be sent on each join only");
+    let text = welcomes[0].fields["text"].as_str().unwrap();
+    assert!(text.contains("github.com/websanya/slovobot-pro"));
+    assert!(!text.contains('\u{0451}') && !text.contains('\u{2014}'));
 }
 
 fn is_webp(bytes: &[u8]) -> bool {
@@ -2963,11 +2983,15 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
     ctx.send(message(GROUP, 21, USER_B, "/help")).await;
     let help_msg = only_request(&ctx.mock, "sendMessage");
     assert!(
-        help_msg.fields["text"]
+        help_msg.fields["text"].as_str().unwrap().contains("/stat"),
+        "group /help must show the command list"
+    );
+    assert!(
+        !help_msg.fields["text"]
             .as_str()
             .unwrap()
-            .contains("<blockquote expandable>"),
-        "group /help should collapse into expandable blockquote"
+            .contains("<blockquote"),
+        "group /help must not collapse into a blockquote"
     );
     ctx.mock.take_requests();
     let mut spam = message(GROUP, 22, USER_B, "/help");
