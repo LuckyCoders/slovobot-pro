@@ -1,9 +1,11 @@
 mod chrome;
 mod daily_badge;
 mod special_cards;
+mod stat_card;
 mod text;
 
 pub use daily_badge::paint_daily_badge;
+pub use stat_card::paint_stat_card;
 pub use text::build_utf16_offset_map;
 
 use std::collections::HashMap;
@@ -166,29 +168,29 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
     let mut lease = WorkerLease::acquire();
     let (font_system, swash_cache) = lease.parts_mut();
 
-    let canvas_pad = (14.0 * s).round();
-    let avatar_size = (42.0 * s).round();
-    let avatar_gap = (10.0 * s).round();
-    let bubble_pad_x = (14.0 * s).round();
-    let bubble_pad_y = (10.0 * s).round();
+    let canvas_pad = (6.0 * s).round();
+    let avatar_size = (40.0 * s).round();
+    let avatar_gap = (9.0 * s).round();
+    let bubble_pad_x = (12.0 * s).round();
+    let bubble_pad_y = (6.0 * s).round();
     let max_bubble_w = (368.0 * s).round();
     let min_bubble_w = (128.0 * s).round();
     let max_content_w = max_bubble_w - 2.0 * bubble_pad_x;
-    let group_gap_same = (5.0 * s).round();
-    let group_gap_diff = (12.0 * s).round();
+    let group_gap_same = (3.0 * s).round();
+    let group_gap_diff = (7.0 * s).round();
 
     let topic_font_size = 11.5 * s;
-    let topic_line_h = 16.0 * s;
+    let topic_line_h = 14.0 * s;
     let header_font_size = 14.5 * s;
-    let header_line_h = 20.0 * s;
+    let header_line_h = 17.5 * s;
     let badge_font_size = 11.5 * s;
-    let badge_line_h = 16.0 * s;
+    let badge_line_h = 14.5 * s;
     let body_font_size = 15.0 * s;
-    let body_line_h = 21.5 * s;
+    let body_line_h = 18.5 * s;
     let reply_font_size = 13.0 * s;
-    let reply_line_h = 17.5 * s;
+    let reply_line_h = 15.5 * s;
     let meta_font_size = 12.0 * s;
-    let meta_line_h = 16.5 * s;
+    let meta_line_h = 15.5 * s;
 
     let mut prepared: Vec<PreparedBubble<'_>> = Vec::with_capacity(job.messages.len());
     let mut cur_y = canvas_pad;
@@ -315,7 +317,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             tb.shape_until_scroll(font_system, false);
             let tw = (measure_buffer_width(&tb) + 14.0 * s).min(max_content_w);
             content_w = content_w.max(tw);
-            content_h += topic_line_h + 7.0 * s;
+            content_h += topic_line_h + 4.0 * s;
             (Some(tb), tw)
         } else {
             (None, 0.0)
@@ -372,7 +374,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             let nw = measure_buffer_width(&hb);
             let row_w = nw + if bw > 0.0 { 10.0 * s + bw } else { 0.0 };
             content_w = content_w.max(row_w);
-            content_h += header_line_h + 3.0 * s;
+            content_h += header_line_h + 1.5 * s;
             (Some(hb), badge_buf, bw)
         } else {
             (None, None, 0.0)
@@ -418,9 +420,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             rt.shape_until_scroll(font_system, false);
 
             let rw = measure_buffer_width(&ra).max(measure_buffer_width(&rt)) + 20.0 * s;
-            let rh = reply_line_h * 2.0 + 10.0 * s;
+            let rh = reply_line_h * 2.0 + 7.0 * s;
             content_w = content_w.max(rw.min(max_content_w));
-            content_h += rh + 6.0 * s;
+            content_h += rh + 4.0 * s;
             (Some(ra), Some(rt), rh)
         } else {
             (None, None, 0.0)
@@ -449,9 +451,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             content_w = content_w.max(aw);
             content_h += ah
                 + if !msg.text.is_empty() || msg.quoted_fragment.is_some() {
-                    8.0 * s
+                    5.0 * s
                 } else {
-                    2.0 * s
+                    1.0 * s
                 };
             (Some(pm), ov_buf, ah)
         } else {
@@ -489,9 +491,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             content_w = content_w.max(mw as f32);
             content_h += mh as f32
                 + if !msg.text.is_empty() || msg.quoted_fragment.is_some() {
-                    8.0 * s
+                    5.0 * s
                 } else {
-                    2.0 * s
+                    1.0 * s
                 };
             (Some(resized), mh as f32)
         } else {
@@ -528,9 +530,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             content_w = content_w.max(sw);
             content_h += sh
                 + if !msg.text.is_empty() || msg.quoted_fragment.is_some() {
-                    8.0 * s
+                    5.0 * s
                 } else {
-                    2.0 * s
+                    1.0 * s
                 };
             (Some(prepared_spec), sh)
         } else {
@@ -566,9 +568,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
 
             let qw = measure_buffer_width(&qb) + 28.0 * s;
             let lines = qb.layout_runs().count().max(1);
-            let qh = lines as f32 * body_line_h + 14.0 * s;
+            let qh = lines as f32 * body_line_h + 9.0 * s;
             content_w = content_w.max(qw.min(max_content_w));
-            content_h += qh + if !msg.text.is_empty() { 6.0 * s } else { 0.0 };
+            content_h += qh + if !msg.text.is_empty() { 4.0 * s } else { 0.0 };
             (Some(qb), qh)
         } else {
             (None, 0.0)
@@ -816,7 +818,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                 &pb.inline_assets,
                 &mut emoji_pixmap_cache,
             );
-            cy += topic_line_h + 7.0 * s;
+            cy += topic_line_h + 4.0 * s;
         }
 
         // 3b. Author header & role badge pill
@@ -872,7 +874,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                 );
             }
 
-            cy += header_line_h + 3.0 * s;
+            cy += header_line_h + 1.5 * s;
         }
 
         // 3c. Reply preview bar
@@ -907,7 +909,7 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                 swash_cache,
                 ra,
                 cx + 10.0 * s,
-                cy + 4.0 * s,
+                cy + 3.0 * s,
                 s,
                 &[],
                 &mut emoji_pixmap_cache,
@@ -918,12 +920,12 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                 swash_cache,
                 rt,
                 cx + 10.0 * s,
-                cy + 4.0 * s + reply_line_h,
+                cy + 3.0 * s + reply_line_h,
                 s,
                 &pb.inline_assets,
                 &mut emoji_pixmap_cache,
             );
-            cy += box_h + 6.0 * s;
+            cy += box_h + 4.0 * s;
         }
 
         // 3d. Album collage grid
@@ -954,9 +956,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             }
             cy += pb.album_h
                 + if pb.body_buf.is_some() || pb.partial_quote_buf.is_some() {
-                    8.0 * s
+                    5.0 * s
                 } else {
-                    2.0 * s
+                    1.0 * s
                 };
         }
 
@@ -992,9 +994,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             }
             cy += pb.media_h
                 + if pb.body_buf.is_some() || pb.partial_quote_buf.is_some() {
-                    8.0 * s
+                    5.0 * s
                 } else {
-                    2.0 * s
+                    1.0 * s
                 };
         }
 
@@ -1017,9 +1019,9 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
             );
             cy += pb.special_h
                 + if pb.body_buf.is_some() || pb.partial_quote_buf.is_some() {
-                    8.0 * s
+                    5.0 * s
                 } else {
-                    2.0 * s
+                    1.0 * s
                 };
         }
 
@@ -1075,12 +1077,12 @@ pub fn paint_quote(job: &QuoteRenderJob) -> AppResult<RgbaImage> {
                 swash_cache,
                 qb,
                 cx + 12.0 * s,
-                cy + 7.0 * s,
+                cy + 4.5 * s,
                 s,
                 &pb.inline_assets,
                 &mut emoji_pixmap_cache,
             );
-            cy += box_h + 6.0 * s;
+            cy += box_h + 4.0 * s;
         }
 
         // 3h. Message body (3-pass rich text + inline Twemoji & CustomEmoji)

@@ -78,6 +78,12 @@ pub enum PardonOutcome {
     NothingToPardon,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopChallengeOutcome {
+    Stopped { streak_secs: i64, best_secs: i64 },
+    NotActive,
+}
+
 const MAX_PARDON_WINDOW_SECS: i64 = 48 * 3600;
 
 pub async fn start_or_status(
@@ -150,6 +156,55 @@ pub async fn start_or_status(
     Ok(ChallengeStartOutcome::Started {
         best_secs: 0,
         attempts: 1,
+    })
+}
+
+pub async fn stop_challenge(
+    pool: &PgPool,
+    chat_id: i64,
+    user_id: i64,
+    now: DateTime<Utc>,
+) -> AppResult<StopChallengeOutcome> {
+    let mut tx = pool.begin().await?;
+    let existing = sqlx::query_as::<_, NofuckRow>(
+        r#"
+        SELECT chat_id, user_id, active, started_at, best_secs, attempts, violations
+        FROM nofuck_challenges
+        WHERE chat_id = $1 AND user_id = $2
+        FOR UPDATE
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let Some(row) = existing.filter(|r| r.active) else {
+        tx.rollback().await?;
+        return Ok(StopChallengeOutcome::NotActive);
+    };
+    let streak_secs = row
+        .started_at
+        .map(|s| (now - s).num_seconds().max(0))
+        .unwrap_or(0);
+    let best_secs = row.best_secs.max(streak_secs);
+    sqlx::query(
+        r#"
+        UPDATE nofuck_challenges
+        SET active = FALSE, started_at = NULL, best_secs = $3, updated_at = $4
+        WHERE chat_id = $1 AND user_id = $2
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .bind(best_secs)
+    .bind(now)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(StopChallengeOutcome::Stopped {
+        streak_secs,
+        best_secs,
     })
 }
 

@@ -1,5 +1,5 @@
 {
-  "version": "1.4.4",
+  "version": "1.5.0",
   "modules": [
     {
       "id": "stats",
@@ -116,11 +116,7 @@
           "admin_only": false
         },
         {
-          "name": "pidor_stats",
-          "admin_only": false
-        },
-        {
-          "name": "human_stats",
+          "name": "day_stats",
           "admin_only": false
         },
         {
@@ -144,7 +140,7 @@
           "admin_only": false
         },
         {
-          "name": "nofuck_challenge",
+          "name": "nomat",
           "admin_only": false
         },
         {
@@ -152,7 +148,7 @@
           "admin_only": true
         },
         {
-          "name": "nofuck_pardon",
+          "name": "pardon",
           "admin_only": true
         }
       ]
@@ -180,19 +176,11 @@
           "admin_only": false
         },
         {
-          "name": "gfi",
-          "admin_only": false
-        },
-        {
           "name": "gif_off",
           "admin_only": true
         },
         {
-          "name": "sfi",
-          "admin_only": false
-        },
-        {
-          "name": "sif",
+          "name": "sticker",
           "admin_only": false
         }
       ]
@@ -216,11 +204,7 @@
           "admin_only": false
         },
         {
-          "name": "commands",
-          "admin_only": false
-        },
-        {
-          "name": "service",
+          "name": "settings",
           "admin_only": true
         },
         {
@@ -245,10 +229,6 @@
         },
         {
           "name": "forget_me",
-          "admin_only": false
-        },
-        {
-          "name": "about",
           "admin_only": false
         },
         {

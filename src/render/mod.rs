@@ -1,19 +1,32 @@
+#[cfg(feature = "renderer")]
 pub mod assets;
+#[cfg(feature = "renderer")]
 pub mod cards;
+#[cfg(feature = "renderer")]
 pub mod encode;
+#[cfg(feature = "renderer")]
 pub mod painter;
+#[cfg(feature = "renderer")]
 pub mod smart_crop;
 
+#[cfg(feature = "renderer")]
 use std::collections::HashMap;
+#[cfg(feature = "renderer")]
 use std::sync::Arc;
 
+#[cfg(feature = "renderer")]
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "renderer")]
 use tokio::sync::Semaphore;
+#[cfg(feature = "renderer")]
 use tracing::{Instrument, Span, field, info_span};
 
+#[cfg(feature = "renderer")]
 use crate::error::{AppError, AppResult};
+#[cfg(feature = "renderer")]
 use crate::features::daily_games::DailyGameKind;
+#[cfg(feature = "renderer")]
 use crate::observability::record_span_error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -96,6 +109,7 @@ impl PartialQuoteMode {
     }
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuoteOutputFormat {
     WebpSticker {
@@ -194,6 +208,7 @@ pub enum QuoteSpecialCard {
     },
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone)]
 pub struct QuoteReplyPreview {
     pub author_id: i64,
@@ -201,12 +216,14 @@ pub struct QuoteReplyPreview {
     pub snippet: String,
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone)]
 pub struct QuotedFragment {
     pub text: String,
     pub entities: Vec<QuoteEntity>,
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone)]
 pub struct QuoteBubbleInput {
     pub sender_id: i64,
@@ -224,6 +241,25 @@ pub struct QuoteBubbleInput {
     pub custom_emojis: HashMap<String, Arc<RgbaImage>>,
 }
 
+#[cfg(feature = "renderer")]
+#[derive(Debug, Clone)]
+pub struct StatCardInput {
+    pub user_id: i64,
+    pub display_name: String,
+    pub subtitle: String,
+    pub avatar_rgba: Option<Arc<RgbaImage>>,
+    pub metric_1_label: String,
+    pub metric_1_value: String,
+    pub metric_2_label: String,
+    pub metric_2_value: String,
+    pub metric_3_label: String,
+    pub metric_3_value: String,
+    pub metric_4_label: String,
+    pub metric_4_value: String,
+    pub top_words: Vec<String>,
+}
+
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone)]
 pub struct DailyBadgeInput {
     pub game_kind: DailyGameKind,
@@ -237,6 +273,7 @@ pub struct DailyBadgeInput {
     pub twemoji_map: HashMap<String, Arc<RgbaImage>>,
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone)]
 pub struct QuoteRenderJob {
     pub messages: Vec<QuoteBubbleInput>,
@@ -249,6 +286,7 @@ pub struct QuoteRenderJob {
     pub twemoji_map: HashMap<String, Arc<RgbaImage>>,
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Debug, Clone)]
 pub struct RenderedQuote {
     pub bytes: Vec<u8>,
@@ -257,12 +295,15 @@ pub struct RenderedQuote {
     pub format: QuoteOutputFormat,
 }
 
+#[cfg(feature = "renderer")]
 #[derive(Clone)]
 pub struct QuoteRenderer {
     semaphore: Arc<Semaphore>,
+    #[cfg_attr(not(feature = "quotes"), allow(dead_code))]
     admission: Arc<Semaphore>,
 }
 
+#[cfg(feature = "renderer")]
 impl QuoteRenderer {
     pub fn new(max_workers: usize) -> Self {
         let workers = max_workers.max(1);
@@ -272,12 +313,14 @@ impl QuoteRenderer {
         }
     }
 
+    #[cfg_attr(not(feature = "quotes"), allow(dead_code))]
     pub(crate) fn try_admit(
         &self,
     ) -> Result<tokio::sync::SemaphorePermit<'_>, tokio::sync::TryAcquireError> {
         self.admission.try_acquire()
     }
 
+    #[cfg_attr(not(feature = "quotes"), allow(dead_code))]
     pub(crate) async fn admit(
         &self,
     ) -> Result<tokio::sync::SemaphorePermit<'_>, tokio::sync::AcquireError> {
@@ -350,14 +393,45 @@ impl QuoteRenderer {
         .await
         .map_err(|err| AppError::Render(format!("badge render worker panicked: {err}")))?
     }
+
+    /// Render a compact dark-glass PNG stat card for `/me` inside the same bounded
+    /// render worker semaphore as `/q`.
+    #[cfg_attr(not(feature = "stats"), allow(dead_code))]
+    pub async fn render_stat_card(&self, input: StatCardInput) -> AppResult<Vec<u8>> {
+        let permit = self
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|err| AppError::Render(format!("render semaphore closed: {err}")))?;
+        let span = info_span!(
+            "stat_card.render",
+            otel.kind = "internal",
+            error.kind = field::Empty,
+        );
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            span.in_scope(|| render_stat_card_sync(&input))
+        })
+        .await
+        .map_err(|err| AppError::Render(format!("stat card render worker panicked: {err}")))?
+    }
 }
 
+#[cfg(feature = "renderer")]
+pub fn render_stat_card_sync(input: &StatCardInput) -> AppResult<Vec<u8>> {
+    let rgba = painter::paint_stat_card(input)?;
+    encode::encode_png(&rgba)
+}
+
+#[cfg(feature = "renderer")]
 pub fn render_daily_badge_sync(input: &DailyBadgeInput) -> AppResult<Vec<u8>> {
     let rgba = painter::paint_daily_badge(input)?;
     let (bytes, _, _) = encode::encode_webp_sticker(&rgba, true, input.avatar_rgba.is_some())?;
     Ok(bytes)
 }
 
+#[cfg(feature = "renderer")]
 pub fn render_sync(job: &QuoteRenderJob) -> AppResult<RenderedQuote> {
     if job.messages.is_empty() {
         return Err(AppError::Render(

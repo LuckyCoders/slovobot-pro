@@ -1,22 +1,62 @@
 use crate::db::archive::ArchivedMessage;
-use crate::db::stats::{ChatStatSummary, UserChatStatSummary, UserGlobalStatSummary, WordCount};
+use crate::db::stats::{
+    ChatStatSummary, ChatTopMember, StatsPeriod, UserChatStatSummary, UserGlobalStatSummary,
+    WordCount,
+};
 use crate::features::text::{capitalize_first, escape_html, format_number, plural_ru};
 
 pub fn format_chat_stat(stat: &ChatStatSummary) -> String {
-    let days_word = plural_ru(stat.tracking_days, "день", "дня", "дней");
+    format_chat_stat_for_period(stat, StatsPeriod::All)
+}
+
+pub fn format_chat_stat_for_period(stat: &ChatStatSummary, period: StatsPeriod) -> String {
+    if stat.total_messages == 0 {
+        if period == StatsPeriod::All {
+            let since_str = stat
+                .first_seen
+                .map(|ts| ts.format("%d.%m.%Y").to_string())
+                .unwrap_or_else(|| "сегодня".to_owned());
+            return format!(
+                "<b>{}</b>\n\n\
+                 Статистика пока пуста (считаю с {}).\n\
+                 Напишите пару сообщений и загляните снова.",
+                escape_html(&stat.title),
+                since_str,
+            );
+        }
+        return format!(
+            "<b>{}</b> ({})\n\n\
+             За этот период сообщений пока нет.",
+            escape_html(&stat.title),
+            period.label(),
+        );
+    }
+
+    let footer = if period == StatsPeriod::All {
+        let days_word = plural_ru(stat.tracking_days, "день", "дня", "дней");
+        format!(
+            "\n\nЧат занимает {} место в рейтинге активности.\n\n\
+             Статистика за {} {}.\n\n\
+             #статистикаЧатаСловоБот",
+            stat.activity_rank, stat.tracking_days, days_word,
+        )
+    } else {
+        format!("\n\nПериод: {}.\n#статистикаЧатаСловоБот", period.label())
+    };
+    let header = if period == StatsPeriod::All {
+        format!("<b>{}</b>", escape_html(&stat.title))
+    } else {
+        format!("<b>{}</b> ({})", escape_html(&stat.title), period.label())
+    };
     format!(
-        "<b>{}</b>\n\n\
+        "{header}\n\n\
          💬 Сообщений: {}\n\
          ✳️ Стикеров: {}\n\
          🌟 GIF: {}\n\
          🎥 Видео: {}\n\
          📸 Изображений: {}\n\
          🎙 Голосовых: {}\n\
-         📎 Файлов: {}\n\n\
-         Чат занимает {} место в рейтинге активности.\n\n\
-         Статистика за {} {}.\n\n\
-         #статистикаЧатаСловоБот",
-        escape_html(&stat.title),
+         📎 Файлов: {}{footer}",
         format_number(stat.total_messages),
         format_number(stat.stickers),
         format_number(stat.gifs),
@@ -24,10 +64,39 @@ pub fn format_chat_stat(stat: &ChatStatSummary) -> String {
         format_number(stat.photos),
         format_number(stat.voices),
         format_number(stat.files),
-        stat.activity_rank,
-        stat.tracking_days,
-        days_word,
     )
+}
+
+pub fn format_chat_top_members(
+    title: &str,
+    period: StatsPeriod,
+    members: &[ChatTopMember],
+) -> String {
+    if members.is_empty() {
+        return format!(
+            "<b>👥 Топ участников: {}</b> ({})\n\n\
+             За этот период пока нет учтенных сообщений.",
+            escape_html(title),
+            period.label(),
+        );
+    }
+    let mut out = format!(
+        "<b>👥 Топ участников: {}</b> ({})\n\n",
+        escape_html(title),
+        period.label()
+    );
+    for (idx, m) in members.iter().enumerate() {
+        let prefix = medal_prefix(idx + 1);
+        let name = m.display_name.replace('@', "＠");
+        out.push_str(&format!(
+            "{prefix}{}. {} ({} {})\n",
+            idx + 1,
+            escape_html(&name),
+            format_number(m.msg_count),
+            plural_ru(m.msg_count, "сообщение", "сообщения", "сообщений"),
+        ));
+    }
+    out
 }
 
 pub fn format_user_chat_me(
@@ -142,10 +211,30 @@ pub fn format_user_dm_me(mention: &str, stat: &UserGlobalStatSummary) -> String 
 }
 
 pub fn format_top_words(title: &str, words: &[WordCount]) -> String {
+    format_top_words_for_period(title, StatsPeriod::All, words, true)
+}
+
+pub fn format_top_words_for_period(
+    title: &str,
+    period: StatsPeriod,
+    words: &[WordCount],
+    archive_texts: bool,
+) -> String {
+    let heading = if period == StatsPeriod::All {
+        format!("<b>{}</b>", escape_html(title))
+    } else {
+        format!("<b>{}</b> ({})", escape_html(title), period.label())
+    };
     if words.is_empty() {
-        return "Пока недостаточно данных для топа слов.".to_owned();
+        if period != StatsPeriod::All && !archive_texts {
+            return format!(
+                "{heading}\n\n\
+                 Архив текстов в этом чате выключен, поэтому топ слов доступен только за все время."
+            );
+        }
+        return format!("{heading}\n\nПока недостаточно данных для топа слов.");
     }
-    let mut out = format!("<b>{}</b>\n\n", escape_html(title));
+    let mut out = format!("{heading}\n\n");
     for (idx, w) in words.iter().enumerate() {
         let prefix = medal_prefix(idx + 1);
         out.push_str(&format!(
@@ -185,7 +274,7 @@ fn medal_prefix(rank: usize) -> &'static str {
     }
 }
 
-fn favorite_media_label(stat: &UserChatStatSummary) -> &'static str {
+pub fn favorite_media_label(stat: &UserChatStatSummary) -> &'static str {
     let options = [
         (stat.photos, "Изображения 📸"),
         (stat.stickers, "Стикеры ✳️"),

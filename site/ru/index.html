@@ -39,9 +39,9 @@
   <meta name="twitter:description" content="Бесплатный Telegram-бот для групп. Статистика, репутация, цитаты-стикеры, игры дня, автоочистка чата и настройки приватности.">
   <meta name="twitter:image" content="https://websanya.github.io/slovobot-pro/og-image-ru.png">
   <meta name="twitter:image:alt" content="Словобот, открытый Telegram-бот для групповых чатов с примерами стикеров игр дня">
-  <link rel="preload" as="image" href="../assets/img/sticker-pidor.webp" fetchpriority="high">
+  <link rel="preload" as="image" href="../assets/img/sticker-quote.webp" fetchpriority="high">
   <link rel="stylesheet" href="../styles.css">
-  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117","url":"https://websanya.ru/","name":"Александр Гончаров","alternateName":["websanya","Alexander Goncharov","Вебсаня"],"sameAs":["https://github.com/websanya","https://t.me/websanya","https://habr.com/ru/users/websanya/","https://contacts.usetech.ru/websanya/"]},{"@type":"WebPage","@id":"https://websanya.github.io/slovobot-pro/ru/#webpage","url":"https://websanya.github.io/slovobot-pro/ru/","name":"Словобот, бесплатный Telegram-бот для групповых чатов","description":"Бесплатный Telegram-бот для групп. Статистика, репутация, цитаты-стикеры, игры дня, автоочистка чата и настройки приватности.","inLanguage":"ru","isPartOf":{"@id":"https://websanya.github.io/#website"},"about":{"@id":"https://websanya.github.io/slovobot-pro/ru/#software"},"mainEntity":{"@id":"https://websanya.github.io/slovobot-pro/ru/#software"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://websanya.github.io/slovobot-pro/og-image-ru.png","width":1200,"height":630},"datePublished":"2026-12-06","dateModified":"2026-12-14","relatedLink":["https://websanya.github.io/muos-observer/ru/","https://websanya.ru/"],"breadcrumb":{"@id":"https://websanya.github.io/slovobot-pro/ru/#breadcrumb"}},{"@type":"BreadcrumbList","@id":"https://websanya.github.io/slovobot-pro/ru/#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"OSS-проекты websanya","item":"https://websanya.github.io/"},{"@type":"ListItem","position":2,"name":"Словобот","item":"https://websanya.github.io/slovobot-pro/ru/"}]},{"@type":["SoftwareApplication","SoftwareSourceCode"],"@id":"https://websanya.github.io/slovobot-pro/ru/#software","name":"Словобот","alternateName":"slovobot-pro","description":"Бесплатный Telegram-бот для групп. Статистика, репутация, цитаты-стикеры, игры дня, автоочистка чата и настройки приватности.","url":"https://websanya.github.io/slovobot-pro/ru/","sameAs":"https://github.com/websanya/slovobot-pro","inLanguage":"ru","applicationCategory":"CommunicationApplication","operatingSystem":"Linux, Docker","programmingLanguage":"Rust","codeRepository":"https://github.com/websanya/slovobot-pro","softwareVersion":"1.4.4","datePublished":"2026-12-06","dateModified":"2026-12-14","license":"https://github.com/websanya/slovobot-pro/blob/main/LICENSE","downloadUrl":"https://github.com/websanya/slovobot-pro/releases/tag/v1.4.4","installUrl":"https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages","softwareRequirements":"Docker Compose и PostgreSQL 18 или новее для своего сервера, либо любая группа Telegram для публичного бота","softwareHelp":{"@type":"CreativeWork","url":"https://github.com/websanya/slovobot-pro/blob/main/docs/USER_GUIDE.md","inLanguage":"ru"},"featureList":["Статистика: /stat, /me и /top показывают активность и частые слова.","Репутация: Оценки сообщений, реакции и рейтинг участников.","Цитаты и стикеры: Цитаты из сообщений, стикеры и паки чата.","Игры дня: Ежедневные розыгрыши и рекорды участников.","Челленджи: Корона токсика и серии «Без мата».","Анекдоты и мемы: Анекдоты, гифки и стикеры для голосования.","Бот и приватность: Справка, настройки данных, автоочистка и релизы."],"screenshot":["https://websanya.github.io/slovobot-pro/assets/img/sticker-pidor.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-human.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-combo.webp"],"author":{"@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}},{"@type":"FAQPage","@id":"https://websanya.github.io/slovobot-pro/ru/#faq","inLanguage":"ru","mainEntity":[{"@type":"Question","name":"Зачем боту права администратора в группе?","acceptedAnswer":{"@type":"Answer","text":"Без прав админа (или выключенного Group Privacy) Telegram скрывает от бота обычные сообщения группы. Права также нужны для учета реакций и автоудаления служебного шума."}},{"@type":"Question","name":"Бот не будет засорять чат уведомлениями и меню?","acceptedAnswer":{"@type":"Answer","text":"Подсказки и уведомления о репутации удаляются через 45 секунд по умолчанию. При включенной автоочистке меню удаляются не раньше чем через две минуты бездействия. У уведомлений о кулдауне свой таймер, который может работать и при выключенной автоочистке."}},{"@type":"Question","name":"Может ли участник стереть свои сохраненные тексты?","acceptedAnswer":{"@type":"Answer","text":"Да. Команда /forget_me в группе сразу стирает все сохраненные тексты этого участника в текущем чате, не ломая общие счетчики. Админ также может включить режим только статистики в /privacy."}},{"@type":"Question","name":"Как /pidor и /human защищены от спама и спойлеров?","acceptedAnswer":{"@type":"Answer","text":"Каждая игра разыгрывается не чаще раза в сутки по часовому поясу группы. Повторный вызов в тот же день отвечает тихо без пинга, статистика скрывает идущий розыгрыш, а выход по /unreg не сбрасывается."}},{"@type":"Question","name":"Можно ли поднять Словобот на своем сервере?","acceptedAnswer":{"@type":"Answer","text":"Да. Склонируйте репозиторий, заполните POSTGRES_PASSWORD и TELOXIDE_TOKEN в .env и выполните docker compose up -d. Для рабочего сервера есть готовые образы amd64 и arm64 в GHCR."}}]}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117","url":"https://websanya.ru/","name":"Александр Гончаров","alternateName":["websanya","Alexander Goncharov","Вебсаня"],"sameAs":["https://github.com/websanya","https://t.me/websanya","https://habr.com/ru/users/websanya/","https://contacts.usetech.ru/websanya/"]},{"@type":"WebPage","@id":"https://websanya.github.io/slovobot-pro/ru/#webpage","url":"https://websanya.github.io/slovobot-pro/ru/","name":"Словобот, бесплатный Telegram-бот для групповых чатов","description":"Бесплатный Telegram-бот для групп. Статистика, репутация, цитаты-стикеры, игры дня, автоочистка чата и настройки приватности.","inLanguage":"ru","isPartOf":{"@id":"https://websanya.github.io/#website"},"about":{"@id":"https://websanya.github.io/slovobot-pro/ru/#software"},"mainEntity":{"@id":"https://websanya.github.io/slovobot-pro/ru/#software"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://websanya.github.io/slovobot-pro/og-image-ru.png","width":1200,"height":630},"datePublished":"2026-12-06","dateModified":"2026-12-14","relatedLink":["https://websanya.github.io/muos-observer/ru/","https://websanya.ru/"],"breadcrumb":{"@id":"https://websanya.github.io/slovobot-pro/ru/#breadcrumb"}},{"@type":"BreadcrumbList","@id":"https://websanya.github.io/slovobot-pro/ru/#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"OSS-проекты websanya","item":"https://websanya.github.io/"},{"@type":"ListItem","position":2,"name":"Словобот","item":"https://websanya.github.io/slovobot-pro/ru/"}]},{"@type":["SoftwareApplication","SoftwareSourceCode"],"@id":"https://websanya.github.io/slovobot-pro/ru/#software","name":"Словобот","alternateName":"slovobot-pro","description":"Бесплатный Telegram-бот для групп. Статистика, репутация, цитаты-стикеры, игры дня, автоочистка чата и настройки приватности.","url":"https://websanya.github.io/slovobot-pro/ru/","sameAs":"https://github.com/websanya/slovobot-pro","inLanguage":"ru","applicationCategory":"CommunicationApplication","operatingSystem":"Linux, Docker","programmingLanguage":"Rust","codeRepository":"https://github.com/websanya/slovobot-pro","softwareVersion":"1.5.0","datePublished":"2026-12-06","dateModified":"2026-12-14","license":"https://github.com/websanya/slovobot-pro/blob/main/LICENSE","downloadUrl":"https://github.com/websanya/slovobot-pro/releases/tag/v1.5.0","installUrl":"https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages","softwareRequirements":"Docker Compose и PostgreSQL 18 или новее для своего сервера, либо любая группа Telegram для публичного бота","softwareHelp":{"@type":"CreativeWork","url":"https://github.com/websanya/slovobot-pro/blob/main/docs/USER_GUIDE.md","inLanguage":"ru"},"featureList":["Статистика: /stat, /me и /top показывают активность и частые слова.","Репутация: Оценки сообщений, реакции и рейтинг участников.","Цитаты и стикеры: Цитаты из сообщений, стикеры и паки чата.","Игры дня: Ежедневные розыгрыши и рекорды участников.","Челленджи: Корона токсика и серии «Без мата».","Анекдоты и мемы: Анекдоты, гифки и стикеры для голосования.","Бот и приватность: Справка, настройки данных, автоочистка и релизы."],"screenshot":["https://websanya.github.io/slovobot-pro/assets/img/sticker-quote.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-human.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-combo.webp"],"author":{"@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}},{"@type":"FAQPage","@id":"https://websanya.github.io/slovobot-pro/ru/#faq","inLanguage":"ru","mainEntity":[{"@type":"Question","name":"Зачем боту права администратора в группе?","acceptedAnswer":{"@type":"Answer","text":"Без прав админа (или выключенного Group Privacy) Telegram скрывает от бота обычные сообщения группы. Права также нужны для учета реакций и автоудаления служебного шума."}},{"@type":"Question","name":"Бот не будет засорять чат уведомлениями и меню?","acceptedAnswer":{"@type":"Answer","text":"Подсказки и уведомления о репутации удаляются через 45 секунд по умолчанию. При включенной автоочистке меню удаляются не раньше чем через две минуты бездействия. У уведомлений о кулдауне свой таймер, который может работать и при выключенной автоочистке."}},{"@type":"Question","name":"Может ли участник стереть свои сохраненные тексты?","acceptedAnswer":{"@type":"Answer","text":"Да. Команда /forget_me в группе сразу стирает все сохраненные тексты этого участника в текущем чате, не ломая общие счетчики. Админ также может включить режим только статистики в /privacy."}},{"@type":"Question","name":"Как /pidor и /human защищены от спама и спойлеров?","acceptedAnswer":{"@type":"Answer","text":"Каждая игра разыгрывается не чаще раза в сутки по поясу чата, интрига обновляется в одном сообщении, повторный вызов отвечает тихо без пинга, а выход через /unreg сохраняется."}},{"@type":"Question","name":"Можно ли поднять Словобот на своем сервере?","acceptedAnswer":{"@type":"Answer","text":"Да. Склонируйте репозиторий, заполните POSTGRES_PASSWORD и TELOXIDE_TOKEN в .env и выполните docker compose up -d. Для рабочего сервера есть готовые образы amd64 и arm64 в GHCR."}}]}]}</script>
 </head>
 <body>
   <a class="skip-link" href="#main">Перейти к основному содержанию</a>
@@ -83,10 +83,10 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">Бесплатно · MIT · Открытый код · v1.4.4</p>
+          <p class="eyebrow">Бесплатно · MIT · Открытый код · v1.5.0</p>
           <h1>Словобот</h1>
-          <p class="slogan">Вы болтаете, я считаю.</p>
-          <p class="lead">Один открытый Telegram-бот заменяет сразу пять разрозненных ботов. Все функции разложены по шести модулям, шумные ответы удаляются сами, а исходный код открыт под MIT.</p>
+          <p class="slogan">У каждого чата свои легенды.</p>
+          <p class="lead">Делайте стикеры из лучших цитат чата командой <code>/q</code>, считайте активность и репутацию, а дополнительные модули включайте только когда они нужны. Настройки открываются приватно в личке, шумные ответы удаляются сами, а весь код открыт под MIT.</p>
           <div class="cta-row">
             <a class="btn btn-primary" href="https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages">Добавить в чат</a>
             <a class="btn btn-secondary" href="https://github.com/websanya/slovobot-pro">Исходный код на GitHub</a>
@@ -100,10 +100,10 @@
         <div class="hero-stage">
           <div class="hero-stickers">
           <figure class="sticker-card sticker-card--wide">
-            <button type="button" class="sticker-btn" aria-haspopup="dialog" aria-label="Увеличить стикер (Стикер для /pidor)" data-lightbox-src="../assets/img/sticker-pidor.webp" data-lightbox-width="512" data-lightbox-height="512" data-lightbox-alt="Пример вырубного WebP-стикера для ежедневного розыгрыша «Пидор дня» с аватаркой победителя и плашкой серии" data-lightbox-caption="Стикер для /pidor">
-              <img src="../assets/img/sticker-pidor.webp" alt="Пример вырубного WebP-стикера для ежедневного розыгрыша «Пидор дня» с аватаркой победителя и плашкой серии" width="512" height="512" fetchpriority="high">
+            <button type="button" class="sticker-btn" aria-haspopup="dialog" aria-label="Увеличить стикер (Стикер-цитата /q)" data-lightbox-src="../assets/img/sticker-quote.webp" data-lightbox-width="512" data-lightbox-height="246" data-lightbox-alt="Пример WebP-стикера из цитаты чата в стиле glass с ролью админа и темой форума" data-lightbox-caption="Стикер-цитата /q">
+              <img src="../assets/img/sticker-quote.webp" alt="Пример WebP-стикера из цитаты чата в стиле glass с ролью админа и темой форума" width="512" height="246" fetchpriority="high">
             </button>
-            <figcaption>Стикер для <code>/pidor</code></figcaption>
+            <figcaption>Стикер-цитата <code>/q</code></figcaption>
           </figure>
           <figure class="sticker-card">
             <button type="button" class="sticker-btn" aria-haspopup="dialog" aria-label="Увеличить стикер (Награда /human)" data-lightbox-src="../assets/img/sticker-human.webp" data-lightbox-width="512" data-lightbox-height="512" data-lightbox-alt="Пример вырубного WebP-стикера для ежедневной награды «Человек дня» с аватаркой и серией побед" data-lightbox-caption="Награда /human">
@@ -138,8 +138,8 @@
           </article>
           <article class="step-card">
             <span class="step-num" aria-hidden="true">3</span>
-            <h3>Открывайте модули по запросу</h3>
-            <p>В меню <code>/</code> только 7 главных команд. Нужны подробности? Жмите <code>/commands</code> или пересмотрите приветствие через <code>/about</code>.</p>
+            <h3>Настраивайте тихо в личке</h3>
+            <p>Новые чаты стартуют со статистикой, цитатами и репутацией. Открывайте <code>/help</code> для запуска модулей или <code>/settings</code> для приватных настроек в личке.</p>
           </article>
         </div>
       </div>
@@ -184,116 +184,121 @@
             <div class="module-head">
               <h3>📊 Статистика</h3>
             </div>
-            <p>Словобот индексирует сообщения группы в PostgreSQL 19, поэтому отчеты открываются без задержек. Пересылки и личка не портят частые слова, а правки сообщений пересчитывают статистику без дублей.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Отправьте <code>/stat</code> для общей сводки чата, <code>/me</code> для личного вклада или <code>/top</code> для 20 частых слов.</p>
+            <p>Считает сообщения, типы медиа и частые слова группы по периодам (Сегодня, 7 дней, 30 дней и Все время). Пересылки и личка не портят частые слова, а правки сообщений пересчитываются без дублей.</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Отправьте <code>/stat</code> для сводки с вкладками периодов, <code>/me</code> для личного вклада и PNG-карточки или <code>/top</code> для частых слов.</p>
             <ul class="plain-list">
-              <li>Считает сообщения, фото, стикеры, гифки, видео, голосовые и файлы в группе.</li>
+              <li>В <code>/stat</code> одним нажатием переключаются периоды и вкладка «Топ участников».</li>
+              <li>Кнопка «Карточка» под <code>/me</code> рисует компактную PNG-карточку вашей статистики с аватаркой.</li>
               <li>В личке с ботом команда <code>/me</code> собирает сводку по всем общим чатам.</li>
               <li>Словарь пропускает команды, ссылки и служебные слова, поэтому <code>/top</code> остается живым.</li>
             </ul>
+            <details class="module-admin-note">
+              <summary><span>Команды для администраторов модуля</span></summary>
+              <p>Админы включают или выключают модуль и воскресный дайджест чата (20:00) в приватной панели <code>/settings</code>.</p>
+            </details>
           </article>
           <article class="module-card" id="reputation">
             <div class="module-head">
               <h3>👍 Репутация</h3>
             </div>
-            <p>Репутация поощряет полезные ответы и защищена от накрутки. Админы добавляют свои слова и эмодзи через <code>/rating_commands</code>, причем эмодзи работают и как реакции Telegram.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Ответьте на сообщение <code>+</code>, <code>-</code> или оценкой вроде <code>5/10</code>, а таблицу посмотрите по <code>/rating</code>.</p>
+            <p>Репутация поощряет полезные ответы и защищена от накрутки. Реакции 👍 и 👎 работают из коробки, а админы могут добавить свои слова и эмодзи.</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Ответьте на сообщение <code>+</code>, <code>-</code>, <code>+3</code> или <code>5/10</code>, поставьте реакцию 👍 или 👎 и откройте <code>/rating</code>.</p>
             <ul class="plain-list">
-              <li>Обычные <code>+</code> и <code>-</code> бесплатны. За оценку от <code>2/10</code> до <code>10/10</code> столько же списывается у отправителя, а его пауза растет во столько же раз.</li>
-              <li>Баланс участника не уходит ниже нуля.</li>
+              <li>Обычные <code>+</code> и <code>-</code> бесплатны. Оценки вроде <code>+3</code> или <code>5/10</code> списывают столько же очков у отправителя и увеличивают паузу.</li>
+              <li>Баланс участника не уходит ниже нуля, а при попытке увести кого-то в минус бот коротко объясняет причину вместо молчания.</li>
               <li>Админы могут отключить уведомления о плюсах командой <code>/rating_switch</code>, сохранив сам подсчет.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Команды для администраторов модуля</span></summary>
-              <p>Админы задают свои слова и реакции через <code>/rating_commands</code> и переключают уведомления через <code>/rating_switch</code>.</p>
+              <p>Админы задают свои слова и реакции через <code>/rating_commands</code> и управляют уведомлениями в приватной панели <code>/settings</code>.</p>
             </details>
           </article>
           <article class="module-card" id="quotes">
             <div class="module-head">
               <h3>🖼 Цитаты и стикеры</h3>
             </div>
-            <p>Цитаты рендерятся прямо на CPU через tiny-skia и cosmic-text. Боту не нужны Chrome и Node.js, поэтому он легкий и отвечает быстро.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Ответьте <code>/q</code> на сообщение (или <code>/q 3</code> для цепочки из трех постов), чтобы получить WebP-стикер.</p>
+            <p>Превращает лучшие реплики чата в стикеры прямо на CPU без браузера и сторонних сервисов. Стикер отвечает прямо на исходное сообщение, убирает лишнюю команду <code>/q</code> и добавляет кнопки Story, PNG и «В пак».</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Ответьте <code>/q</code> на легендарное сообщение (или <code>/q 3</code> на цепочку из трех постов), чтобы получить компактный WebP-стикер.</p>
             <ul class="plain-list">
+              <li>Пять голосов участников (или один клик админа) добавляют цитату прямо в стикерпак группы.</li>
               <li>Поддерживает стили glass и classic, частичное цитирование Telegram в акцентной рамке, роли админов и темы форумов.</li>
               <li>Рисует опросы, голосовые с волной, видеокружки, документы, аудио, альбомы, кастомные эмодзи и Twemoji.</li>
-              <li>Форматы по флагам <code>/q p</code> (прозрачный PNG), <code>/q i</code> (картинка с фоном), <code>/q s</code> (карточка 9:16 для Stories), <code>/q t</code> (только текст), <code>/q nr</code> (без ответа).</li>
-              <li>Команда <code>/qtop</code> показывает частые стикеры и паки группы по реальным отправкам за 7 дней, 30 дней или все время.</li>
+              <li>Флаги <code>/q p</code> (прозрачный PNG), <code>/q i</code> (фон), <code>/q s</code> (9:16 Stories), <code>/q t</code> (только текст) и <code>/q nr</code> (без ответа), а <code>/qtop</code> показывает топ стикеров и паков по названиям.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Команды для администраторов модуля</span></summary>
-              <p>Админы настраивают оформление в <code>/qsettings</code> и ведут стикерпаки чата через <code>/qs</code>, <code>/qd</code>, <code>/qpos</code> и <code>/qpack</code> (включая импорт готового статического пака в один клик).</p>
+              <p>Админы меняют стиль с живым превью в <code>/settings</code> (или <code>/qsettings</code>) и ведут паки через <code>/qs</code>, <code>/qd</code>, <code>/qpos</code> и <code>/qpack</code>.</p>
             </details>
           </article>
           <article class="module-card" id="daily">
             <div class="module-head">
               <h3>🌈 Игры дня</h3>
             </div>
-            <p>Два независимых ежедневных розыгрыша используют общий пул и идут по часовому поясу группы. Выйти из списка можно в любой момент через <code>/unreg</code>.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Вступите в пул один раз командой <code>/reg</code> и запускайте <code>/pidor</code> или <code>/human</code> раз в сутки.</p>
+            <p>Два независимых ежедневных розыгрыша с общим пулом по часовому поясу чата. Интрига обновляется в одном сообщении вместо трех, а победителю прилетает вырубной WebP-стикер 512x512 с его аватаркой.</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Вступите в пул кнопкой «Участвовать» (или <code>/reg</code>) и запускайте <code>/human</code> или <code>/pidor</code> раз в сутки.</p>
             <ul class="plain-list">
-              <li>При первом розыгрыше бот шлет три строки саспенса и по-настоящему пингует победителя. Повторный вызов за тот же день напоминает тихо, без пинга.</li>
-              <li>На лету собирает прозрачный WebP-стикер 512x512 с аватаркой победителя, счетом побед и плашкой серии.</li>
-              <li>Отмечает дубли, хет-трики и длинные серии, а если оба титула достались одному участнику, выдает стикер «Комбо дня».</li>
-              <li>Сводка и рекорды открываются по <code>/pidor_stats</code> и <code>/human_stats</code> с кнопками за месяц, год и все время.</li>
+              <li>Авторозыгрыш сам запускается в 12:00 по времени чата и тихо пропускает чаты, где меньше двух участников.</li>
+              <li>Повторный вызов в тот же день отвечает спокойно без лишнего пинга, а дубли, серии и «Комбо дня» отмечаются отдельными стикерами.</li>
+              <li>Единая команда <code>/day_stats</code> переключает игры, периоды (Месяц, Год, Все время, Рекорды) и дает кнопки «Участвовать» и «Выйти».</li>
+              <li>Выйти из списка можно в любой момент кнопкой или через <code>/unreg</code>.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Команды для администраторов модуля</span></summary>
-              <p>Админы настраивают часовой пояс, режим пула (регистрация или активные авторы), стикеры и состав игр в <code>/day_settings</code>.</p>
+              <p>Админы настраивают часовой пояс, режим пула, час авторозыгрыша, стикеры и состав игр в <code>/day_settings</code> или в <code>/settings</code>.</p>
             </details>
           </article>
           <article class="module-card" id="challenges">
             <div class="module-head">
               <h3>🔥 Челленджи</h3>
             </div>
-            <p>Две легкие механики держат чат в тонусе и не пересекаются между разными группами. Каждая серия и корона привязаны к конкретному чату.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Узнайте, у кого корона, по <code>/toxic</code> или начните личную серию по <code>/nofuck_challenge</code>.</p>
+            <p>Две легкие механики держат чат в тонусе и строго изолированы по группам. Корона, рекорды и текущие серии не пересекаются между разными чатами.</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Проверьте обладателя короны через <code>/toxic</code> или начните серию «Без мата» командой <code>/nomat</code>.</p>
             <ul class="plain-list">
-              <li>Ответ «Токсик» передает или перехватывает корону. Шансы осечки, заражения при минусе текущему токсику и сброса настраиваются.</li>
-              <li>Вызов «Без мата» проверяет новые сообщения и правки по русской морфологии, транслиту, маскам и словам через пробел.</li>
-              <li>Хардкор-режим ловит правки старых сообщений, а ошибочный сброс админ отменяет командой <code>/nofuck_pardon</code> в течение 48 часов.</li>
+              <li><code>/toxic</code> показывает, сколько держится текущий обладатель короны, и выводит «Зал славы токсиков».</li>
+              <li><code>/nomat</code> разделяет текущие активные серии и рекорды чата и дает кнопки «Начать серию» и «Выйти».</li>
+              <li>Антимат проверяет новые посты и правки по русской морфологии, транслиту, маскам и словам через пробел, а ошибочный сброс админ снимает через <code>/pardon</code> за 48 часов.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Команды для администраторов модуля</span></summary>
-              <p>Админы включают хардкор-режим через <code>/nofuck_hardcore</code> и отменяют ложный сброс через <code>/nofuck_pardon</code>.</p>
+              <p>Админы включают хардкор-режим через <code>/nofuck_hardcore</code> и отменяют ложный сброс через <code>/pardon</code>.</p>
             </details>
           </article>
           <article class="module-card" id="fun">
             <div class="module-head">
               <h3>😂 Анекдоты и мемы</h3>
             </div>
-            <p>Когда в чате затишье, бот принесет свежий анекдот с anekdot.ru, шутку от нейросети или гифку из коллекции вашей группы.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Запросите анекдот командой <code>/anek</code> (или <code>/anek best</code>) либо гифку из пула группы по <code>/gif</code>.</p>
+            <p>Когда в чате затишье, бот принесет свежий анекдот с anekdot.ru, шутку от нейросети, гифку или стикер с кнопками оценки и «Еще».</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Запросите анекдот по <code>/anek</code> (или <code>/anek best</code>), гифку по <code>/gif</code> либо стикер из пула по <code>/sticker</code>.</p>
             <ul class="plain-list">
               <li><code>/anek</code> понимает категории <code>fresh</code>, <code>best</code>, <code>old</code>, <code>month</code>, <code>year</code>, конкретный год вроде <code>2004</code> и поиск по теме.</li>
-              <li><code>/ia</code> придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальные функции работают без внешних нейросетей.</li>
-              <li><code>/gif</code> и <code>/gfi</code> работают из общего пула гифок на весь сервер (<code>GIF_POOL_SCOPE=global</code>), а стикеры <code>/sfi</code> и <code>/sif</code> остаются отдельными для каждого чата.</li>
+              <li><code>/ia</code> придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальное работает без внешних нейросетей.</li>
+              <li><code>/gif</code> и <code>/gif new</code> берут гифки из общего пула сервера (<code>GIF_POOL_SCOPE=global</code>), а <code>/sticker</code> и <code>/sticker top</code> остаются отдельными для каждого чата.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Команды для администраторов модуля</span></summary>
-              <p>Админы отключают и возвращают гифки в группе командой <code>/gif_off</code>.</p>
+              <p>Админы отключают гифки командой <code>/gif_off</code> или выключают весь модуль целиком в приватной панели <code>/settings</code>.</p>
             </details>
           </article>
           <article class="module-card" id="core">
             <div class="module-head">
               <h3>⚙️ Бот и приватность</h3>
             </div>
-            <p>Управление данными и чистотой чата вынесено прямо в команды. Телефоны из контактов и точные координаты геолокаций в базу не записываются.</p>
-            <p class="module-try"><strong>Попробуйте</strong> · Откройте <code>/commands</code> для выбора модуля кнопками, <code>/about</code> для обзорной карточки или <code>/privacy</code> для проверки настроек архива.</p>
+            <p>Новые чаты стартуют с тремя базовыми модулями (статистика, цитаты и репутация), а остальные админ включает в личке с ботом, не засоряя переписку. Телефоны из контактов и точные координаты геолокаций в базу не записываются.</p>
+            <p class="module-try"><strong>Попробуйте</strong> · Откройте <code>/help</code> для выбора модуля с кнопками запуска, <code>/settings</code> для настроек в личке или <code>/privacy</code> для проверки архива.</p>
             <ul class="plain-list">
-              <li>Любой участник может стереть тексты своих сообщений в чате командой <code>/forget_me</code>, не ломая общую статистику.</li>
-              <li>Админы могут перевести чат в режим только статистики, очистить архив или включить автоочистку при выходе бота через <code>/privacy</code>.</li>
-              <li>Подсказки и уведомления о репутации удаляются через 45 секунд по умолчанию. Меню остаются в чате минимум две минуты после последнего нажатия. Админ может настроить или отключить автоочистку через <code>/cleanup</code>.</li>
-              <li>Кулдауны на чат, команду или участника задаются в <code>/cooldown</code>, а список обновлений доступен по <code>/changelog</code>.</li>
+              <li>Команда <code>/settings</code> открывает всю панель управления в личке и шлет в группу короткую сводку изменений.</li>
+              <li>Любой участник стирает тексты своих сообщений командой <code>/forget_me</code> в группе или через выбор чата в личке, не ломая общую статистику.</li>
+              <li>Шумные ответы и сами команды-триггеры удаляются через 45 секунд по умолчанию, а открытые меню живут минимум две минуты после нажатия.</li>
+              <li>Воскресный дайджест (20:00) подводит итоги недели только по включенным модулям и не беспокоит тихие чаты.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Команды для администраторов модуля</span></summary>
-              <p>Админы открывают служебную панель по <code>/service</code>, настраивают <code>/cooldown</code>, <code>/cleanup</code>, <code>/privacy</code> и рассылку релизов через <code>/changelog_post</code>.</p>
+              <p>Админы управляют модулями, приватностью, автоочисткой, темой форума, дайджестом и кулдаунами через <code>/settings</code> (или <code>/privacy</code>, <code>/cleanup</code>, <code>/cooldown</code>, <code>/changelog_post</code>).</p>
             </details>
           </article>
         </div>
         <details class="commands-drawer" id="all-commands">
-          <summary><span>Показать полный справочник (все 43 команды)</span></summary>
+          <summary><span>Показать полный справочник (все 38 команд)</span></summary>
           <div class="table-wrap" role="region" aria-labelledby="all-cmd-caption" tabindex="0">
             <table>
               <caption id="all-cmd-caption">Полный справочник команд по модулям</caption>
@@ -310,19 +315,19 @@
                   <th scope="row">/stat</th>
                   <td>Статистика</td>
                   <td>Всем</td>
-                  <td>Общая статистика группы (сообщения, медиа и активные авторы).</td>
+                  <td>Сводка активности группы с вкладками периодов и «Топом участников».</td>
                 </tr>
                 <tr id="cmd-me">
                   <th scope="row">/me</th>
                   <td>Статистика</td>
                   <td>Всем</td>
-                  <td>Ваш личный вклад в группе или сводка по общим чатам в личке.</td>
+                  <td>Ваш личный вклад в группе с кнопкой PNG-карточки (или общая сводка в личке).</td>
                 </tr>
                 <tr id="cmd-top">
                   <th scope="row">/top</th>
                   <td>Статистика</td>
                   <td>Всем</td>
-                  <td>20 частых слов группы (или ваш личный словарь в личке).</td>
+                  <td>20 частых слов группы с вкладками периодов (или ваш личный словарь в личке).</td>
                 </tr>
                 <tr id="cmd-rating">
                   <th scope="row">/rating</th>
@@ -346,7 +351,7 @@
                   <th scope="row">/q</th>
                   <td>Цитаты и стикеры</td>
                   <td>Всем</td>
-                  <td>Стикер из цитаты, PNG (<code>/q p</code>), картинка с фоном (<code>/q i</code>) или Stories (<code>/q s</code>).</td>
+                  <td>Стикер из цитаты с кнопками Story, PNG и голосованием «В пак».</td>
                 </tr>
                 <tr id="cmd-qs">
                   <th scope="row">/qs</th>
@@ -408,35 +413,29 @@
                   <td>Всем</td>
                   <td>Выйти из пула ежедневных розыгрышей.</td>
                 </tr>
-                <tr id="cmd-pidor_stats">
-                  <th scope="row">/pidor_stats</th>
+                <tr id="cmd-day_stats">
+                  <th scope="row">/day_stats</th>
                   <td>Игры дня</td>
                   <td>Всем</td>
-                  <td>Статистика и рекорды <code>/pidor</code> (месяц, год, все время).</td>
-                </tr>
-                <tr id="cmd-human_stats">
-                  <th scope="row">/human_stats</th>
-                  <td>Игры дня</td>
-                  <td>Всем</td>
-                  <td>Статистика и рекорды <code>/human</code> (месяц, год, все время).</td>
+                  <td>Единая статистика игр дня, рекорды, переключатель игр и кнопки входа/выхода.</td>
                 </tr>
                 <tr id="cmd-day_settings">
                   <th scope="row">/day_settings</th>
                   <td>Игры дня</td>
                   <td>Всем</td>
-                  <td>Посмотреть или настроить пояс, режим пула и стикеры игр дня.</td>
+                  <td>Посмотреть или настроить пояс, режим пула, авторозыгрыш и стикеры.</td>
                 </tr>
                 <tr id="cmd-toxic">
                   <th scope="row">/toxic</th>
                   <td>Челленджи</td>
                   <td>Всем</td>
-                  <td>Показать, у кого сейчас корона «Токсика».</td>
+                  <td>Показать текущего «Токсика», время удержания короны и Зал славы.</td>
                 </tr>
-                <tr id="cmd-nofuck_challenge">
-                  <th scope="row">/nofuck_challenge</th>
+                <tr id="cmd-nomat">
+                  <th scope="row">/nomat</th>
                   <td>Челленджи</td>
                   <td>Всем</td>
-                  <td>Запустить или проверить серию «Без мата» и рекорды чата.</td>
+                  <td>Запустить или проверить серию «Без мата», активных участников и рекорды.</td>
                 </tr>
                 <tr id="cmd-nofuck_hardcore">
                   <th scope="row">/nofuck_hardcore</th>
@@ -444,11 +443,11 @@
                   <td>Админам</td>
                   <td>Переключить хардкор-проверку правок старых сообщений.</td>
                 </tr>
-                <tr id="cmd-nofuck_pardon">
-                  <th scope="row">/nofuck_pardon</th>
+                <tr id="cmd-pardon">
+                  <th scope="row">/pardon</th>
                   <td>Челленджи</td>
                   <td>Админам</td>
-                  <td>Отменить ошибочный сброс серии «Без мата» за 48 часов.</td>
+                  <td>Отменить ошибочный сброс серии «Без мата» в течение 48 часов.</td>
                 </tr>
                 <tr id="cmd-anek">
                   <th scope="row">/anek</th>
@@ -466,13 +465,7 @@
                   <th scope="row">/gif</th>
                   <td>Анекдоты и мемы</td>
                   <td>Всем</td>
-                  <td>Отправить одобренную гифку из общего пула гифок сервера.</td>
-                </tr>
-                <tr id="cmd-gfi">
-                  <th scope="row">/gfi</th>
-                  <td>Анекдоты и мемы</td>
-                  <td>Всем</td>
-                  <td>Показать неоцененную гифку из общего пула сервера для голосования <code>+</code> и <code>-</code>.</td>
+                  <td>Отправить гифку из общего пула сервера (<code>/gif new</code> для оценки новых).</td>
                 </tr>
                 <tr id="cmd-gif_off">
                   <th scope="row">/gif_off</th>
@@ -480,17 +473,11 @@
                   <td>Админам</td>
                   <td>Отключить или вернуть команды гифок в чате.</td>
                 </tr>
-                <tr id="cmd-sfi">
-                  <th scope="row">/sfi</th>
+                <tr id="cmd-sticker">
+                  <th scope="row">/sticker</th>
                   <td>Анекдоты и мемы</td>
                   <td>Всем</td>
-                  <td>Показать неоцененный стикер из пула чата.</td>
-                </tr>
-                <tr id="cmd-sif">
-                  <th scope="row">/sif</th>
-                  <td>Анекдоты и мемы</td>
-                  <td>Всем</td>
-                  <td>Показать популярный стикер из пула чата.</td>
+                  <td>Отправить стикер из пула чата (<code>/sticker top</code> для частых стикеров).</td>
                 </tr>
                 <tr id="cmd-start">
                   <th scope="row">/start</th>
@@ -502,19 +489,13 @@
                   <th scope="row">/help</th>
                   <td>Бот и приватность</td>
                   <td>Всем</td>
-                  <td>Открыть интерактивное меню модулей (алиас <code>/commands</code>).</td>
+                  <td>Открыть интерактивное меню модулей с кнопками быстрого запуска.</td>
                 </tr>
-                <tr id="cmd-commands">
-                  <th scope="row">/commands</th>
-                  <td>Бот и приватность</td>
-                  <td>Всем</td>
-                  <td>Открыть интерактивный хаб модулей или конкретный модуль (<code>/commands quotes</code>).</td>
-                </tr>
-                <tr id="cmd-service">
-                  <th scope="row">/service</th>
+                <tr id="cmd-settings">
+                  <th scope="row">/settings</th>
                   <td>Бот и приватность</td>
                   <td>Админам</td>
-                  <td>Открыть компактную панель администратора.</td>
+                  <td>Открыть приватную панель настроек группы в личке с ботом.</td>
                 </tr>
                 <tr id="cmd-changelog">
                   <th scope="row">/changelog</th>
@@ -550,13 +531,7 @@
                   <th scope="row">/forget_me</th>
                   <td>Бот и приватность</td>
                   <td>Всем</td>
-                  <td>Сразу стереть все ваши сохраненные тексты в текущем чате.</td>
-                </tr>
-                <tr id="cmd-about">
-                  <th scope="row">/about</th>
-                  <td>Бот и приватность</td>
-                  <td>Всем</td>
-                  <td>Повторно показать приветствие бота с актуальным списком модулей.</td>
+                  <td>Стереть все ваши сохраненные тексты в текущем чате (или выбрать чат в личке).</td>
                 </tr>
                 <tr id="cmd-cleanup">
                   <th scope="row">/cleanup</th>
@@ -577,8 +552,8 @@
         <p class="section-intro">Не обязательно зависеть от публичного экземпляра. Поднимите своего бота на любом Linux VPS через Docker Compose и PostgreSQL 18 или 19.</p>
         <div class="cards-grid">
           <article class="card">
-            <h3>Один бинарник на Rust</h3>
-            <p>Статический musl-бинарник в distroless-образе Debian 13 весом около 40 МБ. Работает без root (UID 10001) с read-only ФС.</p>
+            <h3>Один модульный бинарник на Rust</h3>
+            <p>Статический musl-бинарник в distroless-образе весом около 40 МБ (без root, UID 10001, read-only ФС). Можно собрать все шесть модулей или легкий срез через Cargo-фичи.</p>
           </article>
           <article class="card">
             <h3>База на PostgreSQL 19</h3>
@@ -586,7 +561,7 @@
           </article>
           <article class="card">
             <h3>Готов к мониторингу</h3>
-            <p>JSON-логи без секретов, метрики Prometheus на <code>/metrics</code>, пробы <code>/livez</code> и <code>/readyz</code>, опциональные трассы OTLP/HTTP.</p>
+            <p>JSON-логи без секретов, метрики Prometheus на <code>/metrics</code> без PII, пробы <code>/livez</code> и <code>/readyz</code>, опциональные трассы OTLP/HTTP.</p>
           </article>
           <article class="card">
             <h3>Проверенная сборка</h3>
@@ -661,7 +636,7 @@ docker compose up -d --build</code></pre>
         </details>
         <details name="faq">
           <summary><span>Как <code>/pidor</code> и <code>/human</code> защищены от спама и спойлеров?</span></summary>
-          <p>Каждая игра разыгрывается не чаще раза в сутки по часовому поясу группы. Повторный вызов в тот же день отвечает тихо без пинга, статистика скрывает идущий розыгрыш, а выход по <code>/unreg</code> не сбрасывается.</p>
+          <p>Каждая игра разыгрывается не чаще раза в сутки по поясу чата, интрига обновляется в одном сообщении, повторный вызов отвечает тихо без пинга, а выход через <code>/unreg</code> сохраняется.</p>
         </details>
         <details name="faq">
           <summary><span>Можно ли поднять Словобот на своем сервере?</span></summary>
@@ -674,7 +649,7 @@ docker compose up -d --build</code></pre>
 
   <footer class="footer">
     <div class="wrap footer-grid">
-      <p>Лицензия MIT · Александр Гончаров (websanya) · v1.4.4</p>
+      <p>Лицензия MIT · Александр Гончаров (websanya) · v1.5.0</p>
       <ul class="footer-links">
           <li><a href="https://github.com/websanya/slovobot-pro">GitHub</a></li>
           <li><a href="https://github.com/websanya/slovobot-pro/releases">Релизы</a></li>

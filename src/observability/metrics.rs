@@ -117,6 +117,11 @@ pub struct Metrics {
     pub telegram_api_network_errors_total: AtomicU64,
     pub llm_requests_total: AtomicU64,
     pub llm_errors_total: AtomicU64,
+    pub bot_group_joins_total: AtomicU64,
+    pub bot_dm_settings_opens_total: AtomicU64,
+    pub bot_digest_sent_total: AtomicU64,
+    pub bot_autodraw_sent_total: AtomicU64,
+    pub bot_quote_pack_votes_total: AtomicU64,
     ready: AtomicBool,
     started: Instant,
     runtime_probe: OnceLock<Arc<dyn Fn() -> RuntimeSnapshot + Send + Sync>>,
@@ -161,6 +166,11 @@ impl Default for Metrics {
             telegram_api_network_errors_total: AtomicU64::new(0),
             llm_requests_total: AtomicU64::new(0),
             llm_errors_total: AtomicU64::new(0),
+            bot_group_joins_total: AtomicU64::new(0),
+            bot_dm_settings_opens_total: AtomicU64::new(0),
+            bot_digest_sent_total: AtomicU64::new(0),
+            bot_autodraw_sent_total: AtomicU64::new(0),
+            bot_quote_pack_votes_total: AtomicU64::new(0),
             ready: AtomicBool::new(false),
             started: Instant::now(),
             runtime_probe: OnceLock::new(),
@@ -619,6 +629,17 @@ impl Metrics {
         for (name, count) in [
             ("slovobot_otel_spans_dropped_total", &self.otel_dropped),
             ("slovobot_otel_export_errors_total", &self.otel_errors),
+            ("bot_group_joins_total", &self.bot_group_joins_total),
+            (
+                "bot_dm_settings_opens_total",
+                &self.bot_dm_settings_opens_total,
+            ),
+            ("bot_digest_sent_total", &self.bot_digest_sent_total),
+            ("bot_autodraw_sent_total", &self.bot_autodraw_sent_total),
+            (
+                "bot_quote_pack_votes_total",
+                &self.bot_quote_pack_votes_total,
+            ),
         ] {
             writeln!(
                 output,

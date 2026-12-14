@@ -1,0 +1,647 @@
+//! Фоновые планировщики v1.5:
+//! - Ежедневный авторозыгрыш («Человек дня» / «Пидор дня») в заданный час чата (по умолчанию 12:00).
+//! - Еженедельный дайджест чата по воскресеньям в 20:00 по времени чата (тихие чаты пропускаются).
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use chrono::{DateTime, NaiveDate, Utc};
+use sqlx::FromRow;
+use teloxide::types::{ChatId, MessageId, ThreadId};
+use tokio::time::MissedTickBehavior;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use crate::bot::modules::ChatModules;
+use crate::bot::telegram::send_html;
+use crate::bot::{AppBot, AppState};
+use crate::error::AppResult;
+use crate::features::text::{escape_html, format_number, plural_ru};
+
+const MIN_WEEKLY_DIGEST_MESSAGES: i64 = 10;
+const SCHEDULER_BATCH_LIMIT: i64 = 100;
+
+fn home_thread(raw: Option<i64>) -> Option<ThreadId> {
+    raw.and_then(|v| i32::try_from(v).ok())
+        .filter(|v| *v > 0)
+        .map(|v| ThreadId(MessageId(v)))
+}
+
+/// Запускает фоновую задачу планировщиков (тик каждые 60 секунд до отмены `shutdown`).
+pub fn spawn_background_schedulers(bot: AppBot, state: AppState, shutdown: CancellationToken) {
+    state.tasks.clone().spawn(async move {
+        // Небольшая задержка после старта, чтобы бот успел завершить инициализацию.
+        tokio::select! {
+            _ = shutdown.cancelled() => return,
+            _ = state.shutdown.cancelled() => return,
+            _ = tokio::time::sleep(Duration::from_secs(30)) => {}
+        }
+        let mut interval = tokio::time::interval(Duration::from_secs(60));
+        interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                _ = state.shutdown.cancelled() => break,
+                _ = interval.tick() => {
+                    let now = Utc::now();
+                    #[cfg(feature = "daily")]
+                    if let Err(err) = run_daily_autodraw_tick(&bot, &state, now).await {
+                        warn!(error = %err, "daily autodraw scheduler tick failed");
+                    }
+                    if let Err(err) = run_weekly_digest_tick(&bot, &state, now).await {
+                        warn!(error = %err, "weekly digest scheduler tick failed");
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(feature = "daily")]
+#[derive(FromRow)]
+struct DueAutodrawChat {
+    chat_id: i64,
+    home_thread_id: Option<i64>,
+    local_date: NaiveDate,
+    pidor_due: bool,
+    human_due: bool,
+}
+
+/// Проверяет активные чаты с включенным модулем Daily + `daily_autodraw_enabled = TRUE`
+/// и запускает тихий авторозыгрыш, если локальный час чата >= `daily_autodraw_hour` и сегодня
+/// попытка еще не выполнялась. Атомарно фиксирует `daily_autodraw_last_attempt`, исключая
+/// голодание `LIMIT 100`, 60-секундные повторы и гонки при rolling-деплое.
+#[cfg(feature = "daily")]
+pub async fn run_daily_autodraw_tick(
+    bot: &AppBot,
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> AppResult<usize> {
+    use crate::features::daily_games::DailyGameKind;
+
+    let due_chats = sqlx::query_as::<_, DueAutodrawChat>(
+        r#"
+        WITH valid_tz AS MATERIALIZED (
+            SELECT name FROM pg_timezone_names
+        ),
+        localized AS (
+            SELECT
+                c.chat_id,
+                c.home_thread_id,
+                c.daily_autodraw_hour,
+                c.daily_autodraw_last_attempt,
+                COALESCE(dgs.pidor_enabled, TRUE) AS pidor_enabled,
+                COALESCE(dgs.human_enabled, TRUE) AS human_enabled,
+                ($1::timestamptz AT TIME ZONE COALESCE(vt.name, 'Europe/Moscow')) AS local_ts
+            FROM chats c
+            LEFT JOIN daily_game_settings dgs ON dgs.chat_id = c.chat_id
+            LEFT JOIN valid_tz vt ON vt.name = dgs.timezone
+            WHERE c.chat_id < 0
+              AND c.module_daily = TRUE
+              AND c.daily_autodraw_enabled = TRUE
+              AND c.bot_status NOT IN ('left', 'kicked')
+        )
+        SELECT
+            l.chat_id,
+            l.home_thread_id,
+            l.local_ts::date AS local_date,
+            (
+                l.pidor_enabled
+                AND NOT EXISTS (
+                    SELECT 1 FROM daily_game_rolls r
+                    WHERE r.chat_id = l.chat_id
+                      AND r.game_kind = 'pidor'
+                      AND r.roll_date = l.local_ts::date
+                )
+            ) AS pidor_due,
+            (
+                l.human_enabled
+                AND NOT EXISTS (
+                    SELECT 1 FROM daily_game_rolls r
+                    WHERE r.chat_id = l.chat_id
+                      AND r.game_kind = 'human'
+                      AND r.roll_date = l.local_ts::date
+                )
+            ) AS human_due
+        FROM localized l
+        WHERE EXTRACT(HOUR FROM l.local_ts)::INT >= l.daily_autodraw_hour
+          AND l.daily_autodraw_last_attempt IS DISTINCT FROM l.local_ts::date
+          AND (
+              (l.pidor_enabled AND NOT EXISTS (
+                  SELECT 1 FROM daily_game_rolls r
+                  WHERE r.chat_id = l.chat_id
+                    AND r.game_kind = 'pidor'
+                    AND r.roll_date = l.local_ts::date
+              ))
+              OR
+              (l.human_enabled AND NOT EXISTS (
+                  SELECT 1 FROM daily_game_rolls r
+                  WHERE r.chat_id = l.chat_id
+                    AND r.game_kind = 'human'
+                    AND r.roll_date = l.local_ts::date
+              ))
+          )
+        ORDER BY l.chat_id
+        LIMIT $2
+        "#,
+    )
+    .bind(now)
+    .bind(SCHEDULER_BATCH_LIMIT)
+    .fetch_all(state.db.pool())
+    .await?;
+
+    let mut sent = 0usize;
+    for chat in due_chats {
+        if state.shutdown.is_cancelled() {
+            break;
+        }
+        // Атомарно бронируем сегодняшнюю попытку и перепроверяем актуальность флагов.
+        let claimed: Option<Option<i64>> = match sqlx::query_scalar(
+            r#"
+            UPDATE chats
+            SET daily_autodraw_last_attempt = $2
+            WHERE chat_id = $1
+              AND module_daily = TRUE
+              AND daily_autodraw_enabled = TRUE
+              AND bot_status NOT IN ('left', 'kicked')
+              AND daily_autodraw_last_attempt IS DISTINCT FROM $2
+            RETURNING home_thread_id
+            "#,
+        )
+        .bind(chat.chat_id)
+        .bind(chat.local_date)
+        .fetch_optional(state.db.pool())
+        .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                warn!(chat_id = chat.chat_id, error = %err, "failed claiming daily autodraw slot");
+                continue;
+            }
+        };
+        let Some(live_home_thread) = claimed else {
+            continue;
+        };
+
+        let cid = ChatId(chat.chat_id);
+        let tid = home_thread(live_home_thread.or(chat.home_thread_id));
+        for (due, kind) in [
+            (chat.human_due, DailyGameKind::Human),
+            (chat.pidor_due, DailyGameKind::Pidor),
+        ] {
+            if !due {
+                continue;
+            }
+            match crate::bot::handlers::daily_games::run_scheduled_daily_roll(
+                bot, state, cid, tid, kind, now,
+            )
+            .await
+            {
+                Ok(true) => {
+                    sent += 1;
+                    state
+                        .metrics
+                        .bot_autodraw_sent_total
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    warn!(
+                        chat_id = chat.chat_id,
+                        game_kind = kind.as_db(),
+                        error = %err,
+                        "scheduled daily autodraw failed"
+                    );
+                }
+            }
+        }
+    }
+    Ok(sent)
+}
+
+#[derive(FromRow)]
+struct DueDigestCandidate {
+    chat_id: i64,
+    iso_week: String,
+    local_date: NaiveDate,
+}
+
+#[derive(FromRow)]
+struct ClaimedDigestChat {
+    title: String,
+    home_thread_id: Option<i64>,
+    module_stats: bool,
+    module_reputation: bool,
+    module_quotes: bool,
+    module_daily: bool,
+    module_challenges: bool,
+    module_fun: bool,
+}
+
+/// Проверяет активные чаты с `weekly_digest_enabled = TRUE` по воскресеньям с 20:00
+/// по локальному времени чата, перепроверяет живые флаги модулей при атомарном захвате недели,
+/// пропускает тихие чаты (< 10 сообщений за 7 дней) и откатывает захват при транзиентном сбое.
+pub async fn run_weekly_digest_tick(
+    bot: &AppBot,
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> AppResult<usize> {
+    let candidates = sqlx::query_as::<_, DueDigestCandidate>(
+        r#"
+        WITH valid_tz AS MATERIALIZED (
+            SELECT name FROM pg_timezone_names
+        ),
+        localized AS (
+            SELECT
+                c.chat_id,
+                c.weekly_digest_last_sent_week,
+                ($1::timestamptz AT TIME ZONE COALESCE(vt.name, 'Europe/Moscow')) AS local_ts
+            FROM chats c
+            LEFT JOIN daily_game_settings dgs ON dgs.chat_id = c.chat_id
+            LEFT JOIN valid_tz vt ON vt.name = dgs.timezone
+            WHERE c.chat_id < 0
+              AND c.weekly_digest_enabled = TRUE
+              AND c.bot_status NOT IN ('left', 'kicked')
+        )
+        SELECT
+            l.chat_id,
+            to_char(l.local_ts, 'IYYY-"W"IW') AS iso_week,
+            l.local_ts::date AS local_date
+        FROM localized l
+        WHERE EXTRACT(ISODOW FROM l.local_ts)::INT = 7
+          AND EXTRACT(HOUR FROM l.local_ts)::INT >= 20
+          AND COALESCE(l.weekly_digest_last_sent_week, '') <> to_char(l.local_ts, 'IYYY-"W"IW')
+        ORDER BY l.chat_id
+        LIMIT $2
+        "#,
+    )
+    .bind(now)
+    .bind(SCHEDULER_BATCH_LIMIT)
+    .fetch_all(state.db.pool())
+    .await?;
+
+    let mut sent = 0usize;
+    let since = now - chrono::Duration::days(7);
+
+    for cand in candidates {
+        if state.shutdown.is_cancelled() {
+            break;
+        }
+        // Атомарно резервируем неделю и читаем актуальные флаги модулей + home_thread_id.
+        let claimed = match sqlx::query_as::<_, ClaimedDigestChat>(
+            r#"
+            UPDATE chats
+            SET weekly_digest_last_sent_week = $2
+            WHERE chat_id = $1
+              AND weekly_digest_enabled = TRUE
+              AND bot_status NOT IN ('left', 'kicked')
+              AND COALESCE(weekly_digest_last_sent_week, '') <> $2
+            RETURNING
+                COALESCE(NULLIF(title, ''), 'Этот чат') AS title,
+                home_thread_id,
+                module_stats,
+                module_reputation,
+                module_quotes,
+                module_daily,
+                module_challenges,
+                module_fun
+            "#,
+        )
+        .bind(cand.chat_id)
+        .bind(&cand.iso_week)
+        .fetch_optional(state.db.pool())
+        .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                warn!(chat_id = cand.chat_id, error = %err, "failed claiming weekly digest slot");
+                continue;
+            }
+        };
+        let Some(chat) = claimed else {
+            continue;
+        };
+
+        let weekly_msgs: i64 = match sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)::BIGINT
+            FROM messages
+            WHERE chat_id = $1
+              AND created_at >= $2
+              AND analytics_counted = TRUE
+            "#,
+        )
+        .bind(cand.chat_id)
+        .bind(since)
+        .fetch_one(state.db.pool())
+        .await
+        {
+            Ok(n) => n,
+            Err(err) => {
+                warn!(chat_id = cand.chat_id, error = %err, "failed counting weekly messages");
+                release_digest_claim(state.db.pool(), cand.chat_id, &cand.iso_week).await;
+                continue;
+            }
+        };
+
+        if weekly_msgs < MIN_WEEKLY_DIGEST_MESSAGES {
+            debug!(
+                chat_id = cand.chat_id,
+                weekly_msgs,
+                iso_week = %cand.iso_week,
+                "skipping weekly digest for quiet chat"
+            );
+            continue;
+        }
+
+        let modules = ChatModules {
+            stats: chat.module_stats,
+            reputation: chat.module_reputation,
+            quotes: chat.module_quotes,
+            daily: chat.module_daily,
+            challenges: chat.module_challenges,
+            fun: chat.module_fun,
+        };
+        let html = match build_weekly_digest_html(
+            state.db.pool(),
+            cand.chat_id,
+            &chat.title,
+            modules,
+            weekly_msgs,
+            since,
+            cand.local_date,
+        )
+        .await
+        {
+            Ok(Some(h)) => h,
+            Ok(None) => continue,
+            Err(err) => {
+                warn!(chat_id = cand.chat_id, error = %err, "failed building weekly digest HTML");
+                release_digest_claim(state.db.pool(), cand.chat_id, &cand.iso_week).await;
+                continue;
+            }
+        };
+
+        let cid = ChatId(cand.chat_id);
+        let tid = home_thread(chat.home_thread_id);
+        match send_html(bot, &state.metrics, cid, tid, None, &html).await {
+            Ok(_) => {
+                sent += 1;
+                state
+                    .metrics
+                    .bot_digest_sent_total
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            Err(err) => {
+                warn!(
+                    chat_id = cand.chat_id,
+                    iso_week = %cand.iso_week,
+                    error = %err,
+                    "failed sending weekly digest; releasing claim if transient"
+                );
+                // Откатываем claim только при временной ошибке (если бота кикнули, оставляем помеченным).
+                if !matches!(
+                    err,
+                    crate::error::AppError::Telegram(teloxide::RequestError::Api(
+                        teloxide::ApiError::BotKicked
+                            | teloxide::ApiError::BotKickedFromSupergroup
+                            | teloxide::ApiError::BotKickedFromChannel
+                            | teloxide::ApiError::ChatNotFound
+                            | teloxide::ApiError::GroupDeactivated
+                    ))
+                ) {
+                    release_digest_claim(state.db.pool(), cand.chat_id, &cand.iso_week).await;
+                }
+            }
+        }
+    }
+
+    Ok(sent)
+}
+
+async fn release_digest_claim(pool: &sqlx::PgPool, chat_id: i64, iso_week: &str) {
+    let _ = sqlx::query(
+        "UPDATE chats SET weekly_digest_last_sent_week = NULL WHERE chat_id = $1 AND weekly_digest_last_sent_week = $2",
+    )
+    .bind(chat_id)
+    .bind(iso_week)
+    .execute(pool)
+    .await;
+}
+
+#[derive(FromRow)]
+struct NamedCount {
+    display_name: String,
+    cnt: i64,
+}
+
+#[derive(FromRow)]
+struct DailyDigestRow {
+    game_kind: String,
+    display_name: String,
+    cnt: i64,
+}
+
+async fn build_weekly_digest_html(
+    pool: &sqlx::PgPool,
+    chat_id: i64,
+    chat_title: &str,
+    modules: ChatModules,
+    weekly_msgs: i64,
+    since: DateTime<Utc>,
+    local_date: NaiveDate,
+) -> AppResult<Option<String>> {
+    let mut sections: Vec<String> = Vec::new();
+
+    if modules.stats && cfg!(feature = "stats") {
+        let top_members = sqlx::query_as::<_, NamedCount>(
+            r#"
+            SELECT
+                COALESCE(
+                    NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+                    NULLIF(u.username, ''),
+                    'id:' || m.user_id::TEXT
+                ) AS display_name,
+                COUNT(*)::BIGINT AS cnt
+            FROM messages m
+            LEFT JOIN users u ON u.user_id = m.user_id
+            WHERE m.chat_id = $1
+              AND m.created_at >= $2
+              AND m.analytics_counted = TRUE
+              AND m.user_id IS NOT NULL
+            GROUP BY m.user_id, u.first_name, u.last_name, u.username
+            ORDER BY cnt DESC, m.user_id ASC
+            LIMIT 3
+            "#,
+        )
+        .bind(chat_id)
+        .bind(since)
+        .fetch_all(pool)
+        .await?;
+
+        let mut block = format!(
+            "📊 <b>Активность:</b> {} {}\n",
+            format_number(weekly_msgs),
+            plural_ru(weekly_msgs, "сообщение", "сообщения", "сообщений"),
+        );
+        for (idx, m) in top_members.iter().enumerate() {
+            let medal = match idx {
+                0 => "🥇",
+                1 => "🥈",
+                _ => "🥉",
+            };
+            block.push_str(&format!(
+                "{medal} {} ({})\n",
+                escape_html(&m.display_name.replace('@', "＠")),
+                format_number(m.cnt),
+            ));
+        }
+        sections.push(block.trim_end().to_owned());
+    }
+
+    if modules.reputation && cfg!(feature = "reputation") {
+        let top_rep = sqlx::query_as::<_, NamedCount>(
+            r#"
+            SELECT
+                COALESCE(
+                    NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+                    NULLIF(u.username, ''),
+                    'id:' || rl.target_id::TEXT
+                ) AS display_name,
+                SUM(rl.delta)::BIGINT AS cnt
+            FROM rep_ledger rl
+            LEFT JOIN users u ON u.user_id = rl.target_id
+            WHERE rl.chat_id = $1
+              AND rl.created_at >= $2
+              AND rl.delta > 0
+            GROUP BY rl.target_id, u.first_name, u.last_name, u.username
+            ORDER BY cnt DESC, rl.target_id ASC
+            LIMIT 3
+            "#,
+        )
+        .bind(chat_id)
+        .bind(since)
+        .fetch_all(pool)
+        .await?;
+
+        if !top_rep.is_empty() {
+            let mut block = "⭐️ <b>Лидеры репутации за неделю:</b>\n".to_owned();
+            for (idx, r) in top_rep.iter().enumerate() {
+                block.push_str(&format!(
+                    "{}. {} (+{})\n",
+                    idx + 1,
+                    escape_html(&r.display_name.replace('@', "＠")),
+                    format_number(r.cnt),
+                ));
+            }
+            sections.push(block.trim_end().to_owned());
+        }
+    }
+
+    if modules.quotes && cfg!(feature = "quotes") {
+        let saved_quotes: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)::BIGINT
+            FROM sticker_pack_items spi
+            JOIN sticker_packs sp ON sp.id = spi.pack_id
+            WHERE sp.chat_id = $1
+              AND spi.created_at >= $2
+            "#,
+        )
+        .bind(chat_id)
+        .bind(since)
+        .fetch_one(pool)
+        .await?;
+        if saved_quotes > 0 {
+            sections.push(format!(
+                "💬 <b>Цитаты:</b> в стикерпак чата добавлено <b>{}</b> {}",
+                format_number(saved_quotes),
+                plural_ru(saved_quotes, "стикер", "стикера", "стикеров"),
+            ));
+        }
+    }
+
+    if modules.daily && cfg!(feature = "daily") {
+        // Ровно 7 локальных календарных дней: (local_date - 7, local_date].
+        let daily_rows = sqlx::query_as::<_, DailyDigestRow>(
+            r#"
+            SELECT
+                r.game_kind,
+                COALESCE(
+                    NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+                    NULLIF(u.username, ''),
+                    'id:' || r.winner_user_id::TEXT
+                ) AS display_name,
+                COUNT(*)::BIGINT AS cnt
+            FROM daily_game_rolls r
+            LEFT JOIN users u ON u.user_id = r.winner_user_id
+            WHERE r.chat_id = $1
+              AND r.revealed = TRUE
+              AND r.roll_date > ($2::date - 7)
+              AND r.roll_date <= $2::date
+            GROUP BY r.game_kind, r.winner_user_id, u.first_name, u.last_name, u.username
+            ORDER BY r.game_kind ASC, cnt DESC, r.winner_user_id ASC
+            "#,
+        )
+        .bind(chat_id)
+        .bind(local_date)
+        .fetch_all(pool)
+        .await?;
+        let human_top: Vec<_> = daily_rows
+            .iter()
+            .filter(|r| r.game_kind == "human")
+            .take(2)
+            .collect();
+        let pidor_top: Vec<_> = daily_rows
+            .iter()
+            .filter(|r| r.game_kind == "pidor")
+            .take(2)
+            .collect();
+        if !human_top.is_empty() || !pidor_top.is_empty() {
+            let mut block = "🎲 <b>Итоги игр дня:</b>\n".to_owned();
+            for r in human_top {
+                block.push_str(&format!(
+                    "👑 Человек дня: {} ({} {})\n",
+                    escape_html(&r.display_name.replace('@', "＠")),
+                    r.cnt,
+                    plural_ru(r.cnt, "раз", "раза", "раз"),
+                ));
+            }
+            for r in pidor_top {
+                block.push_str(&format!(
+                    "🌈 Пидор дня: {} ({} {})\n",
+                    escape_html(&r.display_name.replace('@', "＠")),
+                    r.cnt,
+                    plural_ru(r.cnt, "раз", "раза", "раз"),
+                ));
+            }
+            sections.push(block.trim_end().to_owned());
+        }
+    }
+
+    if modules.challenges && cfg!(feature = "challenges") {
+        let active_nomat: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::BIGINT FROM nofuck_challenges WHERE chat_id = $1 AND active = TRUE",
+        )
+        .bind(chat_id)
+        .fetch_one(pool)
+        .await?;
+        if active_nomat > 0 {
+            sections.push(format!(
+                "👮‍♂️ <b>Без мата:</b> сейчас держатся <b>{}</b> {}",
+                active_nomat,
+                plural_ru(active_nomat, "участник", "участника", "участников"),
+            ));
+        }
+    }
+
+    if sections.is_empty() {
+        return Ok(None);
+    }
+
+    Ok(Some(format!(
+        "🗞 <b>Итоги недели: {}</b>\n\n{}\n\nОтключить дайджест: /settings",
+        escape_html(chat_title),
+        sections.join("\n\n"),
+    )))
+}

@@ -253,6 +253,28 @@ async fn render_dm_items(
         }
     };
 
+    let stored_ctx = super::actions::StoredQuoteContext {
+        message_ids: Vec::new(),
+        fallback_bubbles: bubbles
+            .iter()
+            .map(|b| super::actions::StoredFallbackBubble {
+                sender_id: b.sender_id,
+                sender_name: b.sender_name.clone(),
+                text: b.text.clone(),
+            })
+            .collect(),
+        include_reply: settings.include_reply,
+        include_media: settings.include_media,
+        text_only: false,
+        smart_crop: settings.smart_crop,
+        show_role_badge: false,
+        show_topic_badge: false,
+        style: style.as_db().to_owned(),
+        backdrop: backdrop.as_db().to_owned(),
+        sticker_emoji: settings.sticker_emoji.clone(),
+        is_group: false,
+    };
+
     if let Err(err) = render_and_send_quote(
         bot,
         state,
@@ -265,6 +287,7 @@ async fn render_dm_items(
         false,
         false,
         settings.smart_crop,
+        Some((&stored_ctx, None)),
     )
     .await
     {

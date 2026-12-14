@@ -1,18 +1,26 @@
+#[cfg(all(feature = "renderer", any(feature = "quotes", feature = "daily")))]
+mod avatar;
 pub mod commands;
 pub mod cooldowns;
+pub mod dm_settings;
 mod gif_cleanup;
 pub mod handlers;
 pub mod modules;
 pub mod outbound;
+#[cfg(feature = "quotes")]
 pub mod quote_handler;
 pub mod releases;
+pub mod schedulers;
 pub mod services;
 pub mod telegram;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+#[cfg(feature = "daily")]
+use std::time::Duration;
+use std::time::Instant;
 
+#[cfg(feature = "fun")]
 use chrono::NaiveDate;
 use dashmap::{DashMap, DashSet};
 use moka::sync::Cache as SyncCache;
@@ -25,9 +33,12 @@ use tokio_util::task::TaskTracker;
 use crate::config::{AppConfig, ChatCooldownSettings};
 use crate::db::Database;
 use crate::db::rep::ChatRepTriggers;
+#[cfg(feature = "fun")]
 use crate::features::jokes::AnekSearchEntry;
 use crate::observability::{Metrics, RuntimeSnapshot};
+#[cfg(feature = "renderer")]
 use crate::render::QuoteRenderer;
+#[cfg(feature = "renderer")]
 use crate::render::assets::AssetCache;
 pub use gif_cleanup::GifCleanup;
 pub use outbound::{
@@ -57,19 +68,28 @@ pub struct UserMeta {
 pub struct AppState {
     pub cfg: Arc<AppConfig>,
     pub db: Database,
+    #[cfg(any(feature = "renderer", feature = "fun"))]
     pub http: reqwest::Client,
+    #[cfg(feature = "fun")]
     pub llm_http: reqwest::Client,
+    #[cfg(feature = "renderer")]
     pub renderer: QuoteRenderer,
+    #[cfg(feature = "renderer")]
     pub assets: AssetCache,
     pub metrics: Arc<Metrics>,
     pub outbound: OutboundSender,
     pub bot_username: Arc<String>,
     pub bot_user_id: i64,
+    #[cfg(feature = "fun")]
     pub anekdot_base_url: Arc<str>,
+    #[cfg(feature = "fun")]
     pub anek_searches: SyncCache<String, Arc<AnekSearchEntry>>,
+    #[cfg(feature = "fun")]
     pub llm_cooldowns: SyncCache<i64, Instant>,
+    #[cfg(feature = "fun")]
     pub llm_daily_usage: SyncCache<(i64, NaiveDate), u32>,
     pub command_cooldowns: cooldowns::CommandCooldowns,
+    #[cfg(feature = "quotes")]
     pub dm_forward_batches: Arc<DashMap<(i64, i64), quote_handler::PendingForwardBatch>>,
     /// Dedicated tracker for offloaded heavy commands so shutdown drains them before `outbound.drain()`.
     pub command_tasks: TaskTracker,
@@ -77,12 +97,19 @@ pub struct AppState {
     pub tasks: TaskTracker,
     pub shutdown: CancellationToken,
     pub active_nofuck: Arc<DashSet<(i64, i64)>>,
+    #[cfg(feature = "daily")]
     pub daily_rolls_in_progress: Arc<DashSet<(i64, &'static str)>>,
+    #[cfg(feature = "daily")]
     pub daily_suspense_delay: Duration,
     pub help_debounce: SyncCache<(i64, i32), Instant>,
-    pub active_help_hubs: Arc<DashMap<i64, i32>>,
+    pub active_help_hubs: Arc<DashMap<(i64, i32), i32>>,
+    pub pending_audits: Arc<dm_settings::PendingAuditState>,
+    pub chat_modules: SyncCache<i64, modules::ChatModules>,
+    pub delete_trigger_commands: SyncCache<i64, bool>,
+    pub synced_chat_commands: SyncCache<i64, modules::ChatModules>,
     pub auto_cleanup_secs: SyncCache<i64, u64>,
-    pub daystats_debounce: SyncCache<(i64, i32, &'static str), Instant>,
+    #[cfg(feature = "daily")]
+    pub daystats_debounce: SyncCache<(i64, i32, &'static str, &'static str), Instant>,
     pub pending_bot_memberships: Arc<DashMap<i64, handlers::PendingBotMembership>>,
     pub known_chats: SyncCache<i64, ChatMeta>,
     pub known_users: SyncCache<i64, UserMeta>,
@@ -96,7 +123,9 @@ pub struct AppState {
     pub chat_ranks: SyncCache<i64, i64>,
     pub chat_ranks_table: SyncCache<u8, Arc<HashMap<i64, i64>>>,
     pub pack_locks: Arc<DashMap<i64, Arc<Mutex<()>>>>,
+    #[cfg(feature = "quotes")]
     pub pending_pack_creations: SyncCache<String, quote_handler::PendingPackCreation>,
+    #[cfg(feature = "quotes")]
     pub pending_pack_imports: SyncCache<String, quote_handler::PendingPackImport>,
 }
 
@@ -121,7 +150,10 @@ impl AppState {
         RuntimeSnapshot {
             in_flight_tasks: self.command_tasks.len() + self.tasks.len(),
             outbound_queue_depth: self.outbound.queue_depth(),
+            #[cfg(feature = "quotes")]
             dm_batches_pending: self.dm_forward_batches.len(),
+            #[cfg(not(feature = "quotes"))]
+            dm_batches_pending: 0,
             active_nofuck_participants: self.active_nofuck.len(),
             known_chats: self.known_chats.entry_count() as usize,
             known_users: self.known_users.entry_count() as usize,
@@ -131,14 +163,32 @@ impl AppState {
             gif_enabled: self.gif_enabled.entry_count() as usize,
             toxic_holders: self.toxic_holders.entry_count() as usize,
             chat_ranks: self.chat_ranks.entry_count() as usize,
+            #[cfg(feature = "fun")]
             anek_searches: self.anek_searches.entry_count() as usize,
+            #[cfg(not(feature = "fun"))]
+            anek_searches: 0,
+            #[cfg(feature = "fun")]
             llm_cooldowns: self.llm_cooldowns.entry_count() as usize,
+            #[cfg(not(feature = "fun"))]
+            llm_cooldowns: 0,
             command_user_cooldowns: self.command_cooldowns.user_entry_count(),
             command_global_cooldowns: self.command_cooldowns.global_entry_count(),
+            #[cfg(feature = "quotes")]
             pending_pack_creations: self.pending_pack_creations.entry_count() as usize,
+            #[cfg(not(feature = "quotes"))]
+            pending_pack_creations: 0,
+            #[cfg(feature = "quotes")]
             pending_pack_imports: self.pending_pack_imports.entry_count() as usize,
+            #[cfg(not(feature = "quotes"))]
+            pending_pack_imports: 0,
+            #[cfg(feature = "renderer")]
             ram_images: self.assets.ram_cache_entries(),
+            #[cfg(not(feature = "renderer"))]
+            ram_images: 0,
+            #[cfg(feature = "renderer")]
             ram_image_cache_bytes: self.assets.ram_cache_weighted_bytes(),
+            #[cfg(not(feature = "renderer"))]
+            ram_image_cache_bytes: 0,
         }
     }
 }

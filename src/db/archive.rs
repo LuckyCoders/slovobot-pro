@@ -66,6 +66,7 @@ pub struct ArchivedMessage {
     pub created_at: DateTime<Utc>,
 }
 
+#[cfg(feature = "quotes")]
 impl ArchivedMessage {
     pub(crate) fn bubble_key(&self) -> Result<&str, i32> {
         self.media_group_id
@@ -751,13 +752,19 @@ pub async fn migrate_chat_id(
             rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns,
             archive_texts, delete_archive_on_leave, created_at, updated_at,
             bot_status, bot_is_admin, bot_status_updated_at,
-            release_notifications, release_notification_version, auto_cleanup_secs
+            release_notifications, release_notification_version, auto_cleanup_secs,
+            module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun,
+            delete_trigger_commands, home_thread_id, weekly_digest_enabled, weekly_digest_last_sent_week,
+            daily_autodraw_enabled, daily_autodraw_hour, daily_autodraw_last_attempt, welcome_message_id
         )
         SELECT $2, 'supergroup', title, username, is_forum,
                rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns,
                archive_texts, delete_archive_on_leave, created_at, NOW(),
                bot_status, bot_is_admin, bot_status_updated_at,
-               release_notifications, release_notification_version, auto_cleanup_secs
+               release_notifications, release_notification_version, auto_cleanup_secs,
+               module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun,
+               delete_trigger_commands, home_thread_id, weekly_digest_enabled, weekly_digest_last_sent_week,
+               daily_autodraw_enabled, daily_autodraw_hour, daily_autodraw_last_attempt, welcome_message_id
         FROM chats
         WHERE chat_id = $1
         ON CONFLICT (chat_id) DO UPDATE SET
@@ -780,6 +787,20 @@ pub async fn migrate_chat_id(
             release_notifications = CASE WHEN chats.release_notification_version IS NULL
                                          THEN EXCLUDED.release_notifications ELSE chats.release_notifications END,
             release_notification_version = GREATEST(chats.release_notification_version, EXCLUDED.release_notification_version),
+            module_stats = EXCLUDED.module_stats,
+            module_reputation = EXCLUDED.module_reputation,
+            module_quotes = EXCLUDED.module_quotes,
+            module_daily = EXCLUDED.module_daily,
+            module_challenges = EXCLUDED.module_challenges,
+            module_fun = EXCLUDED.module_fun,
+            delete_trigger_commands = EXCLUDED.delete_trigger_commands,
+            home_thread_id = COALESCE(chats.home_thread_id, EXCLUDED.home_thread_id),
+            weekly_digest_enabled = EXCLUDED.weekly_digest_enabled,
+            weekly_digest_last_sent_week = COALESCE(chats.weekly_digest_last_sent_week, EXCLUDED.weekly_digest_last_sent_week),
+            daily_autodraw_enabled = EXCLUDED.daily_autodraw_enabled,
+            daily_autodraw_hour = EXCLUDED.daily_autodraw_hour,
+            daily_autodraw_last_attempt = GREATEST(chats.daily_autodraw_last_attempt, EXCLUDED.daily_autodraw_last_attempt),
+            welcome_message_id = COALESCE(chats.welcome_message_id, EXCLUDED.welcome_message_id),
             created_at = LEAST(chats.created_at, EXCLUDED.created_at),
             updated_at = NOW()
         "#,
@@ -1418,6 +1439,40 @@ pub async fn migrate_chat_id(
         .execute(&mut *tx)
         .await?;
 
+    // 7c. Migrate active quote sticker contexts and votes to new_chat_id.
+    sqlx::query(
+        r#"
+        INSERT INTO quote_sticker_contexts (
+            chat_id, sticker_message_id, source_message_id, thread_id, payload_json, expires_at, saved_to_pack
+        )
+        SELECT $2, sticker_message_id, source_message_id, thread_id, payload_json, expires_at, saved_to_pack
+        FROM quote_sticker_contexts
+        WHERE chat_id = $1
+        ON CONFLICT (chat_id, sticker_message_id) DO NOTHING
+        "#,
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"
+        INSERT INTO quote_pack_votes (chat_id, sticker_message_id, user_id, created_at)
+        SELECT $2, sticker_message_id, user_id, created_at
+        FROM quote_pack_votes
+        WHERE chat_id = $1
+        ON CONFLICT (chat_id, sticker_message_id, user_id) DO NOTHING
+        "#,
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM quote_sticker_contexts WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+
     // 8. Record idempotency row and retire old `chats` row
     sqlx::query(
         "INSERT INTO chat_migrations (old_chat_id, new_chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -1529,12 +1584,46 @@ pub async fn redact_user_texts_in_chat(
         }
         tokio::task::yield_now().await;
     }
+    // Also scrub any quote sticker contexts containing this user's messages or fallback text.
+    let _ = sqlx::query(
+        r#"
+        DELETE FROM quote_sticker_contexts q
+        WHERE q.chat_id = $1
+          AND (
+              EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(COALESCE(q.payload_json->'fallback_bubbles', '[]'::jsonb)) AS b
+                  WHERE (b->>'sender_id')::BIGINT = $2
+              )
+              OR EXISTS (
+                  SELECT 1
+                  FROM messages m
+                  WHERE m.chat_id = $1
+                    AND m.user_id = $2
+                    AND m.message_id = ANY (
+                        ARRAY(
+                            SELECT (v)::INT
+                            FROM jsonb_array_elements_text(COALESCE(q.payload_json->'message_ids', '[]'::jsonb)) AS v
+                        )
+                    )
+              )
+          )
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .execute(pool)
+    .await;
     Ok(total)
 }
 
 /// Redact all archived message texts, entities, and special payloads in a chat (admin purge or
 /// bot leave) in bounded 5000-row batches so large chats never hold long table locks.
 pub async fn redact_chat_texts(pool: &PgPool, chat_id: i64) -> AppResult<u64> {
+    let _ = sqlx::query("DELETE FROM quote_sticker_contexts WHERE chat_id = $1")
+        .bind(chat_id)
+        .execute(pool)
+        .await;
     const BATCH_LIMIT: i64 = 5000;
     let mut total = 0u64;
     loop {

@@ -59,6 +59,7 @@ pub struct StickerUsageRow {
     pub file_unique_id: String,
     pub file_id: String,
     pub set_name: Option<String>,
+    pub pack_title: Option<String>,
     pub emoji: Option<String>,
     pub use_count: i64,
 }
@@ -66,8 +67,19 @@ pub struct StickerUsageRow {
 #[derive(Debug, Clone, FromRow)]
 pub struct TopPackUsageRow {
     pub set_name: String,
+    pub pack_title: Option<String>,
     pub total_uses: i64,
     pub unique_stickers: i64,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct QuoteStickerContextRow {
+    pub chat_id: i64,
+    pub sticker_message_id: i32,
+    pub source_message_id: Option<i32>,
+    pub thread_id: Option<i64>,
+    pub payload_json: serde_json::Value,
+    pub saved_to_pack: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -623,10 +635,14 @@ pub async fn get_top_used_stickers(
         (None, false) => {
             sqlx::query_as::<_, StickerUsageRow>(
                 r#"
-                SELECT file_unique_id, file_id, set_name, emoji, use_count
-                FROM sticker_usage
-                WHERE chat_id = $1
-                ORDER BY use_count DESC, last_used_at DESC
+                SELECT su.file_unique_id, su.file_id, su.set_name, sp.pack_title, su.emoji, su.use_count
+                FROM sticker_usage su
+                LEFT JOIN sticker_packs sp
+                  ON sp.chat_id = su.chat_id
+                 AND sp.is_deleted = FALSE
+                 AND LOWER(sp.pack_name) = LOWER(su.set_name)
+                WHERE su.chat_id = $1
+                ORDER BY su.use_count DESC, su.last_used_at DESC
                 LIMIT $2
                 "#,
             )
@@ -638,7 +654,7 @@ pub async fn get_top_used_stickers(
         (None, true) => {
             sqlx::query_as::<_, StickerUsageRow>(
                 r#"
-                SELECT su.file_unique_id, su.file_id, su.set_name, su.emoji, su.use_count
+                SELECT su.file_unique_id, su.file_id, su.set_name, sp.pack_title, su.emoji, su.use_count
                 FROM sticker_usage su
                 JOIN sticker_packs sp
                   ON sp.chat_id = su.chat_id
@@ -671,11 +687,16 @@ pub async fn get_top_used_stickers(
                 SELECT w.file_unique_id,
                        COALESCE(su.file_id, '') AS file_id,
                        su.set_name,
+                       sp.pack_title,
                        su.emoji,
                        w.cnt AS use_count
                 FROM windowed w
                 JOIN sticker_usage su
                   ON su.chat_id = $1 AND su.file_unique_id = w.file_unique_id
+                LEFT JOIN sticker_packs sp
+                  ON sp.chat_id = su.chat_id
+                 AND sp.is_deleted = FALSE
+                 AND LOWER(sp.pack_name) = LOWER(su.set_name)
                 ORDER BY w.cnt DESC, w.last_at DESC
                 LIMIT $3
                 "#,
@@ -703,6 +724,7 @@ pub async fn get_top_used_stickers(
                 SELECT w.file_unique_id,
                        su.file_id,
                        su.set_name,
+                       sp.pack_title,
                        su.emoji,
                        w.cnt AS use_count
                 FROM windowed w
@@ -734,12 +756,17 @@ pub async fn get_top_used_packs(
 ) -> AppResult<Vec<TopPackUsageRow>> {
     let rows = sqlx::query_as::<_, TopPackUsageRow>(
         r#"
-        SELECT set_name,
-               SUM(use_count)::BIGINT AS total_uses,
+        SELECT su.set_name,
+               MAX(sp.pack_title) AS pack_title,
+               SUM(su.use_count)::BIGINT AS total_uses,
                COUNT(*)::BIGINT AS unique_stickers
-        FROM sticker_usage
-        WHERE chat_id = $1 AND set_name IS NOT NULL AND set_name <> ''
-        GROUP BY set_name
+        FROM sticker_usage su
+        LEFT JOIN sticker_packs sp
+          ON sp.chat_id = su.chat_id
+         AND sp.is_deleted = FALSE
+         AND LOWER(sp.pack_name) = LOWER(su.set_name)
+        WHERE su.chat_id = $1 AND su.set_name IS NOT NULL AND su.set_name <> ''
+        GROUP BY su.set_name
         ORDER BY total_uses DESC, unique_stickers DESC
         LIMIT $2
         "#,
@@ -749,4 +776,150 @@ pub async fn get_top_used_packs(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+pub async fn save_quote_sticker_context(
+    pool: &PgPool,
+    chat_id: i64,
+    sticker_message_id: i32,
+    source_message_id: Option<i32>,
+    thread_id: Option<i64>,
+    payload_json: &serde_json::Value,
+    ttl_secs: i64,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO quote_sticker_contexts (
+            chat_id, sticker_message_id, source_message_id, thread_id, payload_json, expires_at
+        )
+        VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(secs => $6))
+        ON CONFLICT (chat_id, sticker_message_id) DO UPDATE SET
+            source_message_id = EXCLUDED.source_message_id,
+            thread_id = EXCLUDED.thread_id,
+            payload_json = EXCLUDED.payload_json,
+            expires_at = EXCLUDED.expires_at
+        "#,
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .bind(source_message_id)
+    .bind(thread_id)
+    .bind(payload_json)
+    .bind(ttl_secs.max(60) as f64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn get_quote_sticker_context(
+    pool: &PgPool,
+    chat_id: i64,
+    sticker_message_id: i32,
+) -> AppResult<Option<QuoteStickerContextRow>> {
+    let row = sqlx::query_as::<_, QuoteStickerContextRow>(
+        r#"
+        SELECT chat_id, sticker_message_id, source_message_id, thread_id, payload_json, saved_to_pack
+        FROM quote_sticker_contexts
+        WHERE chat_id = $1
+          AND sticker_message_id = $2
+          AND expires_at > NOW()
+        "#,
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+pub async fn get_quote_pack_vote_state(
+    pool: &PgPool,
+    chat_id: i64,
+    sticker_message_id: i32,
+) -> AppResult<Option<(bool, i64)>> {
+    let row = sqlx::query_as::<_, (bool, i64)>(
+        r#"
+        SELECT
+            q.saved_to_pack,
+            (SELECT COUNT(*)::BIGINT FROM quote_pack_votes v WHERE v.chat_id = q.chat_id AND v.sticker_message_id = q.sticker_message_id)
+        FROM quote_sticker_contexts q
+        WHERE q.chat_id = $1 AND q.sticker_message_id = $2
+        "#,
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row)
+}
+
+/// Records a unique member vote for adding a quoted sticker to the chat's sticker pack.
+/// Returns `(newly_inserted, total_unique_votes)`.
+pub async fn record_quote_pack_vote(
+    pool: &PgPool,
+    chat_id: i64,
+    sticker_message_id: i32,
+    user_id: i64,
+) -> AppResult<(bool, i64)> {
+    let inserted = sqlx::query(
+        r#"
+        INSERT INTO quote_pack_votes (chat_id, sticker_message_id, user_id)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (chat_id, sticker_message_id, user_id) DO NOTHING
+        "#,
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        > 0;
+    let total: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM quote_pack_votes WHERE chat_id = $1 AND sticker_message_id = $2",
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .fetch_one(pool)
+    .await?;
+    Ok((inserted, total))
+}
+
+/// Atomically claims the right to save a quote sticker to the active pack (prevents duplicate adds).
+pub async fn claim_quote_pack_save(
+    pool: &PgPool,
+    chat_id: i64,
+    sticker_message_id: i32,
+) -> AppResult<bool> {
+    let rows = sqlx::query(
+        "UPDATE quote_sticker_contexts SET saved_to_pack = TRUE WHERE chat_id = $1 AND sticker_message_id = $2 AND NOT saved_to_pack",
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(rows > 0)
+}
+
+pub async fn unclaim_quote_pack_save(
+    pool: &PgPool,
+    chat_id: i64,
+    sticker_message_id: i32,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE quote_sticker_contexts SET saved_to_pack = FALSE WHERE chat_id = $1 AND sticker_message_id = $2",
+    )
+    .bind(chat_id)
+    .bind(sticker_message_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn prune_expired_quote_contexts(pool: &PgPool) -> AppResult<u64> {
+    let res = sqlx::query("DELETE FROM quote_sticker_contexts WHERE expires_at < NOW()")
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected())
 }

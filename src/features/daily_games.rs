@@ -59,10 +59,7 @@ impl DailyGameKind {
     }
 
     pub const fn stats_command(self) -> &'static str {
-        match self {
-            Self::Pidor => "/pidor_stats",
-            Self::Human => "/human_stats",
-        }
+        "/day_stats"
     }
 }
 

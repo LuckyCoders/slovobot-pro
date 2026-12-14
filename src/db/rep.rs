@@ -6,11 +6,11 @@ use crate::error::AppResult;
 
 pub const DEFAULT_POS_WORDS: &[&str] = &["+"];
 
-pub const DEFAULT_POS_EMOJIS: &[&str] = &[];
+pub const DEFAULT_POS_EMOJIS: &[&str] = &["👍"];
 
 pub const DEFAULT_NEG_WORDS: &[&str] = &["-"];
 
-pub const DEFAULT_NEG_EMOJIS: &[&str] = &[];
+pub const DEFAULT_NEG_EMOJIS: &[&str] = &["👎"];
 
 #[derive(Debug, Clone, FromRow)]
 pub struct RepTriggerRow {
@@ -70,8 +70,10 @@ pub enum RepChangeOutcome {
         giver_balance: i64,
         required: i32,
     },
-    /// The vote would take the recipient below zero. Nothing is recorded and no notice is sent.
-    TargetBelowZero,
+    /// The vote would take the recipient below zero. Nothing is recorded; an ephemeral notice explains why.
+    TargetBelowZero {
+        target_balance: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,7 +485,9 @@ async fn apply_reputation_change_inner(
     // no cooldown and no ledger entry.
     if delta < 0 && target_curr + i64::from(delta) < 0 {
         tx.rollback().await?;
-        return Ok(Some(RepChangeOutcome::TargetBelowZero));
+        return Ok(Some(RepChangeOutcome::TargetBelowZero {
+            target_balance: target_curr,
+        }));
     }
 
     let points = delta.saturating_abs();

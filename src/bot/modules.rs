@@ -3,16 +3,18 @@ use std::time::{Duration, Instant};
 
 use moka::ops::compute::Op;
 use serde::Serialize;
-use teloxide::payloads::{AnswerCallbackQuerySetters, EditMessageTextSetters};
+use teloxide::payloads::{
+    AnswerCallbackQuerySetters, EditMessageTextSetters, SetMyCommandsSetters,
+};
 use teloxide::prelude::*;
 use teloxide::types::{
-    BotCommand as TgBotCommand, InlineKeyboardButton, InlineKeyboardButtonKind,
+    BotCommand as TgBotCommand, BotCommandScope, InlineKeyboardButton, InlineKeyboardButtonKind,
     InlineKeyboardMarkup, LinkPreviewOptions, MessageId, ParseMode, ThreadId,
 };
 
 use crate::bot::commands::BotCommand;
 use crate::bot::telegram::{
-    is_chat_admin, refresh_notice_cleanup, replace_event_notice,
+    cancel_message_cleanup, is_chat_admin, refresh_notice_cleanup, replace_event_notice,
     schedule_interactive_panel_cleanup, spawn_message_cleanup,
 };
 use crate::bot::{AppBot, AppState};
@@ -31,6 +33,91 @@ pub enum FeatureModule {
     Challenges,
     Fun,
     Core,
+}
+
+impl FeatureModule {
+    pub const fn is_compiled(self) -> bool {
+        match self {
+            Self::Core => true,
+            Self::Stats => cfg!(feature = "stats"),
+            Self::Reputation => cfg!(feature = "reputation"),
+            Self::Quotes => cfg!(feature = "quotes"),
+            Self::Daily => cfg!(feature = "daily"),
+            Self::Challenges => cfg!(feature = "challenges"),
+            Self::Fun => cfg!(feature = "fun"),
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        MODULES
+            .iter()
+            .find(|module| module.feature == self)
+            .expect("registered feature module")
+            .title_ru
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct ChatModules {
+    #[sqlx(rename = "module_stats")]
+    pub stats: bool,
+    #[sqlx(rename = "module_reputation")]
+    pub reputation: bool,
+    #[sqlx(rename = "module_quotes")]
+    pub quotes: bool,
+    #[sqlx(rename = "module_daily")]
+    pub daily: bool,
+    #[sqlx(rename = "module_challenges")]
+    pub challenges: bool,
+    #[sqlx(rename = "module_fun")]
+    pub fun: bool,
+}
+
+impl ChatModules {
+    pub const fn new_chat_defaults() -> Self {
+        Self {
+            daily: false,
+            challenges: false,
+            fun: false,
+            ..Self::all_compiled()
+        }
+    }
+
+    pub const fn all_compiled() -> Self {
+        Self {
+            stats: FeatureModule::Stats.is_compiled(),
+            reputation: FeatureModule::Reputation.is_compiled(),
+            quotes: FeatureModule::Quotes.is_compiled(),
+            daily: FeatureModule::Daily.is_compiled(),
+            challenges: FeatureModule::Challenges.is_compiled(),
+            fun: FeatureModule::Fun.is_compiled(),
+        }
+    }
+
+    pub const fn is_enabled(&self, module: FeatureModule) -> bool {
+        module.is_compiled()
+            && match module {
+                FeatureModule::Core => true,
+                FeatureModule::Stats => self.stats,
+                FeatureModule::Reputation => self.reputation,
+                FeatureModule::Quotes => self.quotes,
+                FeatureModule::Daily => self.daily,
+                FeatureModule::Challenges => self.challenges,
+                FeatureModule::Fun => self.fun,
+            }
+    }
+
+    pub fn set(&mut self, module: FeatureModule, enabled: bool) {
+        match module {
+            FeatureModule::Core => {}
+            FeatureModule::Stats => self.stats = enabled,
+            FeatureModule::Reputation => self.reputation = enabled,
+            FeatureModule::Quotes => self.quotes = enabled,
+            FeatureModule::Daily => self.daily = enabled,
+            FeatureModule::Challenges => self.challenges = enabled,
+            FeatureModule::Fun => self.fun = enabled,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +224,7 @@ const MODULES: &[Module] = &[
         title_en: "Reputation",
         short_ru: "Оценки сообщений, реакции и рейтинг участников.",
         short_en: "Message votes, reactions and member rankings.",
-        help: "/rating покажет рейтинг.\n/rating_commands покажет слова и реакции для оценок.\n/rating_switch переключает уведомления (для админов).\n\nОтветьте на сообщение «+», «-» или «3/10».",
+        help: "/rating покажет рейтинг.\n/rating_commands покажет слова и реакции для оценок.\n/rating_switch переключает уведомления (для админов).\n\nОтветьте на сообщение «+», «-», «+3» или реакцией 👍 / 👎.",
     },
     Module {
         feature: FeatureModule::Quotes,
@@ -159,7 +246,7 @@ const MODULES: &[Module] = &[
         title_en: "Daily Games",
         short_ru: "Ежедневные розыгрыши и рекорды участников.",
         short_en: "Daily draws and player records.",
-        help: "/reg добавит вас в список участников, /unreg уберет.\n/pidor и /human запустят розыгрыш.\n/pidor_stats и /human_stats покажут результаты.\n\nНапример, /human_stats month покажет итоги месяца.",
+        help: "/reg добавит вас в список участников, /unreg уберет.\n/pidor и /human запустят розыгрыш.\n/day_stats покажет результаты и рекорды.\n\nНапример, /day_stats month покажет итоги месяца.",
     },
     Module {
         feature: FeatureModule::Challenges,
@@ -170,7 +257,7 @@ const MODULES: &[Module] = &[
         title_en: "Challenges",
         short_ru: "Корона токсика и серии «Без мата».",
         short_en: "The toxic crown and swear-free streaks.",
-        help: "/toxic покажет, у кого корона.\n/nofuck_challenge запустит серию «Без мата» или покажет результат.\n/nofuck_hardcore и /nofuck_pardon доступны админам.\n\nОтветьте «Токсик» на сообщение, чтобы передать корону.",
+        help: "/toxic покажет корону и Зал славы.\n/nomat запустит серию «Без мата» или покажет таблицу.\n/nofuck_hardcore и /pardon доступны админам.\n\nОтветьте «Токсик» на сообщение, чтобы передать корону.",
     },
     Module {
         feature: FeatureModule::Fun,
@@ -181,7 +268,7 @@ const MODULES: &[Module] = &[
         title_en: "Jokes & Memes",
         short_ru: "Анекдоты, гифки и стикеры для голосования.",
         short_en: "Jokes, GIFs and stickers to vote on.",
-        help: "/anek пришлет анекдот, /ia сочинит его с нейросетью, если она подключена.\n/gif пришлет одобренную гифку, /gfi предложит гифку на оценку.\n/sfi и /sif покажут стикеры чата.\n\nПопробуйте /anek fresh или /gfi 3.",
+        help: "/anek пришлет анекдот, /ia сочинит его с нейросетью, если она подключена.\n/gif пришлет одобренную гифку, /gif new предложит гифку на оценку.\n/sticker и /sticker top покажут стикеры чата.\n\nПопробуйте /anek fresh или /gif new 3.",
     },
     Module {
         feature: FeatureModule::Core,
@@ -192,45 +279,86 @@ const MODULES: &[Module] = &[
         title_en: "Bot & Privacy",
         short_ru: "Справка, настройки данных, автоочистка и релизы.",
         short_en: "Help, data settings, auto-cleanup and releases.",
-        help: "/privacy покажет, хранит ли чат тексты.\n/forget_me удалит ваши сохраненные тексты в этом чате.\n/about снова покажет приветствие.\n\nНапример, админ может отключить архив текстов через /privacy archive off.",
+        help: "/privacy покажет, хранит ли чат тексты.\n/forget_me удалит ваши сохраненные тексты в этом чате.\n/start снова покажет приветствие, /settings откроет настройки для админов.\n\nНапример, админ может отключить архив текстов через /privacy archive off.",
     },
 ];
 
 pub fn render_group_welcome(
     chat_id: i64,
     bot_is_admin: bool,
-    version: &str,
+    archive_texts: bool,
+    bot_username: &str,
+    modules: ChatModules,
 ) -> (String, InlineKeyboardMarkup) {
     let summary = MODULES
         .iter()
-        .filter(|module| module.toggleable())
+        .filter(|module| module.toggleable() && modules.is_enabled(module.feature))
         .map(|module| format!("{} {}", module.icon, module.title_ru))
         .collect::<Vec<_>>()
         .join(" · ");
-    let mut text = format!(
-        "👋 <b>Я Словобот.</b> v{version}\n\n/stat статистика · /q цитата · «+» репутация\nОтветьте /q или «+» на сообщение.\n\n{summary}"
-    );
-    if !bot_is_admin {
-        text.push_str("\n\n⚠️ Дайте права администратора, чтобы я видел все сообщения и реакции.");
+    let mut text = String::from("👋 <b>Я Словобот!</b>");
+    if modules.is_enabled(FeatureModule::Quotes) {
+        text.push_str("\n\nОтветьте /q на любое смешное сообщение, и я превращу его в стикер.");
+    } else if modules.is_enabled(FeatureModule::Reputation) {
+        text.push_str(
+            "\n\nОтветьте «+» или реакцией 👍 на полезное сообщение, чтобы оценить участника.",
+        );
+    } else if modules.is_enabled(FeatureModule::Stats) {
+        text.push_str("\n\nЯ уже считаю статистику общения в этом чате: проверьте /stat и /top.");
     }
-    text.push_str("\n\nДанные чата: /privacy. Удалить свои тексты: /forget_me.");
+    if !summary.is_empty() {
+        write!(text, "\n\nВключены модули: {summary}").expect("writing to a string");
+    }
+    let archive_state = if archive_texts {
+        "включен"
+    } else {
+        "выключен"
+    };
+    write!(
+        text,
+        "\n🔒 Архив текстов: {archive_state} (/privacy, удалить свои: /forget_me)"
+    )
+    .expect("writing to a string");
+    if !bot_is_admin {
+        text.push_str(
+            "\n\n⚠️ Выдайте право «Удалять сообщения» (администратор), чтобы я видел сообщения, реакции и убирал шум.",
+        );
+    }
+    let bot_name = effective_bot_username(bot_username);
     let markup = InlineKeyboardMarkup::new([[
-        InlineKeyboardButton::callback("📚 Что я умею", callback_data(chat_id, "open", 0)),
-        site_button("🌐 Сайт проекта", ""),
+        InlineKeyboardButton::callback("📚 Возможности", callback_data(chat_id, "open", 0)),
+        InlineKeyboardButton::url(
+            "⚙️ Настроить чат",
+            format!("https://t.me/{bot_name}?start=cfg_{chat_id}")
+                .parse()
+                .expect("valid Telegram deep link"),
+        ),
     ]]);
     (text, markup)
 }
 
-pub fn private_help_keyboard() -> InlineKeyboardMarkup {
-    InlineKeyboardMarkup::new([[
-        InlineKeyboardButton::url(
+fn effective_bot_username(bot_username: &str) -> &str {
+    if bot_username.is_empty() {
+        "slovobot_pro_bot"
+    } else {
+        bot_username
+    }
+}
+
+pub fn private_help_keyboard(bot_username: &str) -> InlineKeyboardMarkup {
+    let bot_name = effective_bot_username(bot_username);
+    InlineKeyboardMarkup::new(vec![
+        vec![InlineKeyboardButton::url(
             "➕ Добавить в группу",
-            "https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages"
+            format!("https://t.me/{bot_name}?startgroup=landing&admin=delete_messages")
                 .parse()
                 .expect("valid Telegram deep link"),
-        ),
-        site_button("🌐 Сайт проекта", ""),
-    ]])
+        )],
+        vec![
+            InlineKeyboardButton::callback("⚙️ Настроить группы", "cfg:0:list:0"),
+            site_button("🌐 Сайт проекта", ""),
+        ],
+    ])
 }
 
 fn callback_data(chat_id: i64, view: &str, owner_uid: u64) -> String {
@@ -250,27 +378,32 @@ pub fn render_help_page(
     chat_id: i64,
     owner_uid: u64,
     page: HelpPage,
+    modules: ChatModules,
 ) -> (String, InlineKeyboardMarkup) {
     let button = |label, target: HelpPage| {
         InlineKeyboardButton::callback(label, callback_data(chat_id, target.view(), owner_uid))
     };
     let back = || vec![button("← Все модули", HelpPage::Hub)];
+    let close_button =
+        InlineKeyboardButton::callback("❌ Закрыть", callback_data(chat_id, "close", 0));
     let (text, rows) = match page {
         HelpPage::Hub => {
-            let modules: Vec<_> = MODULES.iter().filter(|module| module.toggleable()).collect();
-            let mut text = String::from("<b>Команды группы</b>\n\n");
+            let modules: Vec<_> = MODULES.iter().filter(|module| module.toggleable() && modules.is_enabled(module.feature)).collect();
+            let mut text = String::from("<b>Возможности чата</b>\n\n");
             for module in &modules {
                 writeln!(text, "{} <b>{}</b> · {}", module.icon, module.title_ru, module.short_ru)
                     .expect("writing to a string");
             }
-            text.push_str("\n/service откроет настройки для администраторов.");
+            if modules.is_empty() {
+                text.push_str("Сейчас все дополнительные модули выключены. Администратор может включить их в /settings.\n");
+            }
             let mut rows = modules.chunks(2).map(|pair| {
                 pair.iter().map(|module| InlineKeyboardButton::callback(
                     format!("{} {}", module.icon, module.title_ru),
-                    callback_data(chat_id, module.page.view(), owner_uid),
+                    callback_data(chat_id, module.page.view(), 0),
                 )).collect()
             }).collect::<Vec<Vec<_>>>();
-            rows.push(vec![button("🔒 Приватность", HelpPage::Privacy), button("⚙️ Админам", HelpPage::AdminHub)]);
+            rows.push(vec![button("🔒 Приватность", HelpPage::Privacy), close_button]);
             rows.push(vec![site_button("🌐 Подробно на сайте", "#modules")]);
             (text, rows)
         }
@@ -286,7 +419,7 @@ pub fn render_help_page(
         HelpPage::AdminPriv | HelpPage::AdminGames | HelpPage::AdminPacks => {
             let text = match page {
                 HelpPage::AdminPriv => "<b>🔒 Приватность и релизы</b>\n\n/privacy управляет архивом.\n/cooldown настраивает частоту команд.\n/cleanup 60 удаляет служебные ответы через минуту.\n/changelog показывает релизы, /changelog_status состояние рассылки, /changelog_post переключает ее.",
-                HelpPage::AdminGames => "<b>🎛 Игры, карма и медиа</b>\n\n/day_settings настраивает игры дня.\n/rating_commands меняет слова и реакции для оценок, /rating_switch переключает уведомления.\n/gif_off переключает гифки.\n/nofuck_hardcore переключает хардкор-режим, /nofuck_pardon отменяет ложный сброс.",
+                HelpPage::AdminGames => "<b>🎛 Игры, карма и медиа</b>\n\n/day_settings настраивает игры дня.\n/rating_commands меняет слова и реакции для оценок, /rating_switch переключает уведомления.\n/gif_off переключает гифки.\n/nofuck_hardcore переключает хардкор-режим, /pardon отменяет ложный сброс.",
                 HelpPage::AdminPacks => "<b>📦 Стикерпаки и цитаты</b>\n\n/qsettings настраивает цитаты, /qpack открывает управление паками.\nОтветьте /qs на стикер или фото, чтобы сохранить, /qd чтобы удалить, или /qpos 3 чтобы переместить на третье место.",
                 _ => unreachable!(),
             };
@@ -294,7 +427,7 @@ pub fn render_help_page(
         }
         HelpPage::All => {
             let mut text = String::from("<b>Все команды группы</b>");
-            for module in MODULES {
+            for module in MODULES.iter().filter(|module| modules.is_enabled(module.feature)) {
                 let commands = module.commands().map(|cmd| format!("/{}", cmd.metric_name()))
                     .collect::<Vec<_>>().join(" · ");
                 write!(text, "\n\n{} <b>{}</b>\n{commands}", module.icon, module.title_ru)
@@ -305,13 +438,53 @@ pub fn render_help_page(
         HelpPage::Stats | HelpPage::Reputation | HelpPage::Quotes | HelpPage::Daily
         | HelpPage::Challenges | HelpPage::Fun | HelpPage::Privacy => {
             let module = MODULES.iter().find(|module| module.page == page).expect("registered help page");
-            let text = format!("{} <b>{}</b>\n\n{}", module.icon, module.title_ru, module.help);
-            (text, vec![back(), vec![site_button("🌐 На сайте", &format!("#{}", module.id))]])
+            let enabled = modules.is_enabled(module.feature);
+            let text = if enabled {
+                format!("{} <b>{}</b>\n\n{}", module.icon, module.title_ru, module.help)
+            } else {
+                disabled_module_message(module.feature)
+            };
+            let mut rows = Vec::new();
+            if enabled {
+                let launchers: Vec<InlineKeyboardButton> = match page {
+                    HelpPage::Stats => vec![
+                        InlineKeyboardButton::callback("📊 Чат", "hrun:stat"),
+                        InlineKeyboardButton::callback("👤 Я", "hrun:me"),
+                        InlineKeyboardButton::callback("🔤 Топ слов", "hrun:top"),
+                    ],
+                    HelpPage::Reputation => vec![
+                        InlineKeyboardButton::callback("🏆 Рейтинг", "hrun:rating"),
+                    ],
+                    HelpPage::Challenges => vec![
+                        InlineKeyboardButton::callback("🙊 Токсик", "hrun:toxic"),
+                        InlineKeyboardButton::callback("👮‍♂️ Без мата", "hrun:nomat"),
+                    ],
+                    HelpPage::Fun => vec![
+                        InlineKeyboardButton::callback("😂 Анекдот", "hrun:anek"),
+                        InlineKeyboardButton::callback("🎬 Гифка", "hrun:gif"),
+                    ],
+                    HelpPage::Daily => vec![
+                        InlineKeyboardButton::callback("🙋 Участвовать", "hrun:reg"),
+                        InlineKeyboardButton::callback("🏆 Статистика", "hrun:day_stats"),
+                    ],
+                    _ => Vec::new(),
+                };
+                if !launchers.is_empty() {
+                    rows.push(launchers);
+                }
+            }
+            rows.push(vec![
+                button("← Все модули", HelpPage::Hub),
+                close_button,
+            ]);
+            rows.push(vec![site_button("🌐 На сайте", &format!("#{}", module.id))]);
+            (text, rows)
         }
     };
     (text, InlineKeyboardMarkup::new(rows))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn enqueue_help_page(
     bot: &AppBot,
     state: &AppState,
@@ -320,8 +493,9 @@ pub fn enqueue_help_page(
     reply_to: Option<MessageId>,
     owner_uid: u64,
     page: HelpPage,
+    modules: ChatModules,
 ) {
-    let (text, markup) = render_help_page(chat_id.0, owner_uid, page);
+    let (text, markup) = render_help_page(chat_id.0, owner_uid, page, modules);
     state
         .outbound
         .enqueue_help_hub(bot, state, chat_id, thread_id, reply_to, text, markup);
@@ -335,15 +509,24 @@ pub(super) async fn track_help_hub(
     if !(sent.chat.is_group() || sent.chat.is_supergroup()) || sent.id.0 <= 0 {
         return Ok(());
     }
-    if let Some(previous) =
-        replace_event_notice(state.db.pool(), sent.chat.id, 1, HELP_NOTICE_KIND, sent.id).await?
+    let actual_thread = sent.thread_id.map_or(1, |id| id.0.0).max(1);
+    if let Some(previous) = replace_event_notice(
+        state.db.pool(),
+        sent.chat.id,
+        actual_thread,
+        HELP_NOTICE_KIND,
+        sent.id,
+    )
+    .await?
     {
         spawn_message_cleanup(bot, state, sent.chat.id, previous, Duration::ZERO);
         if previous == sent.id {
             return Ok(());
         }
     }
-    state.active_help_hubs.insert(sent.chat.id.0, sent.id.0);
+    state
+        .active_help_hubs
+        .insert((sent.chat.id.0, actual_thread), sent.id.0);
     schedule_interactive_panel_cleanup(bot, state, sent).await
 }
 
@@ -380,9 +563,9 @@ pub async fn handle_help_callback(
         bot.answer_callback_query(q.id.clone()).await?;
         return Ok(());
     };
+    let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
     if msg.chat.id.0 != chat_id
-        || chat_id >= 0
-        || !(msg.chat.is_group() || msg.chat.is_supergroup())
+        || (!is_group && !msg.chat.is_private())
         || !msg
             .from
             .as_ref()
@@ -396,16 +579,35 @@ pub async fn handle_help_callback(
         return Ok(());
     }
 
+    let actual_thread = msg.thread_id.map_or(1, |id| id.0.0).max(1);
+    if view == "close" {
+        if is_group {
+            let _ = cancel_message_cleanup(state, msg.chat.id, msg.id).await;
+            state
+                .active_help_hubs
+                .remove_if(&(chat_id, actual_thread), |_, id| *id == msg.id.0);
+        }
+        let _ = bot.delete_message(msg.chat.id, msg.id).await;
+        bot.answer_callback_query(q.id.clone()).await?;
+        return Ok(());
+    }
+
     if view == "open" && owner_uid == 0 {
         if allow_help_interaction(state, msg) {
+            let chat_modules = if is_group {
+                state.chat_settings().chat_modules(chat_id).await?
+            } else {
+                ChatModules::all_compiled()
+            };
             enqueue_help_page(
                 bot,
                 state,
                 msg.chat.id,
                 msg.thread_id,
                 None,
-                q.from.id.0,
+                0,
                 HelpPage::Hub,
+                chat_modules,
             );
         }
         bot.answer_callback_query(q.id.clone()).await?;
@@ -427,38 +629,46 @@ pub async fn handle_help_callback(
         },
     };
     let needs_admin = page.requires_admin();
-    let is_owner = owner_uid == 0 || q.from.id.0 == owner_uid;
-    if (needs_admin || !is_owner)
-        && !is_chat_admin(bot, &state.metrics, msg.chat.id, q.from.id).await
+    if is_group && needs_admin && !is_chat_admin(bot, &state.metrics, msg.chat.id, q.from.id).await
     {
-        let answer = bot.answer_callback_query(q.id.clone());
-        if needs_admin {
-            answer
-                .text("Только для администраторов чата")
-                .show_alert(true)
-                .await?;
-        } else {
-            answer
-                .text("Это меню открыл другой участник. Откройте свое командой /commands")
-                .await?;
-        }
+        bot.answer_callback_query(q.id.clone())
+            .text("Только для администраторов чата")
+            .show_alert(true)
+            .await?;
         return Ok(());
     }
 
-    let replaced = state
-        .active_help_hubs
-        .get(&chat_id)
-        .is_some_and(|active| *active != msg.id.0);
-    let ready = if replaced || !allow_help_interaction(state, msg) {
-        Ok(false)
+    let ready = if is_group {
+        let replaced = state
+            .active_help_hubs
+            .get(&(chat_id, actual_thread))
+            .is_some_and(|active| *active != msg.id.0);
+        if replaced || !allow_help_interaction(state, msg) {
+            Ok(false)
+        } else {
+            refresh_notice_cleanup(
+                bot,
+                state,
+                msg.chat.id,
+                actual_thread,
+                msg.id,
+                HELP_NOTICE_KIND,
+            )
+            .await
+        }
     } else {
-        refresh_notice_cleanup(bot, state, msg.chat.id, msg.id, HELP_NOTICE_KIND).await
+        Ok(allow_help_interaction(state, msg))
     };
     bot.answer_callback_query(q.id.clone()).await?;
     if !ready? {
         return Ok(());
     }
-    let (text, markup) = render_help_page(chat_id, owner_uid, page);
+    let modules = if is_group {
+        state.chat_settings().chat_modules(chat_id).await?
+    } else {
+        ChatModules::all_compiled()
+    };
+    let (text, markup) = render_help_page(chat_id, 0, page, modules);
     let result = bot
         .edit_message_text(msg.chat.id, msg.id, text)
         .parse_mode(ParseMode::Html)
@@ -495,37 +705,132 @@ fn allow_help_interaction(state: &AppState, msg: &Message) -> bool {
     allowed
 }
 
+pub fn disabled_module_message(module: FeatureModule) -> String {
+    format!(
+        "Модуль «{}» отключен в этом чате. Администратор может включить его в настройках.",
+        module.title()
+    )
+}
+
+pub fn llm_configured(cfg: &crate::config::LlmConfig) -> bool {
+    #[cfg(feature = "fun")]
+    return crate::features::jokes::is_llm_configured(cfg);
+    #[cfg(not(feature = "fun"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
+const GROUP_COMMANDS: &[(BotCommand, &str)] = {
+    use BotCommand::*;
+    &[
+        (Help, "Возможности и команды"),
+        (Start, "Приветствие бота"),
+        (Stat, "Статистика чата"),
+        (Me, "Моя активность и слова"),
+        (Quote, "Сделать цитату"),
+        (Rating, "Рейтинг репутации"),
+        (Anek, "Анекдот"),
+    ]
+};
+
+const ADMIN_COMMANDS: &[(BotCommand, &str)] = {
+    use BotCommand::*;
+    &[
+        (Settings, "Настройки чата в ЛС"),
+        (Privacy, "Приватность чата"),
+        (Cooldown, "Кулдауны команд"),
+    ]
+};
+
+fn commands_for(
+    modules: ChatModules,
+    entries: impl IntoIterator<Item = (BotCommand, &'static str)>,
+) -> Vec<TgBotCommand> {
+    entries
+        .into_iter()
+        .filter(|(cmd, _)| modules.is_enabled(cmd.feature_module()))
+        .map(|(cmd, description)| TgBotCommand::new(cmd.metric_name(), description))
+        .collect()
+}
+
 pub fn scoped_commands(
     llm_configured: bool,
 ) -> (Vec<TgBotCommand>, Vec<TgBotCommand>, Vec<TgBotCommand>) {
     use BotCommand::*;
-    let command = |cmd: BotCommand, description| TgBotCommand::new(cmd.metric_name(), description);
-    let group = vec![
-        command(Commands, "Список команд"),
-        command(About, "О боте"),
-        command(Stat, "Статистика чата"),
-        command(Me, "Моя активность и слова"),
-        command(Quote, "Сделать цитату"),
-        command(Rating, "Рейтинг репутации"),
-        command(Anek, "Анекдот"),
-    ];
+    let modules = ChatModules::all_compiled();
+    let group = commands_for(modules, GROUP_COMMANDS.iter().copied());
     let mut admin = group.clone();
-    admin.extend([
-        command(Service, "Команды администраторов"),
-        command(Privacy, "Приватность чата"),
-        command(Cooldown, "Кулдауны команд"),
-    ]);
-    let mut private = vec![
-        command(Commands, "Список команд"),
-        command(Me, "Моя активность в чатах"),
-        command(Top, "Мои частые слова"),
-        command(Anek, "Анекдот"),
-        command(QuoteSettings, "Настройки цитат"),
-    ];
-    if llm_configured {
-        private.push(command(AiAnek, "Анекдот от нейросети"));
-    }
+    admin.extend(commands_for(modules, ADMIN_COMMANDS.iter().copied()));
+    let private = commands_for(
+        modules,
+        [
+            (Help, "Возможности бота"),
+            (Settings, "Настройки моих групп"),
+            (Me, "Моя активность в чатах"),
+            (Top, "Мои частые слова"),
+            (Anek, "Анекдот"),
+            (QuoteSettings, "Настройки цитат"),
+        ]
+        .into_iter()
+        .chain(llm_configured.then_some((AiAnek, "Анекдот от нейросети"))),
+    );
     (group, admin, private)
+}
+
+pub fn scoped_chat_commands(modules: ChatModules, llm_configured: bool) -> Vec<TgBotCommand> {
+    use BotCommand::*;
+    commands_for(
+        modules,
+        GROUP_COMMANDS
+            .iter()
+            .copied()
+            .chain([
+                (Pidor, "Выбрать пидора дня"),
+                (Human, "Выбрать человека дня"),
+                (DayStats, "Статистика игр дня"),
+                (Toxic, "Токсик чата"),
+                (Nomat, "Вызов «Без мата»"),
+            ])
+            .chain(llm_configured.then_some((AiAnek, "Анекдот от нейросети"))),
+    )
+}
+
+pub async fn sync_chat_commands(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    modules: ChatModules,
+) -> AppResult<()> {
+    if state.synced_chat_commands.get(&chat_id.0) == Some(modules) {
+        return Ok(());
+    }
+
+    let group = scoped_chat_commands(modules, llm_configured(&state.cfg.llm));
+    let mut admin = group.clone();
+    admin.extend(commands_for(modules, ADMIN_COMMANDS.iter().copied()));
+    for (scope, commands) in [
+        (
+            BotCommandScope::Chat {
+                chat_id: chat_id.into(),
+            },
+            group,
+        ),
+        (
+            BotCommandScope::ChatAdministrators {
+                chat_id: chat_id.into(),
+            },
+            admin,
+        ),
+    ] {
+        bot.set_my_commands(commands)
+            .scope(scope)
+            .await
+            .inspect_err(|err| state.metrics.record_telegram_error(err))?;
+    }
+    state.synced_chat_commands.insert(chat_id.0, modules);
+    Ok(())
 }
 
 pub fn export_modules_json() -> String {
@@ -641,18 +946,24 @@ mod tests {
         .into_iter()
         .chain(MODULES.iter().map(|module| module.page))
         {
-            let (text, markup) = render_help_page(i64::MIN, u64::MAX, page);
+            let (text, markup) =
+                render_help_page(i64::MIN, u64::MAX, page, ChatModules::all_compiled());
             assert_typography(&text);
             assert_markup(markup);
         }
         for is_admin in [false, true] {
-            let (text, markup) =
-                render_group_welcome(i64::MIN, is_admin, env!("CARGO_PKG_VERSION"));
+            let (text, markup) = render_group_welcome(
+                i64::MIN,
+                is_admin,
+                true,
+                "slovobot_pro_bot",
+                ChatModules::all_compiled(),
+            );
             assert_typography(&text);
-            assert_eq!(text.contains("⚠️ Дайте права администратора"), !is_admin);
+            assert_eq!(text.contains("⚠️ Выдайте право"), !is_admin);
             assert_markup(markup);
         }
-        assert_markup(private_help_keyboard());
+        assert_markup(private_help_keyboard(""));
         for text in [
             include_str!("../message_defaults/group_help.html"),
             include_str!("../message_defaults/group_service.html"),
@@ -665,6 +976,18 @@ mod tests {
 
     #[test]
     fn scoped_commands_have_the_expected_order_and_llm_gate() {
+        let compiled = |names: &[&str]| {
+            names
+                .iter()
+                .copied()
+                .filter(|name| {
+                    BotCommand::ALL
+                        .into_iter()
+                        .any(|cmd| cmd.metric_name() == *name && cmd.feature_module().is_compiled())
+                })
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
         let names = |commands: Vec<TgBotCommand>| {
             commands
                 .into_iter()
@@ -680,22 +1003,22 @@ mod tests {
         assert_eq!(admin, admin_llm);
         assert_eq!(
             names(group),
-            ["commands", "about", "stat", "me", "q", "rating", "anek"]
+            compiled(&["help", "start", "stat", "me", "q", "rating", "anek"])
         );
         assert_eq!(
             names(admin),
-            [
-                "commands", "about", "stat", "me", "q", "rating", "anek", "service", "privacy",
+            compiled(&[
+                "help", "start", "stat", "me", "q", "rating", "anek", "settings", "privacy",
                 "cooldown",
-            ]
+            ])
         );
         assert_eq!(
             names(private),
-            ["commands", "me", "top", "anek", "qsettings"]
+            compiled(&["help", "settings", "me", "top", "anek", "qsettings"])
         );
         assert_eq!(
             names(private_llm),
-            ["commands", "me", "top", "anek", "qsettings", "ia"]
+            compiled(&["help", "settings", "me", "top", "anek", "qsettings", "ia"])
         );
     }
 }

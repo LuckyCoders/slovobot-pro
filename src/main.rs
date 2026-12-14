@@ -13,21 +13,33 @@ use teloxide::update_listeners::{Polling, UpdateListener};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
-use tracing::{debug, info, warn};
+#[cfg(any(feature = "fun", feature = "quotes"))]
+use tracing::debug;
+use tracing::{info, warn};
 
 use slovobot_pro::bot::handlers::{
     handle_callback_query, handle_edited_message, handle_message, handle_message_reaction,
     handle_message_reaction_count, handle_my_chat_member,
 };
 use slovobot_pro::bot::outbound::OutboundSender;
+#[cfg(feature = "quotes")]
 use slovobot_pro::bot::quote_handler::flush_all_dm_batches;
-use slovobot_pro::bot::{AppBot, AppState, modules, releases};
+use slovobot_pro::bot::{AppBot, AppState, dm_settings, modules, releases};
 use slovobot_pro::config::AppConfig;
-use slovobot_pro::db::{Database, archive, media_pool, nofuck, stats as db_stats};
-use slovobot_pro::features::jokes::{self, ANEKDOT_BASE_URL, anek_search_cache};
+#[cfg(feature = "fun")]
+use slovobot_pro::db::media_pool;
+#[cfg(feature = "challenges")]
+use slovobot_pro::db::nofuck;
+#[cfg(feature = "stats")]
+use slovobot_pro::db::stats as db_stats;
+use slovobot_pro::db::{Database, archive};
+#[cfg(feature = "fun")]
+use slovobot_pro::features::jokes::{ANEKDOT_BASE_URL, anek_search_cache};
 use slovobot_pro::observability::otel::{OtelConfig, OtelLayer};
 use slovobot_pro::observability::{Metrics, init_tracing, run_healthcheck_probe, run_http_server};
+#[cfg(feature = "renderer")]
 use slovobot_pro::render::QuoteRenderer;
+#[cfg(feature = "renderer")]
 use slovobot_pro::render::assets::AssetCache;
 
 #[global_allocator]
@@ -125,11 +137,13 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         None
     };
 
+    #[cfg(feature = "fun")]
     media_pool::reconcile_statuses(
         &mut *db.pool().acquire().await?,
         cfg.storage.gif_approval_score,
     )
     .await?;
+    #[cfg(feature = "stats")]
     if db_stats::backfill_word_stats_if_needed(db.pool(), cfg.analytics.min_word_len).await? {
         info!("rebuilt group word statistics from archived messages");
     }
@@ -162,6 +176,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     });
 
     // General HTTP client for anekdot.ru and Twemoji PNG fetching (direct by default; respects standard HTTPS_PROXY/NO_PROXY)
+    #[cfg(any(feature = "renderer", feature = "fun"))]
     let http = reqwest::Client::builder()
         .tcp_nodelay(true)
         .connect_timeout(Duration::from_secs(5))
@@ -171,6 +186,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .context("failed to build HTTP client")?;
 
     // Dedicated LLM client with redirects disabled so Bearer credentials are never forwarded
+    #[cfg(feature = "fun")]
     let llm_http = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .tcp_nodelay(true)
@@ -185,26 +201,26 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .await
         .inspect_err(|err| metrics.record_telegram_error(err))
         .context("failed to authenticate Telegram bot via getMe")?;
-    let bot_username = me
-        .username
-        .clone()
-        .unwrap_or_else(|| "slovobot_pro".to_owned());
+    let bot_username = me.username.clone().unwrap_or_default();
     let bot_user_id = me.id.0 as i64;
     info!(bot_username = %bot_username, bot_user_id, "authenticated with Telegram Bot API");
 
-    register_bot_commands(&bot, &metrics, jokes::is_llm_configured(&cfg.llm)).await;
+    register_bot_commands(&bot, &metrics, modules::llm_configured(&cfg.llm)).await;
 
+    #[cfg(feature = "renderer")]
     let assets = AssetCache::new(
         cfg.storage.cache_dir.clone(),
         cfg.storage.twemoji_base_url.clone(),
         http.clone(),
     )
     .with_metrics(&metrics);
+    #[cfg(feature = "renderer")]
     if let Err(err) = assets.ensure_dirs() {
         warn!(error = %err, "failed creating cache directories (continuing)");
     }
 
     let active_nofuck = Arc::new(DashSet::new());
+    #[cfg(feature = "challenges")]
     match nofuck::load_active_participants(db.pool()).await {
         Ok(pairs) => {
             let count = pairs.len();
@@ -226,11 +242,15 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let shutdown = CancellationToken::new();
 
     // Fail fast on startup if embedded profanity rules TOML fails to compile.
+    #[cfg(feature = "challenges")]
     slovobot_pro::features::profanity::warmup();
 
     // Periodic maintenance GC (runs once at startup, then every 24h until shutdown)
+    #[cfg(feature = "renderer")]
     let gc_assets = assets.clone();
+    #[cfg(any(feature = "fun", feature = "quotes"))]
     let gc_pool = db.pool().clone();
+    #[cfg(any(feature = "renderer", feature = "fun", feature = "quotes"))]
     let gc_cancel = shutdown.clone();
     let cleanup_bot = bot.clone();
     let cleanup_metrics = Arc::clone(&metrics);
@@ -249,17 +269,26 @@ async fn async_main(healthcheck: bool) -> Result<()> {
             }
         }
     });
+    #[cfg(any(feature = "renderer", feature = "fun", feature = "quotes"))]
     tasks.spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(24 * 3600));
         loop {
             tokio::select! {
                 _ = gc_cancel.cancelled() => break,
                 _ = interval.tick() => {
+                    #[cfg(feature = "renderer")]
                     gc_assets.prune_stale_disk_files(Duration::from_secs(30 * 86_400)).await;
+                    #[cfg(feature = "fun")]
                     match media_pool::prune_old_sent_media(&gc_pool, 14).await {
                         Ok(n) if n > 0 => debug!(pruned_rows = n, "pruned expired bot_sent_media rows"),
                         Ok(_) => {}
                         Err(err) => warn!(error = %err, "failed pruning old bot_sent_media rows"),
+                    }
+                    #[cfg(feature = "quotes")]
+                    match slovobot_pro::db::quotes::prune_expired_quote_contexts(&gc_pool).await {
+                        Ok(n) if n > 0 => debug!(pruned_rows = n, "pruned expired quote_sticker_contexts rows"),
+                        Ok(_) => {}
+                        Err(err) => warn!(error = %err, "failed pruning expired quote_sticker_contexts rows"),
                     }
                 }
             }
@@ -310,10 +339,12 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         }
     });
 
+    #[cfg(feature = "fun")]
     let llm_cooldowns = SyncCache::builder()
         .max_capacity(10_000)
         .time_to_live(Duration::from_secs(cfg.llm.user_cooldown_secs.max(1)))
         .build();
+    #[cfg(feature = "fun")]
     let llm_daily_usage = SyncCache::builder()
         .max_capacity(2_000)
         .time_to_live(Duration::from_secs(48 * 3600))
@@ -359,10 +390,12 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         .max_capacity(4)
         .time_to_live(Duration::from_secs(120))
         .build();
+    #[cfg(feature = "quotes")]
     let pending_pack_creations = SyncCache::builder()
         .max_capacity(64)
         .time_to_live(Duration::from_secs(900))
         .build();
+    #[cfg(feature = "quotes")]
     let pending_pack_imports = SyncCache::builder()
         .max_capacity(32)
         .time_to_live(Duration::from_secs(900))
@@ -372,37 +405,53 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let state = AppState {
         cfg: Arc::clone(&cfg),
         db,
+        #[cfg(any(feature = "renderer", feature = "fun"))]
         http,
+        #[cfg(feature = "fun")]
         llm_http,
+        #[cfg(feature = "renderer")]
         renderer: QuoteRenderer::new(cfg.quotes.max_render_workers),
+        #[cfg(feature = "renderer")]
         assets,
         metrics: Arc::clone(&metrics),
         outbound,
         bot_username: Arc::new(bot_username),
         bot_user_id,
+        #[cfg(feature = "fun")]
         anekdot_base_url: cfg
             .storage
             .anekdot_base_url
             .clone()
             .unwrap_or_else(|| ANEKDOT_BASE_URL.to_owned())
             .into(),
+        #[cfg(feature = "fun")]
         anek_searches: anek_search_cache(),
+        #[cfg(feature = "fun")]
         llm_cooldowns,
+        #[cfg(feature = "fun")]
         llm_daily_usage,
         command_cooldowns,
+        #[cfg(feature = "quotes")]
         dm_forward_batches: Arc::new(DashMap::new()),
         command_tasks: command_tasks.clone(),
         tasks: tasks.clone(),
         shutdown: shutdown.clone(),
         active_nofuck,
+        #[cfg(feature = "daily")]
         daily_rolls_in_progress: Arc::new(DashSet::new()),
+        #[cfg(feature = "daily")]
         daily_suspense_delay: Duration::from_millis(1500),
         help_debounce: SyncCache::builder()
             .max_capacity(1_000)
             .time_to_live(Duration::from_secs(5))
             .build(),
         active_help_hubs: Arc::new(DashMap::new()),
+        pending_audits: Arc::new(dm_settings::PendingAuditState::new()),
         auto_cleanup_secs: SyncCache::new(1_000),
+        chat_modules: SyncCache::new(2_000),
+        delete_trigger_commands: SyncCache::new(2_000),
+        synced_chat_commands: SyncCache::new(2_000),
+        #[cfg(feature = "daily")]
         daystats_debounce: SyncCache::builder()
             .max_capacity(1_000)
             .time_to_live(Duration::from_secs(5))
@@ -420,7 +469,9 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         chat_ranks,
         chat_ranks_table,
         pack_locks: Arc::new(DashMap::new()),
+        #[cfg(feature = "quotes")]
         pending_pack_creations,
+        #[cfg(feature = "quotes")]
         pending_pack_imports,
     };
     let bot_for_shutdown = bot.clone();
@@ -429,6 +480,11 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         let snapshot_state = state.clone();
         metrics.set_runtime_probe(Arc::new(move || snapshot_state.runtime_snapshot()));
     }
+    slovobot_pro::bot::schedulers::spawn_background_schedulers(
+        bot.clone(),
+        state.clone(),
+        shutdown.clone(),
+    );
 
     match bot.get_webhook_info().await {
         Ok(webhook) if webhook.url.is_some() => {
@@ -523,9 +579,15 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     // 1. Flush pending DM forwarded quote batches and let in-flight offloaded commands finish
     //    producing outbound replies BEFORE draining the outbound queue and cancelling timers.
     //    Total bounded shutdown budget: 6 + 10 + 12 + 4 + 2 + 2 + 4 = 40s (<= 50s stop_grace_period).
+    #[cfg(feature = "quotes")]
     let _ = tokio::time::timeout(
         Duration::from_secs(6),
         flush_all_dm_batches(&bot_for_shutdown, &state_for_shutdown),
+    )
+    .await;
+    let _ = tokio::time::timeout(
+        Duration::from_secs(3),
+        dm_settings::flush_all_audit_notices(&bot_for_shutdown, &state_for_shutdown),
     )
     .await;
     command_tasks.close();

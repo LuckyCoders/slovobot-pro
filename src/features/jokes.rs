@@ -16,8 +16,8 @@ use crate::config::LlmConfig;
 use crate::db::anek::{self, CachedJoke};
 use crate::error::{AppError, AppResult};
 use crate::features::text::escape_html;
+use crate::http::read_response_bytes_limited;
 use crate::observability::{AnekdotOutcome, AnekdotSource, Metrics, record_span_error};
-use crate::render::assets::read_response_bytes_limited;
 
 pub const ANEKDOT_BASE_URL: &str = "https://www.anekdot.ru";
 const ANEKDOT_MONTH_PATH: &str = "/release/anekdot/month/";

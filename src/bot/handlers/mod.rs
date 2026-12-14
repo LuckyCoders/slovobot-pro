@@ -1,5 +1,6 @@
 mod commands;
-mod daily_games;
+#[cfg(feature = "daily")]
+pub(crate) mod daily_games;
 mod ingest;
 mod lifecycle;
 
@@ -10,22 +11,63 @@ pub(crate) use lifecycle::handle_chat_migration;
 pub use lifecycle::{PendingBotMembership, handle_my_chat_member};
 
 use std::sync::Arc;
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
 use std::time::Instant;
 
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
 use futures_util::FutureExt;
 use teloxide::prelude::*;
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
+use tracing::error;
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
 use tracing::instrument::WithSubscriber;
-use tracing::{Instrument, Span, error, field, info_span, warn};
+use tracing::{Instrument, Span, field, info_span, warn};
 
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
 use crate::bot::commands::BotCommand;
+#[cfg(feature = "quotes")]
 use crate::bot::quote_handler::{
     handle_qpack_callback, handle_qsettings_callback, handle_qtop_callback,
+    handle_quote_action_callback,
 };
 use crate::bot::telegram::{chat_type_str, is_forum_chat};
-use crate::bot::{AppBot, AppState, modules};
+use crate::bot::{AppBot, AppState, dm_settings, modules};
 use crate::config::ChatCooldownSettings;
+#[cfg(feature = "reputation")]
 use crate::db::rep::ChatRepTriggers;
-use crate::error::{AppError, AppResult};
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
+use crate::error::AppError;
+use crate::error::AppResult;
 use crate::observability::{HandlerKind, UpdateKind, record_span_error};
 
 // Keep tracing filters on the original module target.
@@ -41,17 +83,85 @@ pub async fn handle_callback_query(
     let span = update_span("callback_query", q.regular_message().map(|msg| &msg.chat));
     async {
         let data = q.data.as_deref().unwrap_or("");
-        let res = if data.starts_with("h1:") {
-            modules::handle_help_callback(&bot, &state, &q).await
-        } else if data.starts_with("qpack:") {
-            handle_qpack_callback(&bot, &state, &q).await
-        } else if data.starts_with("qtop:") {
-            handle_qtop_callback(&bot, &state, &q).await
-        } else if data.starts_with("daystats:") {
-            daily_games::handle_daystats_callback(&bot, &state, &q).await
-        } else {
-            handle_qsettings_callback(&bot, &state, &q).await
-        };
+        let res: AppResult<()> = async {
+            match data.split(':').next().unwrap_or_default() {
+                "cfg" => {
+                    let _ = dm_settings::handle_dm_settings_callback(&bot, &state, &q).await?;
+                    Ok(())
+                }
+                "cfg_th" => dm_settings::handle_set_home_thread_callback(&bot, &state, &q).await,
+                "fm" => {
+                    let _ = dm_settings::handle_dm_forget_me_callback(&bot, &state, &q).await?;
+                    Ok(())
+                }
+                "h1" => modules::handle_help_callback(&bot, &state, &q).await,
+                "hrun" => commands::handle_help_launcher_callback(&bot, &state, &q).await,
+                #[cfg(feature = "fun")]
+                "md" => commands::handle_media_callback(&bot, &state, &q).await,
+                #[cfg(feature = "challenges")]
+                "nm" => commands::handle_nomat_callback(&bot, &state, &q).await,
+                #[cfg(feature = "stats")]
+                "st" | "tp" | "me_card" => {
+                    if callback_module_enabled(&state, &q, modules::FeatureModule::Stats).await? {
+                        match data.split(':').next() {
+                            Some("st") => commands::handle_stat_callback(&bot, &state, &q).await,
+                            Some("tp") => commands::handle_top_callback(&bot, &state, &q).await,
+                            #[cfg(feature = "renderer")]
+                            Some("me_card") => {
+                                commands::handle_me_card_callback(&bot, &state, &q).await
+                            }
+                            _ => bot
+                                .answer_callback_query(q.id.clone())
+                                .await
+                                .map(|_| ())
+                                .map_err(Into::into),
+                        }
+                    } else {
+                        bot.answer_callback_query(q.id.clone())
+                            .await
+                            .map(|_| ())
+                            .map_err(Into::into)
+                    }
+                }
+                #[cfg(feature = "quotes")]
+                "qpack" | "qtop" | "qset" | "qt" => {
+                    if callback_module_enabled(&state, &q, modules::FeatureModule::Quotes).await? {
+                        match data.split(':').next() {
+                            Some("qpack") => handle_qpack_callback(&bot, &state, &q).await,
+                            Some("qtop") => handle_qtop_callback(&bot, &state, &q).await,
+                            Some("qt") => handle_quote_action_callback(&bot, &state, &q).await,
+                            _ => handle_qsettings_callback(&bot, &state, &q).await,
+                        }
+                    } else {
+                        bot.answer_callback_query(q.id.clone())
+                            .await
+                            .map(|_| ())
+                            .map_err(Into::into)
+                    }
+                }
+                #[cfg(feature = "daily")]
+                "daystats" | "dg" => {
+                    if callback_module_enabled(&state, &q, modules::FeatureModule::Daily).await? {
+                        if data.starts_with("dg:") {
+                            daily_games::handle_daily_reg_callback(&bot, &state, &q).await
+                        } else {
+                            daily_games::handle_daystats_callback(&bot, &state, &q).await
+                        }
+                    } else {
+                        bot.answer_callback_query(q.id.clone())
+                            .await
+                            .map(|_| ())
+                            .map_err(Into::into)
+                    }
+                }
+                _ => bot
+                    .answer_callback_query(q.id.clone())
+                    .await
+                    .map(|_| ())
+                    .map_err(Into::into),
+            }
+        }
+        .await;
         if let Err(err) = res {
             record_span_error(&err);
             state
@@ -65,6 +175,25 @@ pub async fn handle_callback_query(
     .await
 }
 
+#[cfg(any(feature = "quotes", feature = "daily", feature = "stats"))]
+async fn callback_module_enabled(
+    state: &AppState,
+    q: &CallbackQuery,
+    module: modules::FeatureModule,
+) -> AppResult<bool> {
+    let Some(msg) = q.regular_message() else {
+        return Ok(true);
+    };
+    if !crate::bot::telegram::is_group_chat(&msg.chat) {
+        return Ok(true);
+    }
+    Ok(state
+        .chat_settings()
+        .chat_modules(msg.chat.id.0)
+        .await?
+        .is_enabled(module))
+}
+
 fn update_span(kind: &'static str, chat: Option<&teloxide::types::Chat>) -> Span {
     info_span!(
         "tg.update",
@@ -76,6 +205,12 @@ fn update_span(kind: &'static str, chat: Option<&teloxide::types::Chat>) -> Span
     )
 }
 
+#[cfg(any(
+    feature = "stats",
+    feature = "quotes",
+    feature = "fun",
+    feature = "daily"
+))]
 fn spawn_heavy_command<F>(
     state: &AppState,
     cmd: BotCommand,
@@ -123,6 +258,7 @@ fn spawn_heavy_command<F>(
     );
 }
 
+#[cfg(feature = "reputation")]
 async fn get_cached_rep_triggers(
     state: &AppState,
     chat_id: i64,
@@ -130,10 +266,12 @@ async fn get_cached_rep_triggers(
     state.reputation().triggers(chat_id).await
 }
 
+#[cfg(feature = "reputation")]
 async fn get_cached_rating_enabled(state: &AppState, chat_id: i64) -> AppResult<bool> {
     state.reputation().notifications_enabled(chat_id).await
 }
 
+#[cfg(feature = "fun")]
 async fn get_cached_gif_enabled(state: &AppState, chat_id: i64) -> AppResult<bool> {
     state.chat_settings().gif_enabled(chat_id).await
 }

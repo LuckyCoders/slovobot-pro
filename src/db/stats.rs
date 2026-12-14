@@ -66,6 +66,62 @@ pub struct WordCount {
     pub cnt: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatsPeriod {
+    Today,
+    Days7,
+    Days30,
+    All,
+}
+
+impl StatsPeriod {
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Today => "today",
+            Self::Days7 => "7d",
+            Self::Days30 => "30d",
+            Self::All => "all",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "today" => Some(Self::Today),
+            "7d" => Some(Self::Days7),
+            "30d" => Some(Self::Days30),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Today => "за 24 часа",
+            Self::Days7 => "за 7 дней",
+            Self::Days30 => "за 30 дней",
+            Self::All => "за все время",
+        }
+    }
+
+    pub fn tab_label(self) -> &'static str {
+        match self {
+            Self::Today => "Сегодня",
+            Self::Days7 => "7д",
+            Self::Days30 => "30д",
+            Self::All => "Все время",
+        }
+    }
+
+    pub fn since(self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        match self {
+            Self::Today => Some(now - chrono::Duration::hours(24)),
+            Self::Days7 => Some(now - chrono::Duration::days(7)),
+            Self::Days30 => Some(now - chrono::Duration::days(30)),
+            Self::All => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ChatStatSummary {
     pub title: String,
@@ -78,6 +134,14 @@ pub struct ChatStatSummary {
     pub files: i64,
     pub activity_rank: i64,
     pub tracking_days: i64,
+    pub first_seen: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct ChatTopMember {
+    pub user_id: i64,
+    pub display_name: String,
+    pub msg_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -1239,7 +1303,126 @@ pub async fn get_chat_stats_with_rank(
         files: row.files,
         activity_rank: rank,
         tracking_days,
+        first_seen: row.first_seen,
     })
+}
+
+pub async fn get_chat_stats_for_period(
+    pool: &PgPool,
+    chat_id: i64,
+    period: StatsPeriod,
+    precomputed_rank: Option<i64>,
+) -> AppResult<ChatStatSummary> {
+    let Some(since) = period.since(Utc::now()) else {
+        return get_chat_stats_with_rank(pool, chat_id, precomputed_rank).await;
+    };
+    let row = sqlx::query_as::<_, ChatCombinedRow>(
+        r#"
+        SELECT
+            COALESCE((SELECT title FROM chats WHERE chat_id = $1), 'Этот чат') AS title,
+            COUNT(*)::BIGINT AS msgs,
+            COUNT(*) FILTER (WHERE media_type = 'sticker')::BIGINT AS stickers,
+            COUNT(*) FILTER (WHERE media_type = 'animation')::BIGINT AS gifs,
+            COUNT(*) FILTER (WHERE media_type IN ('video', 'video_note'))::BIGINT AS videos,
+            COUNT(*) FILTER (WHERE media_type = 'photo')::BIGINT AS photos,
+            COUNT(*) FILTER (WHERE media_type = 'voice')::BIGINT AS voices,
+            COUNT(*) FILTER (WHERE media_type IN ('document', 'audio'))::BIGINT AS files,
+            COALESCE(
+                (SELECT created_at FROM messages WHERE chat_id = $1 ORDER BY created_at ASC LIMIT 1),
+                (SELECT created_at FROM chats WHERE chat_id = $1)
+            ) AS first_seen
+        FROM messages
+        WHERE chat_id = $1
+          AND created_at >= $2
+          AND analytics_counted = TRUE
+        "#,
+    )
+    .bind(chat_id)
+    .bind(since)
+    .fetch_one(pool)
+    .await?;
+
+    let tracking_days = row
+        .first_seen
+        .map(|ts| ((Utc::now() - ts).num_days()).max(1))
+        .unwrap_or(1);
+
+    Ok(ChatStatSummary {
+        title: row.title,
+        total_messages: row.msgs,
+        stickers: row.stickers,
+        gifs: row.gifs,
+        videos: row.videos,
+        photos: row.photos,
+        voices: row.voices,
+        files: row.files,
+        activity_rank: precomputed_rank.unwrap_or(0),
+        tracking_days,
+        first_seen: row.first_seen,
+    })
+}
+
+pub async fn get_chat_top_members(
+    pool: &PgPool,
+    chat_id: i64,
+    period: StatsPeriod,
+    limit: i64,
+) -> AppResult<Vec<ChatTopMember>> {
+    let rows = match period.since(Utc::now()) {
+        None => {
+            sqlx::query_as::<_, ChatTopMember>(
+                r#"
+                SELECT
+                    ucc.user_id,
+                    COALESCE(
+                        NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+                        NULLIF(u.username, ''),
+                        'id:' || ucc.user_id::TEXT
+                    ) AS display_name,
+                    ucc.msg_count
+                FROM user_chat_counters ucc
+                LEFT JOIN users u ON u.user_id = ucc.user_id
+                WHERE ucc.chat_id = $1
+                  AND ucc.msg_count > 0
+                ORDER BY ucc.msg_count DESC, ucc.user_id ASC
+                LIMIT $2
+                "#,
+            )
+            .bind(chat_id)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+        }
+        Some(since) => {
+            sqlx::query_as::<_, ChatTopMember>(
+                r#"
+                SELECT
+                    m.user_id,
+                    COALESCE(
+                        NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''),
+                        NULLIF(u.username, ''),
+                        'id:' || m.user_id::TEXT
+                    ) AS display_name,
+                    COUNT(*)::BIGINT AS msg_count
+                FROM messages m
+                LEFT JOIN users u ON u.user_id = m.user_id
+                WHERE m.chat_id = $1
+                  AND m.created_at >= $2
+                  AND m.analytics_counted = TRUE
+                  AND m.user_id IS NOT NULL
+                GROUP BY m.user_id, u.first_name, u.last_name, u.username
+                ORDER BY msg_count DESC, m.user_id ASC
+                LIMIT $3
+                "#,
+            )
+            .bind(chat_id)
+            .bind(since)
+            .bind(limit)
+            .fetch_all(pool)
+            .await?
+        }
+    };
+    Ok(rows)
 }
 
 #[derive(FromRow)]
@@ -1435,4 +1618,47 @@ pub async fn get_chat_top_words(
     .fetch_all(pool)
     .await?;
     Ok(rows)
+}
+
+pub async fn get_chat_top_words_for_period(
+    pool: &PgPool,
+    chat_id: i64,
+    period: StatsPeriod,
+    min_word_len: usize,
+    limit: usize,
+) -> AppResult<Vec<WordCount>> {
+    let Some(since) = period.since(Utc::now()) else {
+        return get_chat_top_words(pool, chat_id, limit as i64).await;
+    };
+    let texts = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT text
+        FROM messages
+        WHERE chat_id = $1
+          AND created_at >= $2
+          AND analytics_counted = TRUE
+          AND text IS NOT NULL
+        ORDER BY created_at DESC
+        LIMIT 5000
+        "#,
+    )
+    .bind(chat_id)
+    .bind(since)
+    .fetch_all(pool)
+    .await?;
+
+    let mut counts: HashMap<String, i64> = HashMap::new();
+    for text in texts {
+        let (tokens, ..) = extract_text_stats(Some(&text), min_word_len);
+        for (word, cnt) in tokens {
+            *counts.entry(word).or_insert(0) += cnt;
+        }
+    }
+    let mut ranked: Vec<WordCount> = counts
+        .into_iter()
+        .map(|(word, cnt)| WordCount { word, cnt })
+        .collect();
+    ranked.sort_by(|a, b| b.cnt.cmp(&a.cnt).then_with(|| a.word.cmp(&b.word)));
+    ranked.truncate(limit);
+    Ok(ranked)
 }

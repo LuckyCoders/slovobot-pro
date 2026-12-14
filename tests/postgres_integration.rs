@@ -602,11 +602,15 @@ async fn full_postgres_integration_suite() {
     let defaults = rep::get_chat_triggers(pool, chat_id).await.unwrap();
     assert_eq!(defaults.pos_words, ["+"]);
     assert_eq!(defaults.neg_words, ["-"]);
-    assert!(defaults.pos_emojis.is_empty());
-    assert!(defaults.neg_emojis.is_empty());
+    assert_eq!(defaults.pos_emojis, ["👍"]);
+    assert_eq!(defaults.neg_emojis, ["👎"]);
     for (input, delta) in [
         ("+", 1),
         ("-", -1),
+        ("👍", 1),
+        ("👎", -1),
+        ("+10", 10),
+        ("-10", -10),
         ("1/10", 1),
         ("-1/10", -1),
         ("2/10", 2),
@@ -619,20 +623,36 @@ async fn full_postgres_integration_suite() {
             Some(delta)
         );
     }
-    for input in [
-        "молодец",
-        "👍",
-        "кринж",
-        "+10",
-        "-10",
-        "5",
-        "0/10",
-        "11/10",
-        "3/5",
-    ] {
+    for input in ["молодец", "кринж", "5", "0/10", "11/10", "3/5"] {
         assert!(match_rep_trigger(input, &defaults, 10).is_none());
     }
-    let rep_cfg = ReputationConfig::default();
+    let default_rep_cfg = ReputationConfig::default();
+    assert!(!default_rep_cfg.allow_negative_self_balance);
+    let res_insufficient = rep::apply_reputation_change(
+        pool,
+        chat_id,
+        alice,
+        bob,
+        199,
+        5,
+        "5/10",
+        &default_rep_cfg,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res_insufficient,
+        RepChangeOutcome::InsufficientSelfBalance {
+            giver_balance: 0,
+            required: 5,
+        }
+    );
+
+    let rep_cfg = ReputationConfig {
+        allow_negative_self_balance: true,
+        ..default_rep_cfg
+    };
     let res1 =
         rep::apply_reputation_change(pool, chat_id, alice, bob, 200, 5, "5/10", &rep_cfg, now)
             .await
@@ -696,7 +716,10 @@ async fn full_postgres_integration_suite() {
         rep::apply_reputation_change(pool, chat_id, bob, carol, 202, -3, "-3/10", &rep_cfg, now)
             .await
             .unwrap();
-    assert_eq!(res_floor, RepChangeOutcome::TargetBelowZero);
+    assert_eq!(
+        res_floor,
+        RepChangeOutcome::TargetBelowZero { target_balance: 0 }
+    );
     assert_eq!(balance(bob).await.unwrap(), Some(5));
     assert_eq!(balance(carol).await.unwrap().unwrap_or(0), 0);
     assert_eq!(ledger_rows(202).await.unwrap(), 0);
@@ -726,7 +749,10 @@ async fn full_postgres_integration_suite() {
     )
     .await
     .unwrap();
-    assert_eq!(res_keep, RepChangeOutcome::TargetBelowZero);
+    assert_eq!(
+        res_keep,
+        RepChangeOutcome::TargetBelowZero { target_balance: 1 }
+    );
     assert_eq!(balance(carol).await.unwrap(), Some(1));
     assert_eq!(ledger_rows(204).await.unwrap(), 0);
 
@@ -744,7 +770,7 @@ async fn full_postgres_integration_suite() {
         1,
         "{outcomes:?}"
     );
-    assert!(outcomes.contains(&RepChangeOutcome::TargetBelowZero));
+    assert!(outcomes.contains(&RepChangeOutcome::TargetBelowZero { target_balance: 0 }));
     assert_eq!(balance(carol).await.unwrap(), Some(0));
 
     let triggers = rep::edit_chat_triggers(
@@ -764,12 +790,12 @@ async fn full_postgres_integration_suite() {
         true,
         1,
         TriggerEditOp::Add,
-        &["👍".to_owned()],
+        &["🔥".to_owned()],
     )
     .await
     .unwrap();
-    assert_eq!(triggers.pos_emojis, ["👍"]);
-    assert_eq!(match_rep_trigger("👍", &triggers, 10).map(|m| m.0), Some(1));
+    assert_eq!(triggers.pos_emojis, ["👍", "🔥"]);
+    assert_eq!(match_rep_trigger("🔥", &triggers, 10).map(|m| m.0), Some(1));
 
     let custom: bool =
         sqlx::query_scalar("SELECT custom_rep_triggers FROM chats WHERE chat_id = $1")
@@ -779,7 +805,7 @@ async fn full_postgres_integration_suite() {
             .unwrap();
     assert!(custom);
     let other = rep::get_chat_triggers(pool, chat_id - 1).await.unwrap();
-    assert!(match_rep_trigger("👍", &other, 10).is_none());
+    assert!(match_rep_trigger("🔥", &other, 10).is_none());
     assert!(match_rep_trigger("легенда", &other, 10).is_none());
 
     // 5. Toxic hidden mechanics: assign, guard, backfire, contagion, 1% knockoff
@@ -1663,7 +1689,11 @@ fn test_bot_state(db: &Database) -> (AppBot, AppState) {
         daily_suspense_delay: std::time::Duration::ZERO,
         help_debounce: Cache::new(10),
         active_help_hubs: Default::default(),
+        pending_audits: Arc::new(slovobot_pro::bot::dm_settings::PendingAuditState::new()),
         auto_cleanup_secs: Cache::new(10),
+        chat_modules: Cache::new(10),
+        delete_trigger_commands: Cache::new(10),
+        synced_chat_commands: Cache::new(10),
         daystats_debounce: Cache::new(10),
         pending_bot_memberships: Default::default(),
         known_chats: Cache::new(10),
@@ -2075,6 +2105,15 @@ async fn verify_message_edits(bot: &AppBot, state: &AppState, chat_id: i64, user
         created_at,
     };
     archive::insert_message(pool, &original).await.unwrap();
+    state
+        .chat_settings()
+        .set_chat_module(
+            chat_id,
+            slovobot_pro::bot::modules::FeatureModule::Challenges,
+            true,
+        )
+        .await
+        .unwrap();
     nofuck::start_or_status(pool, chat_id, user_id, created_at)
         .await
         .unwrap();
@@ -2086,9 +2125,9 @@ async fn verify_message_edits(bot: &AppBot, state: &AppState, chat_id: i64, user
         "message_id": original.message_id,
         "date": edited_at.timestamp(),
         "edit_date": edited_at.timestamp(),
-        "text": "/nofuck_challenge блять"
+        "text": "/nomat блять"
     });
-    for text in ["/nofuck_challenge блять", "/анек@otherbot блять"] {
+    for text in ["/nomat блять", "/anek@otherbot блять"] {
         payload["text"] = json!(text);
         let command_edit = serde_json::from_value(payload.clone()).unwrap();
         handle_edited_message(bot.clone(), command_edit, state.clone())

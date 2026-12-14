@@ -123,8 +123,12 @@ impl TestContext {
             rep_triggers: Cache::new(100),
             chat_cooldowns: Cache::new(100),
             auto_cleanup_secs: Cache::new(100),
+            chat_modules: Cache::new(100),
+            delete_trigger_commands: Cache::new(100),
+            synced_chat_commands: Cache::new(100),
             help_debounce: Cache::new(100),
             active_help_hubs: Default::default(),
+            pending_audits: Arc::new(slovobot_pro::bot::dm_settings::PendingAuditState::new()),
             rating_enabled: Cache::new(100),
             gif_enabled: Cache::new(100),
             archive_texts: Cache::new(100),
@@ -202,6 +206,28 @@ impl TestContext {
             .expect("offloaded Telegram commands finished");
         self.state.command_tasks.reopen();
         self.state.outbound.drain().await;
+    }
+
+    async fn enable_all_modules(&self, chats: &[i64]) {
+        for &chat_id in chats {
+            sqlx::query(
+                "INSERT INTO chats (chat_id, chat_type, title, module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun)
+                 VALUES ($1, 'supergroup', 'Test Group', TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)
+                 ON CONFLICT (chat_id) DO UPDATE SET
+                     module_stats = TRUE,
+                     module_reputation = TRUE,
+                     module_quotes = TRUE,
+                     module_daily = TRUE,
+                     module_challenges = TRUE,
+                     module_fun = TRUE,
+                     updated_at = NOW()",
+            )
+            .bind(chat_id)
+            .execute(self.pool())
+            .await
+            .unwrap();
+            self.state.chat_modules.invalidate(&chat_id);
+        }
     }
 }
 
@@ -337,9 +363,9 @@ async fn anek_dispatches_periods_rotates_search_and_reports_empty_results() {
     let long = format!("/anek {}", "а".repeat(121));
     for (i, (command, expected)) in [
         ("/anek 2004", "Анекдот из архива"),
-        ("/анек месяц", "Анекдот из архива"),
+        ("/anek месяц", "Анекдот из архива"),
         ("/anek year", "Анекдот из архива"),
-        ("/анек поиск cat  test", "Первый анекдот про кота"),
+        ("/anek поиск cat  test", "Первый анекдот про кота"),
         ("/anek cat test", "Второй анекдот про кота"),
         ("/anek search cat test", "Первый анекдот про кота"),
         ("/anek missing", "По этой теме анекдотов не нашлось."),
@@ -368,6 +394,7 @@ async fn group_anek_collapses_long_jokes_and_cleans_up_errors() {
     let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP]).await;
     let cooldowns = &mut Arc::make_mut(&mut ctx.state.cfg).cooldowns;
     cooldowns.user_secs = 0;
     cooldowns.global_secs = 0;
@@ -397,7 +424,7 @@ async fn group_anek_collapses_long_jokes_and_cleans_up_errors() {
         assert_eq!(text.contains("<blockquote expandable>"), id == 901);
         assert_eq!(
             cleanup_ttl(ctx.pool(), GROUP, id).await,
-            (id == 902).then_some(45)
+            (id == 902).then_some(120)
         );
     }
     source.finish().await;
@@ -574,6 +601,7 @@ async fn admin_commands_fail_closed_and_callbacks_are_chat_bound() {
     let Some(ctx) = TestContext::new(&[GROUP, OTHER_GROUP], &[ADMIN, NON_ADMIN]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP, OTHER_GROUP]).await;
     let source = message(GROUP, 1, NON_ADMIN, "Sample message");
     ctx.send(source.clone()).await;
     sqlx::query("INSERT INTO quote_settings (scope_id) VALUES ($1)")
@@ -948,8 +976,8 @@ async fn bot_membership_evicts_and_reloads_active_challenges() {
         assert_eq!(ctx.state.active_nofuck.contains(&(GROUP, ADMIN)), active);
 
         if index == 0 {
-            ctx.send(message(GROUP, 1, ADMIN, "/nofuck_challenge"))
-                .await;
+            ctx.enable_all_modules(&[GROUP]).await;
+            ctx.send(message(GROUP, 1, ADMIN, "/nomat")).await;
             assert!(ctx.state.active_nofuck.contains(&(GROUP, ADMIN)));
         }
         previous = next;
@@ -967,13 +995,13 @@ async fn bot_membership_evicts_and_reloads_active_challenges() {
                 && r.fields["chat_id"].as_i64() == Some(GROUP)
                 && r.fields["text"]
                     .as_str()
-                    .is_some_and(|t| t.contains("Я Словобот."))
+                    .is_some_and(|t| t.contains("Я Словобот!"))
         })
         .collect();
     assert_eq!(welcomes.len(), 2, "welcome must be sent on each join only");
     let text = welcomes[0].fields["text"].as_str().unwrap();
-    assert!(text.contains("/stat"));
-    assert!(text.contains("⚠️ Дайте права администратора, чтобы я видел все сообщения и реакции."));
+    assert!(text.contains("/q"));
+    assert!(text.contains("⚠️ Выдайте право «Удалять сообщения»"));
     assert!(welcomes[0].fields["reply_markup"]["inline_keyboard"].is_array());
     assert!(!text.contains('\u{0451}') && !text.contains('\u{2014}'));
 }
@@ -1080,7 +1108,7 @@ async fn multi_point_reputation_charges_the_giver_and_replaces_notices_in_its_to
             post.fields["text"]
                 .as_str()
                 .unwrap()
-                .contains(&format!("С баланса отправителя списал {points}"))
+                .contains(&format!("Списано {points}"))
         );
         if offset == 2 {
             let deletion = only_request(&ctx.mock, "deleteMessage");
@@ -1118,18 +1146,34 @@ async fn multi_point_reputation_charges_the_giver_and_replaces_notices_in_its_to
         ctx.mock.take_requests();
     }
 
-    // A bare number is ordinary chat text, and a vote that would take the target below zero
-    // is dropped without a notice, a charge or a cooldown.
-    for (offset, input) in ["5", "-2/10"].into_iter().enumerate() {
-        ctx.send(reply(
-            in_topic(message(GROUP, 30 + offset as i32, VOTER, input), 21),
-            in_topic(message(GROUP, 1, TARGET, "Сообщение для оценки"), 21),
-        ))
-        .await;
-        assert!(ctx.mock.requests("sendMessage").is_empty(), "{input}");
-        assert_eq!(read_balance(TARGET).await.unwrap(), 1, "{input}");
-        assert_eq!(read_balance(VOTER).await.unwrap(), 5, "{input}");
-    }
+    // A bare number is ordinary chat text (silent), while a vote that would take the target
+    // below zero explains why via an ephemeral notice without charging or setting a cooldown.
+    ctx.send(reply(
+        in_topic(message(GROUP, 30, VOTER, "5"), 21),
+        in_topic(message(GROUP, 1, TARGET, "Сообщение для оценки"), 21),
+    ))
+    .await;
+    assert!(ctx.mock.requests("sendMessage").is_empty());
+    assert_eq!(read_balance(TARGET).await.unwrap(), 1);
+    assert_eq!(read_balance(VOTER).await.unwrap(), 5);
+
+    ctx.mock.take_requests();
+    ctx.send(reply(
+        in_topic(message(GROUP, 31, VOTER, "-2/10"), 21),
+        in_topic(message(GROUP, 1, TARGET, "Сообщение для оценки"), 21),
+    ))
+    .await;
+    let below_zero = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        below_zero.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("в минус увести нельзя"),
+        "{:?}",
+        below_zero.fields["text"]
+    );
+    assert_eq!(read_balance(TARGET).await.unwrap(), 1);
+    assert_eq!(read_balance(VOTER).await.unwrap(), 5);
 }
 
 #[tokio::test]
@@ -1331,17 +1375,22 @@ async fn changelog_returns_two_releases_without_appearing_in_help() {
     assert_eq!(text.matches("<b>v").count(), 2);
     assert!(text.contains("https://github.com/websanya/slovobot-pro/blob/main/CHANGELOG.md"));
     ctx.mock.take_requests();
-    ctx.send(message(GROUP, 2, USER, "/commands")).await;
+    ctx.send(message(GROUP, 2, USER, "/help")).await;
     let commands = only_request(&ctx.mock, "sendMessage");
     let normal = commands.fields["text"].as_str().unwrap();
-    assert!(normal.contains("/service"));
+    assert!(normal.contains("Возможности чата"));
     ctx.mock.take_requests();
     ctx.mock
         .set_response("getChatMember", member(USER, "administrator"));
-    ctx.send(message(GROUP, 3, USER, "/service")).await;
+    ctx.send(message(GROUP, 3, USER, "/settings")).await;
     let service = only_request(&ctx.mock, "sendMessage");
-    let service = service.fields["text"].as_str().unwrap();
-    assert!(service.contains("/privacy"));
+    let service_text = service.fields["text"].as_str().unwrap();
+    assert!(service_text.contains("Настройки чата"));
+    assert!(
+        service.fields["reply_markup"]
+            .to_string()
+            .contains(&format!("start=cfg_{GROUP}"))
+    );
     for cmd in ["changelog_post", "qsettings", "qpack"] {
         assert!(!normal.contains(&format!("/{cmd} ")), "{cmd}");
     }
@@ -1926,6 +1975,7 @@ async fn passive_toxic_roll_requires_an_applied_reputation_decrease() {
     let Some(mut ctx) = TestContext::new(&[CHAT], &[ALICE, BOB, CAROL]).await else {
         return;
     };
+    ctx.enable_all_modules(&[CHAT]).await;
     let cfg = Arc::make_mut(&mut ctx.state.cfg);
     cfg.reputation.allow_negative_self_balance = false;
     cfg.toxic.backfire_bps = 0;
@@ -1963,12 +2013,7 @@ async fn passive_toxic_roll_requires_an_applied_reputation_decrease() {
                 .is_some_and(|text| text.contains("снял 1 очко"))
         })
         .expect("bot confirms the single-point decrease");
-    assert!(
-        !notice.fields["text"]
-            .as_str()
-            .unwrap()
-            .contains("С баланса отправителя")
-    );
+    assert!(!notice.fields["text"].as_str().unwrap().contains("Списано"));
 }
 
 fn bot_animation(group: i64, id: i32) -> Value {
@@ -2012,6 +2057,7 @@ async fn gif_cleanup_keeps_replies_and_reactions_in_the_right_chat() {
     let Some(mut ctx) = TestContext::new(&[GROUP, OTHER], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP, OTHER]).await;
     Arc::make_mut(&mut ctx.state.cfg)
         .telegram
         .gif_batch_cleanup_secs = 1;
@@ -2020,7 +2066,7 @@ async fn gif_cleanup_keeps_replies_and_reactions_in_the_right_chat() {
         ctx.mock
             .enqueue_ok("sendAnimation", bot_animation(GROUP, id));
     }
-    ctx.send(message(GROUP, 1, USER, "/gfi 5")).await;
+    ctx.send(message(GROUP, 1, USER, "/gif new 5")).await;
     wait_for_animations(&ctx, 4).await;
     let reaction = serde_json::from_value(json!({
         "chat": chat(GROUP), "message_id": 102, "user": user(USER), "date": 1_767_225_600,
@@ -2069,6 +2115,7 @@ async fn gif_cleanup_skips_disabled_single_and_unobservable_batches() {
     let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP]).await;
     seed_gif_batch(&ctx, GROUP, "approved").await;
     assert_eq!(ctx.state.cfg.telegram.gif_batch_cleanup_secs, 0);
     for (id, command, count, delay, admin) in [
@@ -2110,6 +2157,7 @@ async fn gif_cleanup_aborts_when_updates_stop_or_the_bot_shuts_down() {
     let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP]).await;
     Arc::make_mut(&mut ctx.state.cfg)
         .telegram
         .gif_batch_cleanup_secs = 60;
@@ -2143,6 +2191,7 @@ async fn reputation_media_toxic_and_edited_nofuck() {
     let Some(mut ctx) = TestContext::new(&[CHAT], &[ALICE, BOB, ADMIN]).await else {
         return;
     };
+    ctx.enable_all_modules(&[CHAT]).await;
     let cfg = Arc::make_mut(&mut ctx.state.cfg);
     cfg.toxic.backfire_bps = 0;
     cfg.toxic.contagion_bps = 0;
@@ -2155,7 +2204,7 @@ async fn reputation_media_toxic_and_edited_nofuck() {
     };
     let original = alice_message(1, "Привет");
     ctx.send(original.clone()).await;
-    for (id, input) in [(31, "молодец"), (32, "👍"), (33, "кринж")] {
+    for (id, input) in [(31, "молодец"), (32, "🔥"), (33, "кринж")] {
         ctx.send(reply(message(CHAT, id, BOB, input), original.clone()))
             .await;
     }
@@ -2284,7 +2333,7 @@ async fn reputation_media_toxic_and_edited_nofuck() {
     assert!(ctx.mock.requests("sendMessage").iter().any(|r| {
         r.fields["text"]
             .as_str()
-            .is_some_and(|s| s.contains("Ответьте на сообщение словом «Токсик»"))
+            .is_some_and(|s| s.contains("Ответьте словом «Токсик»"))
     }));
     ctx.mock.take_requests();
     let mut bob_toxic = message(CHAT, 41, BOB, "Токсик");
@@ -2307,7 +2356,7 @@ async fn reputation_media_toxic_and_edited_nofuck() {
         "toxic notice must not ping usernames: {toxic_text}"
     );
 
-    ctx.send(alice_message(50, "/nofuck_challenge")).await;
+    ctx.send(alice_message(50, "/nomat")).await;
     assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
     ctx.mock.take_requests();
     let now = chrono::Utc::now().timestamp();
@@ -2379,8 +2428,9 @@ async fn nofuck_hardcore_counts_edits_of_older_messages() {
     let Some(ctx) = TestContext::new(&[CHAT], &[ALICE, ADMIN]).await else {
         return;
     };
+    ctx.enable_all_modules(&[CHAT]).await;
     ctx.send(message(CHAT, 1, ALICE, "Привет")).await;
-    ctx.send(message(CHAT, 2, ALICE, "/nofuck_challenge")).await;
+    ctx.send(message(CHAT, 2, ALICE, "/nomat")).await;
     assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
     let now = chrono::Utc::now().timestamp();
     let mut older = message(CHAT, 3, ALICE, "Добрый вечер");
@@ -2424,6 +2474,7 @@ async fn rating_old_profane_message_preserves_archive_and_nofuck_streak() {
     let Some(ctx) = TestContext::new(&[CHAT], &[ALICE, BOB]).await else {
         return;
     };
+    ctx.enable_all_modules(&[CHAT]).await;
 
     let now = chrono::Utc::now().timestamp();
     let mut old_profane = message(CHAT, 10, ALICE, "ну и пиздец");
@@ -2443,8 +2494,7 @@ async fn rating_old_profane_message_preserves_archive_and_nofuck_streak() {
     .unwrap();
 
     // Start Alice's challenge after the old profane message.
-    ctx.send(message(CHAT, 11, ALICE, "/nofuck_challenge"))
-        .await;
+    ctx.send(message(CHAT, 11, ALICE, "/nomat")).await;
     assert!(ctx.state.active_nofuck.contains(&(CHAT, ALICE)));
     let started_before: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(
         "SELECT started_at FROM nofuck_challenges WHERE chat_id = $1 AND user_id = $2",
@@ -2893,6 +2943,7 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
     else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP, OTHER_GROUP]).await;
     let mut cfg = (*ctx.state.cfg).clone();
     cfg.cooldowns.notice_delete_secs = 1;
     ctx.state.command_cooldowns =
@@ -3103,7 +3154,7 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
         post_reset_help.fields["text"]
             .as_str()
             .unwrap()
-            .contains("Команды группы"),
+            .contains("Возможности чата"),
         "expected fresh /help after reset+re-enable, got: {}",
         post_reset_help.fields["text"]
     );
@@ -3118,12 +3169,12 @@ async fn v1_3_0_pardon_privacy_pii_and_forum_cooldown_e2e() {
     let Some(ctx) = TestContext::new(&[GROUP], &[ADMIN, ALICE, BOB]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP]).await;
     ctx.mock
         .set_response("getChatMember", member(ADMIN, "administrator"));
 
     // 1. NoFuck violation + admin /nofuck_pardon reply restores streak & re-activates cache.
-    ctx.send(message(GROUP, 1, ALICE, "/nofuck_challenge"))
-        .await;
+    ctx.send(message(GROUP, 1, ALICE, "/nomat")).await;
     assert!(ctx.state.active_nofuck.contains(&(GROUP, ALICE)));
     ctx.mock.take_requests();
     let mut bad_payload = message(GROUP, 2, ALICE, "блять сломалось");
@@ -3132,7 +3183,7 @@ async fn v1_3_0_pardon_privacy_pii_and_forum_cooldown_e2e() {
     assert!(!ctx.state.active_nofuck.contains(&(GROUP, ALICE)));
     ctx.mock.take_requests();
 
-    let mut pardon_req = message(GROUP, 3, ADMIN, "/nofuck_pardon");
+    let mut pardon_req = message(GROUP, 3, ADMIN, "/pardon");
     pardon_req["reply_to_message"] = serde_json::to_value(&bad_msg).unwrap();
     ctx.send(pardon_req).await;
     let pardon_reply = only_request(&ctx.mock, "sendMessage");
@@ -3305,6 +3356,7 @@ async fn outbound_sender_isolates_sibling_chats_and_enforces_ia_daily_budget() {
     let Some(mut ctx) = TestContext::new(&[HOT, SIBLING], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[HOT, SIBLING]).await;
 
     // Spawn a tiny mock OpenAI-compatible HTTP server: 1st request returns 500 (proving upstream
     // errors refund the daily quota), requests 2 & 3 return 200 OK jokes, so request 4 hits limit.
@@ -3406,6 +3458,7 @@ async fn daily_games_full_lifecycle_e2e() {
     let Some(ctx) = TestContext::new(&[GROUP, OTHER_GROUP], &[ADMIN, USER_B]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP, OTHER_GROUP]).await;
     ctx.mock
         .set_response("getChatMember", member(ADMIN, "member"));
 
@@ -3446,13 +3499,23 @@ async fn daily_games_full_lifecycle_e2e() {
         .iter()
         .filter(|r| r.method.eq_ignore_ascii_case("sendSticker"))
         .collect();
+    let edited_msgs: Vec<_> = roll_reqs
+        .iter()
+        .filter(|r| r.method.eq_ignore_ascii_case("editMessageText"))
+        .collect();
     assert_eq!(
         sent_msgs.len(),
-        4,
-        "expected 3 suspense messages + 1 reveal, got {}",
+        2,
+        "expected 1 edited suspense message + 1 reveal, got {}",
         sent_msgs.len()
     );
-    let reveal_text = sent_msgs[3].fields["text"].as_str().unwrap();
+    assert_eq!(
+        edited_msgs.len(),
+        2,
+        "expected 2 in-place suspense edits, got {}",
+        edited_msgs.len()
+    );
+    let reveal_text = sent_msgs[1].fields["text"].as_str().unwrap();
     assert!(
         reveal_text.contains("tg://user?id=") && !reveal_text.contains('@'),
         "reveal message must ping via stable tg://user?id= without raw @username: {reveal_text}"
@@ -3495,7 +3558,14 @@ async fn daily_games_full_lifecycle_e2e() {
             .iter()
             .filter(|r| r.method.eq_ignore_ascii_case("sendMessage"))
             .count(),
-        4
+        2
+    );
+    assert_eq!(
+        human_reqs
+            .iter()
+            .filter(|r| r.method.eq_ignore_ascii_case("editMessageText"))
+            .count(),
+        2
     );
     assert_eq!(
         human_reqs
@@ -3507,7 +3577,8 @@ async fn daily_games_full_lifecycle_e2e() {
 
     // 5. /pidor_stats + inline callback switching + panel/cross-chat fail-closed checks.
     ctx.mock.take_requests();
-    ctx.send(message(GROUP, 14, USER_B, "/pidor_stats")).await;
+    ctx.send(message(GROUP, 14, USER_B, "/day_stats pidor"))
+        .await;
     let stats_msg = only_request(&ctx.mock, "sendMessage");
     assert!(
         stats_msg.fields["text"]
@@ -3742,6 +3813,7 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
     let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[GROUP]).await;
     let mut cfg = (*ctx.state.cfg).clone();
     cfg.telegram.auto_cleanup_secs = 45;
     ctx.state.cfg = Arc::new(cfg);
@@ -3757,7 +3829,7 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
             .contains("теперь в списке")
     );
     for (id, kind, expected) in [
-        (904, EventNotice::Reputation, Some(45)),
+        (904, EventNotice::Reputation(1), Some(45)),
         (906, EventNotice::GifVote, Some(45)),
         (907, EventNotice::StickerVote, Some(45)),
         (908, EventNotice::ToxicRejected, Some(45)),
@@ -3790,8 +3862,9 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
     .fetch_all(ctx.pool())
     .await
     .unwrap();
-    assert_eq!(scheduled, vec![901, 904, 906, 907, 908]);
-    for (id, command) in [(902, "/stat"), (903, "/about")] {
+    // Message 2 is the user's `/commands` trigger command scheduled via paired cleanup.
+    assert_eq!(scheduled, vec![2, 901, 904, 906, 907, 908]);
+    for (id, command) in [(902, "/stat"), (903, "/start")] {
         ctx.mock
             .set_response("sendMessage", message(GROUP, id, BOT_ID, "Reply"));
         ctx.mock.take_requests();
@@ -3822,7 +3895,8 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
     .fetch_all(ctx.pool())
     .await
     .unwrap();
-    assert_eq!(scheduled, vec![901, 904, 906, 907, 908]);
+    // Message 2 is the user's `/commands` trigger command scheduled via paired cleanup.
+    assert_eq!(scheduled, vec![2, 901, 904, 906, 907, 908]);
     ctx.state.shutdown.cancel();
 }
 
@@ -3920,7 +3994,7 @@ async fn help_hub_navigation_and_callback_boundaries() {
         return;
     };
     Arc::make_mut(&mut ctx.state.cfg).telegram.auto_cleanup_secs = 45;
-    ctx.send(message(GROUP, 1, OWNER, "/commands")).await;
+    ctx.send(message(GROUP, 1, OWNER, "/help")).await;
     assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 1).await, Some(120));
     let initial = only_request(&ctx.mock, "sendMessage");
     let mut panel = message(GROUP, 1, BOT_ID, "Hub");
@@ -3941,17 +4015,29 @@ async fn help_hub_navigation_and_callback_boundaries() {
     ctx.mock.take_requests();
     ctx.callback("other", OTHER, &data(&panel, "quotes"), panel.clone())
         .await;
-    let answer = only_request(&ctx.mock, "answerCallbackQuery");
-    assert_eq!(
-        answer.fields["text"],
-        "Это меню открыл другой участник. Откройте свое командой /commands"
+    // Read-only `/help` browsing is unlocked for all group members in v1.5.0.
+    let _ = only_request(&ctx.mock, "answerCallbackQuery");
+    let edited = only_request(&ctx.mock, "editMessageText");
+    assert!(
+        edited.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Цитаты и стикеры")
     );
-    assert_ne!(answer.fields["show_alert"], true);
-    assert!(ctx.mock.requests("editMessageText").is_empty());
+    ctx.state.help_debounce.invalidate_all();
 
     ctx.mock.take_requests();
-    ctx.callback("admin-denied", OWNER, &data(&panel, "adm"), panel.clone())
-        .await;
+    let mut admin_panel = panel.clone();
+    admin_panel["reply_markup"] = json!({
+        "inline_keyboard": [[{"text": "Admin", "callback_data": format!("h1:{GROUP}:adm:{OWNER}")}]]
+    });
+    ctx.callback(
+        "admin-denied",
+        OWNER,
+        &format!("h1:{GROUP}:adm:{OWNER}"),
+        admin_panel,
+    )
+    .await;
     let answer = only_request(&ctx.mock, "answerCallbackQuery");
     assert_eq!(answer.fields["text"], "Только для администраторов чата");
     assert_eq!(answer.fields["show_alert"], true);
@@ -3985,14 +4071,14 @@ async fn help_hub_navigation_and_callback_boundaries() {
     .execute(ctx.pool())
     .await
     .unwrap();
-    for view in ["quotes", "hub", "adm", "adm_pck"] {
+    for view in ["quotes", "hub", "stats"] {
         ctx.mock.take_requests();
         ctx.callback(view, OWNER, &data(&panel, view), panel.clone())
             .await;
         assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 1).await, Some(120));
         let edited = only_request(&ctx.mock, "editMessageText");
         panel["reply_markup"] = edited.fields["reply_markup"].clone();
-        if view == "quotes" || view == "adm_pck" {
+        if view == "quotes" {
             assert!(edited.fields["text"].as_str().unwrap().contains("/q"));
         }
         tokio::time::sleep(Duration::from_millis(650)).await;
@@ -4056,7 +4142,7 @@ async fn admin_welcome_replays_with_about_and_opens_hub() {
     ctx.mock.take_requests();
     ctx.mock
         .set_response("sendMessage", message(GROUP, 2, BOT_ID, "Replay"));
-    ctx.send(message(GROUP, 4, USER, "/about")).await;
+    ctx.send(message(GROUP, 4, USER, "/start")).await;
     let replay = only_request(&ctx.mock, "sendMessage");
     assert_eq!(replay.fields["text"], welcome.fields["text"]);
     let mut panel = message(GROUP, 2, BOT_ID, "Welcome");
@@ -4064,7 +4150,7 @@ async fn admin_welcome_replays_with_about_and_opens_hub() {
     let open = format!("h1:{GROUP}:open:0");
     ctx.mock
         .set_response("sendMessage", message(GROUP, 3, BOT_ID, "First hub"));
-    ctx.send(message(GROUP, 5, USER, "/commands")).await;
+    ctx.send(message(GROUP, 5, USER, "/help")).await;
     ctx.state.active_help_hubs.clear();
     ctx.mock.take_requests();
     ctx.mock
@@ -4072,10 +4158,15 @@ async fn admin_welcome_replays_with_about_and_opens_hub() {
     ctx.mock.set_response("deleteMessage", json!(true));
     ctx.callback("open", USER, &open, panel).await;
     let hub = only_request(&ctx.mock, "sendMessage");
-    assert!(hub.fields["text"].as_str().unwrap().contains("/service"));
+    assert!(
+        hub.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Возможности чата")
+    );
     ctx.drain().await;
     assert_eq!(
-        ctx.state.active_help_hubs.get(&GROUP).map(|id| *id),
+        ctx.state.active_help_hubs.get(&(GROUP, 1)).map(|id| *id),
         Some(4)
     );
     assert_eq!(
@@ -4114,8 +4205,8 @@ async fn configured_message_overrides_are_used() {
     ctx.mock
         .set_response("getChatMember", member(USER, "administrator"));
     for (chat_id, id, command, expected) in [
-        (GROUP, 1, "/commands", "Custom group help"),
-        (GROUP, 2, "/service", "Custom service"),
+        (GROUP, 1, "/help", "Custom group help"),
+        (GROUP, 2, "/settings", "Custom service"),
         (USER, 3, "/help", "Custom private help"),
     ] {
         ctx.mock.take_requests();
@@ -4139,6 +4230,7 @@ async fn gif_pool_is_global_while_sticker_pool_stays_per_chat() {
     let Some(mut ctx) = TestContext::new(&[CHAT_A, CHAT_B], &[USER]).await else {
         return;
     };
+    ctx.enable_all_modules(&[CHAT_A, CHAT_B]).await;
     Arc::make_mut(&mut ctx.state.cfg).storage.gif_pool_scope = "global".to_owned();
 
     // Seed one unique GIF and one unique sticker strictly in CHAT_A.
@@ -4171,18 +4263,807 @@ async fn gif_pool_is_global_while_sticker_pool_stays_per_chat() {
     ctx.mock.take_requests();
     ctx.mock
         .enqueue_ok("sendAnimation", bot_animation(CHAT_B, 701));
-    ctx.send(message(CHAT_B, 1, USER, "/gfi")).await;
+    ctx.send(message(CHAT_B, 1, USER, "/gif new")).await;
     ctx.drain().await;
     assert_eq!(ctx.mock.requests("sendAnimation").len(), 1);
 
-    // CHAT_B does NOT see CHAT_A's sticker via /sfi (chat-scoped sticker pool).
+    // CHAT_B does NOT see CHAT_A's sticker via /sticker (chat-scoped sticker pool).
     ctx.mock.take_requests();
-    ctx.send(message(CHAT_B, 2, USER, "/sfi")).await;
+    ctx.send(message(CHAT_B, 2, USER, "/sticker")).await;
     ctx.drain().await;
     assert!(ctx.mock.requests("sendSticker").is_empty());
     let notice = only_request(&ctx.mock, "sendMessage").fields["text"]
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(notice.contains("Подходящих стикеров пока нет"));
+    assert!(notice.contains("Стикеров в пуле этого чата пока нет"));
+}
+
+#[tokio::test]
+async fn new_chat_defaults_to_core_three_modules_and_toggles_cleanly() {
+    const GROUP: i64 = -1008880299;
+    const USER: i64 = 880299;
+    let Some(ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+
+    // First message creates the chat row with new-chat defaults:
+    // Stats + Quotes + Reputation ON; Daily + Challenges + Fun OFF.
+    ctx.send(message(GROUP, 1, USER, "Привет, новый чат!"))
+        .await;
+    let modules = ctx.state.chat_settings().chat_modules(GROUP).await.unwrap();
+    assert!(modules.stats);
+    assert!(modules.reputation);
+    assert!(modules.quotes);
+    assert!(!modules.daily);
+    assert!(!modules.challenges);
+    assert!(!modules.fun);
+
+    // Disabled modules return a clean ephemeral notice and do not execute.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 2, USER, "/pidor")).await;
+    ctx.drain().await;
+    let reply = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(reply.contains("отключен в этом чате"), "{reply}");
+
+    // Enabling the Daily module persists to DB and unlocks /reg immediately.
+    let updated = ctx
+        .state
+        .chat_settings()
+        .set_chat_module(
+            GROUP,
+            slovobot_pro::bot::modules::FeatureModule::Daily,
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(updated.daily);
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 3, USER, "/reg")).await;
+    ctx.drain().await;
+    let reg_reply = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(!reg_reply.contains("отключен в этом чате"), "{reg_reply}");
+}
+
+#[tokio::test]
+async fn dm_settings_panel_auth_toggle_and_audit_notice() {
+    const GROUP: i64 = -1008880301;
+    const ADMIN: i64 = 880301;
+    const MEMBER: i64 = 880302;
+    let Some(ctx) = TestContext::new(&[GROUP, ADMIN, MEMBER], &[ADMIN, MEMBER]).await else {
+        return;
+    };
+
+    // Seed group row + user_chat_counters via a normal message.
+    ctx.send(message(GROUP, 1, ADMIN, "Привет группе")).await;
+    ctx.mock.take_requests();
+
+    // Non-admin opening deep link in DM is rejected fail-closed.
+    ctx.mock
+        .set_response("getChatMember", member(MEMBER, "member"));
+    ctx.send(message(MEMBER, 10, MEMBER, &format!("/start cfg_{GROUP}")))
+        .await;
+    let denied = only_request(&ctx.mock, "sendMessage");
+    let denied_text = denied.fields["text"].as_str().unwrap();
+    assert!(
+        denied_text.contains("только его администраторы"),
+        "{denied_text}"
+    );
+    assert!(
+        !denied_text.contains("Test Group"),
+        "must not leak private group title to non-admin: {denied_text}"
+    );
+
+    // Admin opens DM settings panel via deep link.
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "administrator"));
+    ctx.mock
+        .set_response("sendMessage", message(ADMIN, 20, BOT_ID, "Panel"));
+    ctx.send(message(ADMIN, 11, ADMIN, &format!("/start cfg_{GROUP}")))
+        .await;
+    let home = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        home.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Настройки чата")
+    );
+
+    // Toggle Daily module ON via callback -> updates DB, syncs chat commands, queues major audit.
+    let mut panel_msg = message(ADMIN, 20, BOT_ID, "Panel");
+    panel_msg["reply_markup"] = home.fields["reply_markup"].clone();
+    ctx.mock.take_requests();
+    ctx.mock.set_response("editMessageText", panel_msg.clone());
+    ctx.mock.set_response("setMyCommands", json!(true));
+    ctx.callback(
+        "dm_toggle_daily",
+        ADMIN,
+        &format!("cfg:{GROUP}:mods:daily"),
+        panel_msg.clone(),
+    )
+    .await;
+    let modules = ctx.state.chat_settings().chat_modules(GROUP).await.unwrap();
+    assert!(modules.daily);
+    assert!(!ctx.mock.requests("setMyCommands").is_empty());
+
+    // Pressing "Готово" immediately flushes the permanent audit notice into the group.
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 25, BOT_ID, "Audit"));
+    ctx.callback("dm_done", ADMIN, &format!("cfg:{GROUP}:done:0"), panel_msg)
+        .await;
+    let audit = only_request(&ctx.mock, "sendMessage");
+    assert_eq!(audit.fields["chat_id"].as_i64(), Some(GROUP));
+    assert!(
+        audit.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Модуль «Игры дня»: вкл")
+    );
+}
+
+#[tokio::test]
+async fn welcome_promotion_edit_dm_forget_me_and_non_silent_dm_commands() {
+    const GROUP: i64 = -1008880302;
+    const USER: i64 = 880303;
+    let Some(ctx) = TestContext::new(&[GROUP, USER], &[USER]).await else {
+        return;
+    };
+
+    // Bot joins as regular member -> welcome card warns about admin permission and stores msg_id.
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 50, BOT_ID, "Welcome"));
+    let join_update = serde_json::from_value(json!({
+        "chat": chat(GROUP), "from": user(USER), "date": 1_767_225_600,
+        "old_chat_member": member(BOT_ID, "left"), "new_chat_member": member(BOT_ID, "member")
+    }))
+    .unwrap();
+    handle_my_chat_member(ctx.bot.clone(), join_update, ctx.state.clone())
+        .await
+        .unwrap();
+    ctx.state.outbound.drain().await;
+    let welcome = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        welcome.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Удалять сообщения")
+    );
+    assert_eq!(
+        ctx.state
+            .chat_settings()
+            .welcome_message_id(GROUP)
+            .await
+            .unwrap(),
+        Some(50)
+    );
+
+    // Promoting bot to admin edits welcome message #50 in place to remove the admin warning.
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("editMessageText", message(GROUP, 50, BOT_ID, "Edited"));
+    let promo_update = serde_json::from_value(json!({
+        "chat": chat(GROUP), "from": user(USER), "date": 1_767_225_605,
+        "old_chat_member": member(BOT_ID, "member"), "new_chat_member": member(BOT_ID, "administrator")
+    }))
+    .unwrap();
+    handle_my_chat_member(ctx.bot.clone(), promo_update, ctx.state.clone())
+        .await
+        .unwrap();
+    let edited = only_request(&ctx.mock, "editMessageText");
+    assert_eq!(edited.fields["message_id"].as_i64(), Some(50));
+    assert!(
+        !edited.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Удалять сообщения")
+    );
+
+    // User sends a message in GROUP, then opens /forget_me in DM and redacts GROUP texts.
+    ctx.send(message(GROUP, 51, USER, "Секретное сообщение в группе"))
+        .await;
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(USER, 60, BOT_ID, "Picker"));
+    ctx.send(message(USER, 59, USER, "/forget_me")).await;
+    let picker = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        picker.fields["reply_markup"]
+            .to_string()
+            .contains(&format!("fm:{GROUP}"))
+    );
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("editMessageText", message(USER, 60, BOT_ID, "Done"));
+    ctx.callback(
+        "fm_pick",
+        USER,
+        &format!("fm:{GROUP}"),
+        message(USER, 60, BOT_ID, "Picker"),
+    )
+    .await;
+    let remaining: Option<String> =
+        sqlx::query_scalar("SELECT text FROM messages WHERE chat_id = $1 AND message_id = 51")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert_eq!(remaining, None);
+
+    // Previously silent group-only commands now reply clearly in DM.
+    for (id, cmd) in [
+        (70, "/gif"),
+        (71, "/rating_switch"),
+        (72, "/nofuck_hardcore"),
+        (73, "/sticker"),
+    ] {
+        ctx.mock.take_requests();
+        ctx.send(message(USER, id, USER, cmd)).await;
+        let reply = only_request(&ctx.mock, "sendMessage");
+        assert!(
+            reply.fields["text"]
+                .as_str()
+                .unwrap()
+                .contains("только в группах"),
+            "{cmd}: {:?}",
+            reply.fields["text"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn forum_help_hubs_are_isolated_per_thread_and_close_button_deletes() {
+    const GROUP: i64 = -1008880303;
+    const USER: i64 = 880304;
+    let Some(ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    ctx.send(message(GROUP, 1, USER, "Старт форума")).await;
+    ctx.mock.take_requests();
+
+    // Open /help in thread 10 and thread 20 — neither should delete the other.
+    let mut m10 = message(GROUP, 10, USER, "/help");
+    m10["message_thread_id"] = json!(10);
+    let mut resp10 = message(GROUP, 100, BOT_ID, "Hub 10");
+    resp10["message_thread_id"] = json!(10);
+    ctx.mock.set_response("sendMessage", resp10);
+    ctx.send(m10).await;
+    ctx.drain().await;
+
+    let mut m20 = message(GROUP, 20, USER, "/help");
+    m20["message_thread_id"] = json!(20);
+    let mut resp20 = message(GROUP, 200, BOT_ID, "Hub 20");
+    resp20["message_thread_id"] = json!(20);
+    ctx.mock.take_requests();
+    ctx.mock.set_response("sendMessage", resp20.clone());
+    ctx.send(m20).await;
+    ctx.drain().await;
+
+    assert!(ctx.mock.requests("deleteMessage").is_empty());
+    assert_eq!(
+        ctx.state.active_help_hubs.get(&(GROUP, 10)).map(|v| *v),
+        Some(100)
+    );
+    assert_eq!(
+        ctx.state.active_help_hubs.get(&(GROUP, 20)).map(|v| *v),
+        Some(200)
+    );
+
+    // Clicking "❌ Закрыть" on hub 200 deletes it immediately and clears only (GROUP, 20).
+    let sent20 = only_request(&ctx.mock, "sendMessage");
+    resp20["reply_markup"] = sent20.fields["reply_markup"].clone();
+    ctx.mock.take_requests();
+    ctx.mock.set_response("deleteMessage", json!(true));
+    ctx.callback("close_hub", USER, &format!("h1:{GROUP}:close:0"), resp20)
+        .await;
+    assert_eq!(
+        only_request(&ctx.mock, "deleteMessage").fields["message_id"].as_i64(),
+        Some(200)
+    );
+    assert_eq!(
+        ctx.state.active_help_hubs.get(&(GROUP, 10)).map(|v| *v),
+        Some(100)
+    );
+    assert!(ctx.state.active_help_hubs.get(&(GROUP, 20)).is_none());
+}
+
+#[tokio::test]
+async fn wave3_reputation_below_zero_alias_deprecation_media_and_challenges() {
+    const GROUP: i64 = -1008880310;
+    const ALICE: i64 = 880310;
+    const BOB: i64 = 880311;
+    let Some(ctx) = TestContext::new(&[GROUP], &[ALICE, BOB]).await else {
+        return;
+    };
+    ctx.enable_all_modules(&[GROUP]).await;
+
+    // 1. Retired aliases return soft-deprecation redirect hints.
+    for (id, old_cmd, expected_new) in [
+        (1, "/commands", "/help"),
+        (2, "/service", "/settings"),
+        (3, "/gfi", "/gif new"),
+        (4, "/nofuck_challenge", "/nomat"),
+    ] {
+        ctx.mock.take_requests();
+        ctx.send(message(GROUP, id, ALICE, old_cmd)).await;
+        let reply = only_request(&ctx.mock, "sendMessage");
+        let text = reply.fields["text"].as_str().unwrap();
+        assert!(text.contains("переехала на"), "{old_cmd}: {text}");
+        assert!(text.contains(expected_new), "{old_cmd}: {text}");
+    }
+
+    // 2. Downvoting a user at 0 reputation sends an explicit ephemeral notice (not silence).
+    let alice_msg = message(GROUP, 10, ALICE, "Привет");
+    ctx.send(alice_msg.clone()).await;
+    ctx.mock.take_requests();
+    ctx.send(reply(message(GROUP, 11, BOB, "-"), alice_msg.clone()))
+        .await;
+    let zero_notice = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        zero_notice.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("уже 0 репутации, ниже некуда"),
+        "{:?}",
+        zero_notice.fields["text"]
+    );
+
+    // 3. +3 shorthand works and shows remaining balance.
+    sqlx::query(
+        "INSERT INTO rep_balances (chat_id, user_id, balance) VALUES ($1, $2, 10)
+         ON CONFLICT (chat_id, user_id) DO UPDATE SET balance = 10",
+    )
+    .bind(GROUP)
+    .bind(BOB)
+    .execute(ctx.pool())
+    .await
+    .unwrap();
+    ctx.mock.take_requests();
+    ctx.send(reply(message(GROUP, 12, BOB, "+3"), alice_msg))
+        .await;
+    let plus3 = only_request(&ctx.mock, "sendMessage");
+    let plus3_text = plus3.fields["text"].as_str().unwrap();
+    assert!(
+        plus3_text.contains("Списано 3 очка, осталось 7"),
+        "{plus3_text}"
+    );
+
+    // 4. Empty /gif new explains why and offers a fallback button.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 20, ALICE, "/gif new")).await;
+    ctx.drain().await;
+    let empty_gif = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        empty_gif.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Новых гифок на оценку пока нет")
+    );
+    assert!(
+        empty_gif.fields["reply_markup"]
+            .to_string()
+            .contains("md:g:a")
+    );
+
+    // 5. /privacy explicitly discloses GIF pool scope.
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 21, ALICE, "/privacy")).await;
+    let priv_msg = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        priv_msg.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("GIF-пул")
+    );
+
+    // 6. /nomat splits active vs records and supports 1-tap exit via nm:stop.
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 30, BOT_ID, "Nomat"));
+    ctx.send(message(GROUP, 22, ALICE, "/nomat")).await;
+    let nomat_msg = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        nomat_msg.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Сейчас держатся")
+    );
+    assert!(
+        nomat_msg.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Рекорды чата")
+    );
+    assert!(
+        nomat_msg.fields["reply_markup"]
+            .to_string()
+            .contains("nm:stop")
+    );
+
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("editMessageText", message(GROUP, 30, BOT_ID, "Updated"));
+    ctx.callback(
+        "stop_nomat",
+        ALICE,
+        "nm:stop",
+        message(GROUP, 30, BOT_ID, "Nomat"),
+    )
+    .await;
+    assert!(!ctx.state.active_nofuck.contains(&(GROUP, ALICE)));
+
+    // 7. /toxic displays current holder duration and Hall of Fame.
+    let bob_msg = message(GROUP, 40, BOB, "Тест токсика");
+    ctx.send(bob_msg.clone()).await;
+    ctx.send(reply(message(GROUP, 41, ALICE, "Токсик"), bob_msg))
+        .await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 42, ALICE, "/toxic")).await;
+    let toxic_msg = only_request(&ctx.mock, "sendMessage");
+    let toxic_text = toxic_msg.fields["text"].as_str().unwrap();
+    assert!(toxic_text.contains("держит уже"), "{toxic_text}");
+    assert!(toxic_text.contains("Зал славы токсиков"), "{toxic_text}");
+}
+
+#[tokio::test]
+async fn v1_5_wave4_quote_actions_voting_and_stats_tabs() {
+    const GROUP: i64 = -1008880904;
+    const EMPTY_GROUP: i64 = -1008880905;
+    const ALICE: i64 = 880904;
+    const BOB: i64 = 880905;
+    const ADMIN: i64 = 880906;
+    let Some(ctx) = TestContext::new(&[GROUP, EMPTY_GROUP], &[ALICE, BOB, ADMIN]).await else {
+        return;
+    };
+    ctx.enable_all_modules(&[GROUP, EMPTY_GROUP]).await;
+
+    // Seed messages in GROUP
+    let source = message(GROUP, 10, ALICE, "Отличная фраза для стикерпака чата");
+    ctx.send(source.clone()).await;
+    ctx.send(message(GROUP, 11, BOB, "Поддерживаю фразу")).await;
+
+    // 1. /q replies to source message (10), attaches contextual buttons, and deletes trigger (12)
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendSticker", message(GROUP, 500, BOT_ID, ""));
+    ctx.send(reply(message(GROUP, 12, BOB, "/q"), source.clone()))
+        .await;
+    ctx.drain().await;
+
+    let sticker_req = only_request(&ctx.mock, "sendSticker");
+    assert_eq!(sticker_req.fields["reply_parameters"]["message_id"], 10);
+    let sticker_kb = sticker_req.fields["reply_markup"].to_string();
+    assert!(sticker_kb.contains("qt:s"), "{sticker_kb}");
+    assert!(sticker_kb.contains("qt:p"), "{sticker_kb}");
+    assert!(sticker_kb.contains("qt:v"), "{sticker_kb}");
+    assert!(
+        ctx.mock
+            .requests("deleteMessage")
+            .iter()
+            .any(|r| r.fields["message_id"] == 12),
+        "trigger /q message must be deleted when delete_trigger_commands is enabled"
+    );
+
+    // 2. Non-admin vote updates counter 1/5, duplicate vote stays 1/5, admin saves immediately
+    let _pack = slovobot_pro::db::quotes::create_pack_record(
+        ctx.pool(),
+        GROUP,
+        1,
+        ADMIN,
+        "pack_wave4_by_testbot",
+        "Цитаты волны 4",
+        1,
+    )
+    .await
+    .unwrap();
+
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(BOB, "member"));
+    ctx.mock
+        .set_response("editMessageReplyMarkup", message(GROUP, 500, BOT_ID, ""));
+    ctx.callback("vote_bob_1", BOB, "qt:v", message(GROUP, 500, BOT_ID, ""))
+        .await;
+    let edit_kb =
+        only_request(&ctx.mock, "editMessageReplyMarkup").fields["reply_markup"].to_string();
+    assert!(edit_kb.contains("(1/5)"), "{edit_kb}");
+
+    // Duplicate vote from Bob keeps 1/5
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(BOB, "member"));
+    ctx.callback("vote_bob_2", BOB, "qt:v", message(GROUP, 500, BOT_ID, ""))
+        .await;
+    let dup_toast = only_request(&ctx.mock, "answerCallbackQuery").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(dup_toast.contains("уже голосовали (1/5)"), "{dup_toast}");
+
+    // Admin 1-tap saves immediately into active pack
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "administrator"));
+    ctx.mock.set_response("addStickerToSet", json!(true));
+    ctx.mock.set_response(
+        "getStickerSet",
+        json!({
+            "name": "pack_wave4_by_testbot",
+            "title": "Цитаты волны 4",
+            "sticker_type": "regular",
+            "stickers": [sticker("st_new", Some("pack_wave4_by_testbot"))]
+        }),
+    );
+    ctx.callback("vote_admin", ADMIN, "qt:v", message(GROUP, 500, BOT_ID, ""))
+        .await;
+    assert_eq!(ctx.mock.requests("addStickerToSet").len(), 1);
+    let saved_kb =
+        only_request(&ctx.mock, "editMessageReplyMarkup").fields["reply_markup"].to_string();
+    assert!(saved_kb.contains("qt:done"), "{saved_kb}");
+
+    // 3. /stat shows period tabs & switches to Top Members via st:7d:mb; empty chat shows honest empty state
+    ctx.mock.take_requests();
+    ctx.callback(
+        "empty_stat_launch",
+        ALICE,
+        "hrun:stat",
+        message(EMPTY_GROUP, 1, BOT_ID, "Help"),
+    )
+    .await;
+    ctx.drain().await;
+    let empty_stat = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        empty_stat.contains("Статистика пока пуста (считаю с"),
+        "{empty_stat}"
+    );
+
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 20, ALICE, "/stat")).await;
+    ctx.drain().await;
+    let stat_req = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        stat_req.fields["reply_markup"]
+            .to_string()
+            .contains("st:all:mb")
+    );
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("editMessageText", message(GROUP, 600, BOT_ID, "Members"));
+    ctx.callback(
+        "stat_members",
+        ALICE,
+        "st:7d:mb",
+        message(GROUP, 600, BOT_ID, "Stat"),
+    )
+    .await;
+    let members_edit = only_request(&ctx.mock, "editMessageText").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(members_edit.contains("Топ участников"), "{members_edit}");
+
+    // 4. /top has period tabs and handles tp:today
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 21, ALICE, "/top")).await;
+    let top_req = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        top_req.fields["reply_markup"]
+            .to_string()
+            .contains("tp:today")
+    );
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("editMessageText", message(GROUP, 601, BOT_ID, "Top"));
+    ctx.callback(
+        "top_today",
+        ALICE,
+        "tp:today",
+        message(GROUP, 601, BOT_ID, "Top"),
+    )
+    .await;
+    assert_eq!(ctx.mock.requests("editMessageText").len(), 1);
+
+    // 5. /me includes [🖼 Карточка] and me_card renders & sends PNG photo
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 22, ALICE, "/me")).await;
+    let me_req = only_request(&ctx.mock, "sendMessage");
+    let me_kb = me_req.fields["reply_markup"].to_string();
+    assert!(
+        me_kb.contains(&format!("me_card:{GROUP}:{ALICE}")),
+        "{me_kb}"
+    );
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendPhoto", message(GROUP, 602, BOT_ID, ""));
+    ctx.callback(
+        "me_card_btn",
+        ALICE,
+        &format!("me_card:{GROUP}:{ALICE}"),
+        message(GROUP, 602, BOT_ID, "Me"),
+    )
+    .await;
+    assert_eq!(ctx.mock.requests("sendPhoto").len(), 1);
+}
+
+#[tokio::test]
+async fn v1_5_wave5_daily_buttons_schedulers_and_metrics() {
+    use chrono::TimeZone;
+
+    const ACTIVE_CHAT: i64 = -1008880950;
+    const QUIET_CHAT: i64 = -1008880951;
+    const ALICE: i64 = 880950;
+    const BOB: i64 = 880951;
+    let Some(ctx) = TestContext::new(&[ACTIVE_CHAT, QUIET_CHAT], &[ALICE, BOB]).await else {
+        return;
+    };
+    ctx.enable_all_modules(&[ACTIVE_CHAT, QUIET_CHAT]).await;
+    ctx.mock
+        .set_response("getChatMember", member(ALICE, "member"));
+
+    // 1. NotEnoughPlayers includes 1-tap [🙋 Участвовать] (dg:reg) button; clicking registers BOB.
+    ctx.mock.take_requests();
+    ctx.send(message(ACTIVE_CHAT, 1, ALICE, "/human")).await;
+    ctx.drain().await;
+    let need_players = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        need_players.fields["reply_markup"]
+            .to_string()
+            .contains("dg:reg")
+    );
+    ctx.mock.take_requests();
+    ctx.callback(
+        "join_bob",
+        BOB,
+        "dg:reg",
+        message(ACTIVE_CHAT, 100, BOT_ID, "Need players"),
+    )
+    .await;
+    let join_toast = only_request(&ctx.mock, "answerCallbackQuery").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(join_toast.contains("всего: 2"), "{join_toast}");
+
+    // 2. Unified /day_stats includes game switcher + period tabs + dg:reg/dg:unreg
+    ctx.mock.take_requests();
+    ctx.send(message(ACTIVE_CHAT, 2, ALICE, "/day_stats")).await;
+    let day_stats_kb = only_request(&ctx.mock, "sendMessage").fields["reply_markup"].to_string();
+    assert!(
+        day_stats_kb.contains(&format!("daystats:{ACTIVE_CHAT}:human:year")),
+        "{day_stats_kb}"
+    );
+    assert!(
+        day_stats_kb.contains(&format!("daystats:{ACTIVE_CHAT}:pidor:year")),
+        "{day_stats_kb}"
+    );
+    assert!(day_stats_kb.contains("dg:reg"), "{day_stats_kb}");
+
+    // 3. Daily Auto-Draw scheduler runs at chat local hour 12:00, respects home_thread_id, and is idempotent!
+    sqlx::query(
+        "UPDATE chats
+         SET home_thread_id = 77, daily_autodraw_enabled = TRUE, daily_autodraw_hour = 12
+         WHERE chat_id = $1",
+    )
+    .bind(ACTIVE_CHAT)
+    .execute(ctx.pool())
+    .await
+    .unwrap();
+    // 2026-12-13 (Sunday) 09:05 UTC == 12:05 Europe/Moscow
+    let noon_msk = chrono::Utc.with_ymd_and_hms(2026, 12, 13, 9, 5, 0).unwrap();
+    ctx.mock.take_requests();
+    let drawn =
+        slovobot_pro::bot::schedulers::run_daily_autodraw_tick(&ctx.bot, &ctx.state, noon_msk)
+            .await
+            .unwrap();
+    assert!(
+        drawn >= 2,
+        "both Human and Pidor should auto-draw at 12:05 MSK"
+    );
+    assert!(
+        ctx.mock
+            .requests("sendMessage")
+            .iter()
+            .any(|r| r.fields["chat_id"] == ACTIVE_CHAT && r.fields["message_thread_id"] == 77),
+        "auto-draw must target home_thread_id"
+    );
+    assert!(
+        ctx.state
+            .metrics
+            .bot_autodraw_sent_total
+            .load(Ordering::Relaxed)
+            >= 2
+    );
+
+    // Second tick on the same day is strictly idempotent (0 new draws for ACTIVE_CHAT).
+    ctx.mock.take_requests();
+    let _ = slovobot_pro::bot::schedulers::run_daily_autodraw_tick(&ctx.bot, &ctx.state, noon_msk)
+        .await
+        .unwrap();
+    assert!(
+        !ctx.mock
+            .requests("sendMessage")
+            .iter()
+            .any(|r| r.fields["chat_id"] == ACTIVE_CHAT),
+        "second autodraw tick must not re-draw ACTIVE_CHAT"
+    );
+
+    // 4. Weekly Digest scheduler runs on Sunday 20:00 MSK, skips QUIET_CHAT, delivers to ACTIVE_CHAT once!
+    // 2026-12-13 (Sunday) 17:05 UTC == 20:05 Europe/Moscow
+    let sunday_evening = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 13, 17, 5, 0)
+        .unwrap();
+    let msg_ts = sunday_evening.timestamp() - 3600;
+    for i in 10..22 {
+        let mut m = message(ACTIVE_CHAT, i, ALICE, "активное сообщение недели");
+        m["date"] = json!(msg_ts);
+        ctx.send(m).await;
+    }
+    let mut quiet_msg = message(QUIET_CHAT, 10, BOB, "тихое сообщение");
+    quiet_msg["date"] = json!(msg_ts);
+    ctx.send(quiet_msg).await;
+    ctx.mock.take_requests();
+    let digests =
+        slovobot_pro::bot::schedulers::run_weekly_digest_tick(&ctx.bot, &ctx.state, sunday_evening)
+            .await
+            .unwrap();
+    assert!(digests >= 1, "ACTIVE_CHAT (>= 10 msgs) should get digest");
+    let digest_msgs = ctx.mock.requests("sendMessage");
+    assert_eq!(
+        digest_msgs
+            .iter()
+            .filter(|r| r.fields["chat_id"] == ACTIVE_CHAT
+                && r.fields["message_thread_id"] == 77
+                && r.fields["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("Итоги недели")))
+            .count(),
+        1,
+        "weekly digest must be delivered once to home_thread_id"
+    );
+    assert!(
+        !digest_msgs
+            .iter()
+            .any(|r| r.fields["chat_id"] == QUIET_CHAT),
+        "quiet chat must not receive weekly digest"
+    );
+
+    // Second tick in the same ISO week is strictly idempotent for ACTIVE_CHAT.
+    ctx.mock.take_requests();
+    let _ =
+        slovobot_pro::bot::schedulers::run_weekly_digest_tick(&ctx.bot, &ctx.state, sunday_evening)
+            .await
+            .unwrap();
+    assert!(
+        !ctx.mock
+            .requests("sendMessage")
+            .iter()
+            .any(|r| r.fields["chat_id"] == ACTIVE_CHAT),
+        "second digest tick in same ISO week must not resend to ACTIVE_CHAT"
+    );
+
+    // 5. Prometheus metrics export all 5 aggregate funnel counters without PII/chat_id labels.
+    let prom = ctx.state.metrics.render_prometheus(ctx.pool());
+    for metric in [
+        "bot_group_joins_total",
+        "bot_dm_settings_opens_total",
+        "bot_digest_sent_total",
+        "bot_autodraw_sent_total",
+        "bot_quote_pack_votes_total",
+    ] {
+        assert!(prom.contains(metric), "missing metric {metric} in:\n{prom}");
+    }
+    assert!(
+        !prom.contains("chat_id="),
+        "no chat_id labels allowed in metrics"
+    );
 }

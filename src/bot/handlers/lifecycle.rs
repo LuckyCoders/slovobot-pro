@@ -1,8 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use teloxide::payloads::EditMessageTextSetters;
 use teloxide::prelude::*;
-use teloxide::types::{ChatMemberKind, ChatMemberUpdated};
+use teloxide::types::{
+    ChatMemberKind, ChatMemberUpdated, LinkPreviewOptions, MessageId, ParseMode,
+};
 use tracing::{Instrument, info, warn};
 
 use crate::bot::telegram::{chat_type_str, is_forum_chat, is_group_chat};
@@ -128,7 +131,7 @@ async fn process_my_chat_member(
         );
         return Ok(());
     }
-    let (old_status, _) = classify_bot_membership(&update.old_chat_member.kind);
+    let (old_status, old_is_admin) = classify_bot_membership(&update.old_chat_member.kind);
     let (new_status, new_bot_is_admin) = classify_bot_membership(&update.new_chat_member.kind);
     let inactive = is_inactive_bot_status(new_status);
     // Introduce the bot only when it genuinely joins a group (was absent, now present),
@@ -136,6 +139,11 @@ async fn process_my_chat_member(
     let welcome_target =
         (!inactive && is_inactive_bot_status(old_status) && is_group_chat(&update.chat))
             .then_some(update.chat.id);
+    let promoted_in_group = welcome_target.is_none()
+        && !inactive
+        && !old_is_admin
+        && new_bot_is_admin
+        && is_group_chat(&update.chat);
     let reload_nofuck = !inactive
         && (is_inactive_bot_status(old_status)
             || state
@@ -153,13 +161,34 @@ async fn process_my_chat_member(
         match retry_bot_membership_with_lock(&state, chat_id, Some(seq)).await {
             Ok(()) => {
                 if let Some(welcome_chat) = welcome_target {
+                    state
+                        .metrics
+                        .bot_group_joins_total
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let chat_modules = state
+                        .chat_settings()
+                        .chat_modules(welcome_chat.0)
+                        .await
+                        .unwrap_or_else(|_| modules::ChatModules::new_chat_defaults());
+                    if let Err(err) =
+                        modules::sync_chat_commands(&bot, &state, welcome_chat, chat_modules).await
+                    {
+                        warn!(chat_id = welcome_chat.0, error = %err, "failed syncing chat commands on join");
+                    }
                     if state.cfg.messages.uses_default_group_welcome() {
+                        let archive_texts = state
+                            .chat_settings()
+                            .archive_texts_enabled(welcome_chat.0)
+                            .await
+                            .unwrap_or(true);
                         let (text, markup) = modules::render_group_welcome(
                             welcome_chat.0,
                             new_bot_is_admin,
-                            env!("CARGO_PKG_VERSION"),
+                            archive_texts,
+                            &state.bot_username,
+                            chat_modules,
                         );
-                        state.outbound.enqueue_markup_html(
+                        state.outbound.enqueue_welcome_html(
                             &bot,
                             &state,
                             welcome_chat,
@@ -178,6 +207,40 @@ async fn process_my_chat_member(
                             state.cfg.messages.group_welcome.as_str(),
                         );
                     }
+                } else if promoted_in_group
+                    && state.cfg.messages.uses_default_group_welcome()
+                    && let Ok(Some(msg_id)) =
+                        state.chat_settings().welcome_message_id(chat_id).await
+                {
+                    let chat_modules = state
+                        .chat_settings()
+                        .chat_modules(chat_id)
+                        .await
+                        .unwrap_or_else(|_| modules::ChatModules::new_chat_defaults());
+                    let archive_texts = state
+                        .chat_settings()
+                        .archive_texts_enabled(chat_id)
+                        .await
+                        .unwrap_or(true);
+                    let (text, markup) = modules::render_group_welcome(
+                        chat_id,
+                        true,
+                        archive_texts,
+                        &state.bot_username,
+                        chat_modules,
+                    );
+                    let _ = bot
+                        .edit_message_text(ChatId(chat_id), MessageId(msg_id), text)
+                        .parse_mode(ParseMode::Html)
+                        .link_preview_options(LinkPreviewOptions {
+                            is_disabled: true,
+                            url: None,
+                            prefer_small_media: false,
+                            prefer_large_media: false,
+                            show_above_text: false,
+                        })
+                        .reply_markup(markup)
+                        .await;
                 }
                 return Ok(());
             }

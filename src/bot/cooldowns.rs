@@ -691,7 +691,7 @@ pub fn format_cooldown_settings(
         "{prefix}<b>Кулдауны команд</b>\n\n\
          Личный (на участника): {}\n\
          Общий (на чат): {}\n\
-         Команды по умолчанию: /anek, /ia, /gif (/gfi), /sfi (/sif), /q, /qtop, /stat, /me, /top, /toxic, /nofuck_challenge, /rating, /rating_commands, /help, /service, /changelog\n\
+         Команды по умолчанию: /anek, /ia, /gif, /sticker, /q, /qtop, /stat, /me, /top, /toxic, /nomat, /rating, /rating_commands, /help, /settings, /changelog\n\
          {overrides_block}{users_block}\n\
          <b>Управление (только администраторы)</b>\n\
          Личный: <code>/cooldown user 15</code> (или <code>0</code> / <code>2m</code>)\n\
@@ -834,7 +834,7 @@ mod tests {
                 Some(&chat),
                 -100,
                 1,
-                BotCommand::Gfi,
+                BotCommand::Gif,
                 t0 + Duration::from_secs(2)
             ),
             Err(CooldownRejection {
@@ -905,7 +905,7 @@ mod tests {
             CooldownCommandAction::SetGlobal(0)
         );
         assert_eq!(
-            parse_cooldown_args("gfi 1h", ReplyTargetKind::None),
+            parse_cooldown_args("gif 1h", ReplyTargetKind::None),
             CooldownCommandAction::SetCommand {
                 cmd: BotCommand::Gif,
                 user_secs: 3600,

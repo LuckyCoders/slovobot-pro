@@ -328,11 +328,18 @@ fn render_qtop_stickers_html(filter: StickerTopFilter, rows: &[StickerUsageRow])
             .filter(|e| !e.trim().is_empty())
             .unwrap_or("🏷");
         let pack_label = match row.set_name.as_deref().filter(|s| !s.trim().is_empty()) {
-            Some(sn) => format!(
-                "<a href=\"https://t.me/addstickers/{}\">{}</a>",
-                escape_html(sn),
-                escape_html(sn),
-            ),
+            Some(sn) => {
+                let display = row
+                    .pack_title
+                    .as_deref()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or(sn);
+                format!(
+                    "<a href=\"https://t.me/addstickers/{}\">{}</a>",
+                    escape_html(sn),
+                    escape_html(display),
+                )
+            }
             None => "без пака".to_owned(),
         };
         out.push_str(&format!(
@@ -360,10 +367,15 @@ fn render_qtop_packs_html(packs: &[TopPackUsageRow]) -> String {
             2 => "🥉".to_owned(),
             n => format!("<b>{}.</b>", n + 1),
         };
+        let display = p
+            .pack_title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&p.set_name);
         out.push_str(&format!(
             "{rank} <a href=\"https://t.me/addstickers/{}\">{}</a> · {} ({} шт.)\n",
             escape_html(&p.set_name),
-            escape_html(&p.set_name),
+            escape_html(display),
             format_ru_uses(p.total_uses),
             p.unique_stickers,
         ));

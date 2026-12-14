@@ -281,7 +281,7 @@ impl Default for ReputationConfig {
     fn default() -> Self {
         Self {
             max_delta: default_max_delta(),
-            allow_negative_self_balance: true,
+            allow_negative_self_balance: false,
             base_cooldown_secs: default_base_cooldown_secs(),
             cooldown_per_target: false,
         }
@@ -733,14 +733,13 @@ pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
     let lower = raw.trim().trim_start_matches('/').to_lowercase();
     match lower.as_str() {
         "help" | "commands" => Some("help"),
-        "about" | "welcome" | "о_боте" => Some("about"),
-        "service" => Some("service"),
+        "settings" | "service" => Some("settings"),
         "changelog" => Some("changelog"),
         "stat" => Some("stat"),
         "me" => Some("me"),
         "top" => Some("top"),
         "toxic" => Some("toxic"),
-        "nofuck_challenge" => Some("nofuck_challenge"),
+        "nomat" | "nofuck_challenge" => Some("nomat"),
         "rating" => Some("rating"),
         "rating_commands" => Some("rating_commands"),
         "anek" | "anekdot" | "анек" | "анекдот" => Some("anek"),
@@ -748,17 +747,13 @@ pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
             Some("ia")
         }
         "gif" | "gfi" => Some("gif"),
-        "sfi" | "sif" => Some("sfi"),
+        "sticker" | "sfi" | "sif" => Some("sticker"),
         "q" => Some("q"),
         "qtop" | "stickertop" | "top_stickers" => Some("qtop"),
-        "privacy" | "приватность" => Some("privacy"),
-        "forget_me" | "забыть_меня" => Some("forget_me"),
         "pidor" => Some("pidor"),
         "human" => Some("human"),
         "reg" => Some("reg"),
-        "unreg" => Some("unreg"),
-        "pidor_stats" => Some("pidor_stats"),
-        "human_stats" => Some("human_stats"),
+        "day_stats" | "pidor_stats" | "human_stats" => Some("day_stats"),
         "day_settings" => Some("day_settings"),
         _ => None,
     }

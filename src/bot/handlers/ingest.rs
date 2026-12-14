@@ -2,42 +2,67 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
+#[cfg(all(feature = "reputation", feature = "challenges"))]
 use rand::RngExt;
 use teloxide::prelude::*;
-use teloxide::types::{
-    Chat, MessageEntityKind, MessageId, MessageReactionUpdated, ReactionType, ThreadId, User,
-};
-use tracing::{Instrument, Span, field, info, info_span, warn};
+#[cfg(feature = "challenges")]
+use teloxide::types::MessageEntityKind;
+use teloxide::types::MessageReactionUpdated;
+#[cfg(feature = "reputation")]
+use teloxide::types::{Chat, MessageId, ReactionType, ThreadId, User};
+#[cfg(feature = "challenges")]
+use tracing::info;
+use tracing::{Instrument, Span, field, info_span, warn};
 
-use crate::bot::commands::parse_command;
-use crate::bot::quote_handler::{enqueue_dm_forwarded_quote, extract_forward_json};
+use crate::bot::commands::{deprecated_alias_redirect, parse_command};
+use crate::bot::modules::{self, ChatModules, FeatureModule};
+#[cfg(feature = "quotes")]
+use crate::bot::quote_handler::enqueue_dm_forwarded_quote;
+#[cfg(any(feature = "reputation", feature = "fun", feature = "challenges"))]
+use crate::bot::telegram::EventNotice;
+#[cfg(feature = "reputation")]
+use crate::bot::telegram::append_rating_context;
+#[cfg(feature = "challenges")]
+use crate::bot::telegram::extract_profanity_skip_ranges;
 use crate::bot::telegram::{
-    EventNotice, append_rating_context, chat_type_str, extract_media_info,
-    extract_profanity_skip_ranges, extract_quote_entities, extract_special_card, is_forum_chat,
-    is_group_chat,
+    chat_type_str, extract_forward_json, extract_media_info, extract_quote_entities,
+    extract_special_card, is_forum_chat, is_group_chat,
 };
 use crate::bot::{AppBot, AppState, ChatMeta, UserMeta};
 use crate::db::archive::{self, EditedMessage, NewMessage};
+#[cfg(feature = "fun")]
 use crate::db::media_pool;
+#[cfg(feature = "challenges")]
 use crate::db::nofuck;
+#[cfg(feature = "quotes")]
 use crate::db::quotes;
+#[cfg(feature = "reputation")]
 use crate::db::rep;
 use crate::db::stats::{self as db_stats, CounterIncrement};
+#[cfg(all(feature = "reputation", feature = "challenges"))]
 use crate::db::toxic;
 use crate::error::AppResult;
+#[cfg(feature = "challenges")]
 use crate::features::profanity::detect_profanity;
+#[cfg(feature = "reputation")]
 use crate::features::reputation::{format_rep_outcome, match_rep_emoji, match_rep_trigger};
-use crate::features::text::{escape_html, extract_text_stats, format_ru_duration};
-use crate::features::toxic::{format_passive_outcome, is_toxic_reply_trigger};
+use crate::features::text::extract_text_stats;
+#[cfg(feature = "challenges")]
+use crate::features::text::{escape_html, format_ru_duration};
+#[cfg(all(feature = "reputation", feature = "challenges"))]
+use crate::features::toxic::format_passive_outcome;
+#[cfg(feature = "challenges")]
+use crate::features::toxic::is_toxic_reply_trigger;
 use crate::observability::{HandlerKind, UpdateKind, record_span_error};
 use crate::render::{QuoteEntity, QuoteSpecialCard};
 
-use super::commands::{dispatch_command, handle_toxic_nomination};
+use super::commands::dispatch_command;
+#[cfg(feature = "challenges")]
+use super::commands::handle_toxic_nomination;
 use super::lifecycle::{handle_chat_migration, retry_bot_membership_with_lock};
-use super::{
-    get_cached_archive_texts, get_cached_rating_enabled, get_cached_rep_triggers, update_span,
-    user_display_name,
-};
+use super::{get_cached_archive_texts, update_span, user_display_name};
+#[cfg(feature = "reputation")]
+use super::{get_cached_rating_enabled, get_cached_rep_triggers};
 
 fn sanitize_special_card_for_archive(card: QuoteSpecialCard) -> Option<QuoteSpecialCard> {
     // Strip PII (phone numbers and exact GPS coordinates) before persisting to PostgreSQL.
@@ -116,33 +141,60 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
     }
 
     let chat_id = msg.chat.id;
+    #[cfg(any(feature = "reputation", feature = "fun"))]
     let thread_id = msg.thread_id;
     let is_group = is_group_chat(&msg.chat);
     let text_opt = msg.text().or_else(|| msg.caption());
     let entities = extract_quote_entities(msg);
 
-    // 1. Always ingest message metadata & analytics idempotently in 1 DB round-trip
-    ingest_message(msg, text_opt, &entities, None, state).await?;
+    let modules = ingest_message(msg, text_opt, &entities, None, state).await?;
+    if is_group && let Err(err) = modules::sync_chat_commands(bot, state, chat_id, modules).await {
+        warn!(
+            chat_id = chat_id.0,
+            error_kind = err.kind_str(),
+            "could not sync chat commands"
+        );
+    }
 
-    if let Some(text) = text_opt {
+    #[cfg(feature = "challenges")]
+    if modules.is_enabled(FeatureModule::Challenges)
+        && let Some(text) = text_opt
+    {
         check_nofuck_violation(bot, msg, text, &entities, state).await?;
     }
 
     // 3. DM forwarded messages -> debounced multi-bubble quote sticker!
-    if !is_group && msg.forward_origin().is_some() {
+    #[cfg(feature = "quotes")]
+    if msg.chat.is_private() && msg.forward_origin().is_some() {
         return enqueue_dm_forwarded_quote(bot.clone(), state.clone(), msg).await;
     }
 
-    // 4. Unified command dispatch (ASCII + Cyrillic /анек /иа)
-    if let Some(text) = text_opt
-        && let Some(cmd) = parse_command(text, &state.bot_username)
-    {
-        return dispatch_command(bot, state, msg, cmd.kind, &cmd.args).await;
+    // 4. Unified canonical command dispatch + 1-release soft deprecation hint for retired aliases
+    if let Some(text) = text_opt {
+        if let Some(cmd) = parse_command(text, &state.bot_username) {
+            return dispatch_command(bot, state, msg, cmd.kind, &cmd.args, modules).await;
+        }
+        if let Some((old_cmd, canonical_cmd)) = deprecated_alias_redirect(text, &state.bot_username)
+        {
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                msg.thread_id,
+                Some(msg.id),
+                format!(
+                    "Команда <code>{old_cmd}</code> переехала на <code>{canonical_cmd}</code>."
+                ),
+            );
+            return Ok(());
+        }
     }
 
     // 5. Group non-command reply triggers: media rating (+/-), toxic nomination, reputation, passive toxic RNG
+    #[cfg(any(feature = "reputation", feature = "fun", feature = "challenges"))]
     if is_group
-        && let (Some(actor), Some(replied)) = (msg.from.as_ref(), msg.reply_to_message())
+        && let (Some(actor), Some(replied), Some(text)) =
+            (msg.from.as_ref(), msg.reply_to_message(), text_opt)
         && !actor.is_bot
     {
         // Ignore Telegram Forum's implicit topic-root pointer
@@ -150,93 +202,97 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
             return Ok(());
         }
 
-        if let Some(text) = text_opt {
-            // 5a. Rating a bot-sent GIF or sticker with "+" / "-"
-            if replied.from.as_ref().map(|u| u.id.0 as i64) == Some(state.bot_user_id) {
-                let t = text.trim();
-                let vote = match t {
-                    "+" | "👍" => Some(1i16),
-                    "-" | "👎" => Some(-1i16),
-                    _ => None,
+        // 5a. Rating a bot-sent GIF or sticker with "+" / "-"
+        #[cfg(feature = "fun")]
+        if modules.is_enabled(FeatureModule::Fun)
+            && replied.from.as_ref().map(|u| u.id.0 as i64) == Some(state.bot_user_id)
+        {
+            let t = text.trim();
+            let vote = match t {
+                "+" | "👍" => Some(1i16),
+                "-" | "👎" => Some(-1i16),
+                _ => None,
+            };
+            if let Some(v) = vote
+                && let Some(outcome) = media_pool::vote_on_sent_media(
+                    state.db.pool(),
+                    chat_id.0,
+                    replied.id.0,
+                    actor.id.0 as i64,
+                    v,
+                    state.cfg.storage.gif_approval_score,
+                )
+                .await?
+            {
+                let status_ru = media_rating_status(&outcome.pool_kind, &outcome.new_status);
+                let kind = if outcome.pool_kind == "gif" {
+                    EventNotice::GifVote
+                } else {
+                    EventNotice::StickerVote
                 };
-                if let Some(v) = vote
-                    && let Some(outcome) = media_pool::vote_on_sent_media(
-                        state.db.pool(),
-                        chat_id.0,
-                        replied.id.0,
-                        actor.id.0 as i64,
-                        v,
-                        state.cfg.storage.gif_approval_score,
-                    )
-                    .await?
-                {
-                    let status_ru = media_rating_status(&outcome.pool_kind, &outcome.new_status);
-                    let kind = if outcome.pool_kind == "gif" {
-                        EventNotice::GifVote
-                    } else {
-                        EventNotice::StickerVote
-                    };
-                    state.outbound.enqueue_event_notice(
-                        bot,
-                        state,
-                        chat_id,
-                        thread_id,
-                        Some(msg.id),
-                        kind,
-                        format!("{status_ru} (рейтинг: {})", outcome.score),
-                    );
-                    return Ok(());
-                }
-            }
-
-            // 5b. Toxic plain-text trigger: reply "Токсик" / "Токсик."
-            if is_toxic_reply_trigger(text) {
-                if let Some(target) = replied.from.as_ref() {
-                    if target.is_bot {
-                        return Ok(());
-                    }
-                    return handle_toxic_nomination(bot, state, msg, actor, target).await;
-                }
+                state.outbound.enqueue_event_notice(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    kind,
+                    format!("{status_ru} (рейтинг: {})", outcome.score),
+                );
                 return Ok(());
             }
+        }
 
-            // 5c. Reputation reply triggers (+ / -, -10..10, custom words & emojis)
-            if let Some(target) = replied.from.as_ref()
-                && !target.is_bot
-                && target.id != actor.id
-            {
-                let triggers = get_cached_rep_triggers(state, chat_id.0).await?;
-                if let Some((delta, matched_trigger)) =
-                    match_rep_trigger(text, &triggers, state.cfg.reputation.max_delta)
-                {
-                    let outcome = rep::apply_reputation_change(
-                        state.db.pool(),
-                        chat_id.0,
-                        actor.id.0 as i64,
-                        target.id.0 as i64,
-                        msg.id.0,
-                        delta,
-                        &matched_trigger,
-                        &state.cfg.reputation,
-                        Utc::now(),
-                    )
-                    .await?;
-                    report_rating(
-                        bot,
-                        state,
-                        RatingContext {
-                            chat: &msg.chat,
-                            thread_id,
-                            reply_to: Some(msg.id),
-                            rated_id: replied.id,
-                            rated_text: replied.text().or_else(|| replied.caption()),
-                        },
-                        actor,
-                        target,
-                        outcome,
-                    )
-                    .await?;
+        // 5b. Toxic plain-text trigger: reply "Токсик" / "Токсик."
+        #[cfg(feature = "challenges")]
+        if modules.is_enabled(FeatureModule::Challenges) && is_toxic_reply_trigger(text) {
+            if let Some(target) = replied.from.as_ref() {
+                if target.is_bot {
+                    return Ok(());
                 }
+                return handle_toxic_nomination(bot, state, msg, actor, target).await;
+            }
+            return Ok(());
+        }
+
+        // 5c. Reputation reply triggers (+ / -, -10..10, custom words & emojis)
+        #[cfg(feature = "reputation")]
+        if modules.is_enabled(FeatureModule::Reputation)
+            && let Some(target) = replied.from.as_ref()
+            && !target.is_bot
+            && target.id != actor.id
+        {
+            let triggers = get_cached_rep_triggers(state, chat_id.0).await?;
+            if let Some((delta, matched_trigger)) =
+                match_rep_trigger(text, &triggers, state.cfg.reputation.max_delta)
+            {
+                let outcome = rep::apply_reputation_change(
+                    state.db.pool(),
+                    chat_id.0,
+                    actor.id.0 as i64,
+                    target.id.0 as i64,
+                    msg.id.0,
+                    delta,
+                    &matched_trigger,
+                    &state.cfg.reputation,
+                    Utc::now(),
+                )
+                .await?;
+                report_rating(
+                    bot,
+                    state,
+                    RatingContext {
+                        chat: &msg.chat,
+                        thread_id,
+                        reply_to: Some(msg.id),
+                        rated_id: replied.id,
+                        rated_text: replied.text().or_else(|| replied.caption()),
+                    },
+                    actor,
+                    target,
+                    outcome,
+                )
+                .await?;
             }
         }
     }
@@ -276,9 +332,27 @@ pub async fn handle_message_reaction_count(
 ) -> ResponseResult<()> {
     state.metrics.record_poll_ok();
     state.metrics.record_update(UpdateKind::MessageReaction);
-    state
-        .gif_cleanup
-        .keep(reaction.chat.id, reaction.message_id);
+    #[cfg(feature = "fun")]
+    match state.chat_settings().chat_modules(reaction.chat.id.0).await {
+        Ok(modules) if modules.is_enabled(FeatureModule::Fun) => {
+            state
+                .gif_cleanup
+                .keep(reaction.chat.id, reaction.message_id);
+        }
+        Ok(_) => {}
+        Err(err) => {
+            state
+                .metrics
+                .record_handler_error(HandlerKind::MessageReaction, &err);
+            warn!(
+                chat_id = reaction.chat.id.0,
+                error_kind = err.kind_str(),
+                "error handling reaction count"
+            );
+        }
+    }
+    #[cfg(not(feature = "fun"))]
+    let _ = reaction;
     Ok(())
 }
 
@@ -287,17 +361,41 @@ async fn process_message_reaction(
     reaction: &MessageReactionUpdated,
     state: &AppState,
 ) -> AppResult<()> {
-    if !reaction.new_reaction.is_empty() || !reaction.old_reaction.is_empty() {
+    if !is_group_chat(&reaction.chat) {
+        return Ok(());
+    }
+
+    #[cfg(any(feature = "fun", feature = "reputation"))]
+    let modules = state
+        .chat_settings()
+        .chat_modules(reaction.chat.id.0)
+        .await?;
+    #[cfg(feature = "fun")]
+    if modules.is_enabled(FeatureModule::Fun)
+        && (!reaction.new_reaction.is_empty() || !reaction.old_reaction.is_empty())
+    {
         state
             .gif_cleanup
             .keep(reaction.chat.id, reaction.message_id);
     }
+    #[cfg(feature = "reputation")]
+    if modules.is_enabled(FeatureModule::Reputation) {
+        return apply_reaction_reputation(bot, reaction, state).await;
+    }
+    #[cfg(not(feature = "reputation"))]
+    let _ = (bot, state);
+    Ok(())
+}
+
+#[cfg(feature = "reputation")]
+async fn apply_reaction_reputation(
+    bot: &AppBot,
+    reaction: &MessageReactionUpdated,
+    state: &AppState,
+) -> AppResult<()> {
     let Some(actor) = reaction.user().filter(|actor| !actor.is_bot) else {
         return Ok(());
     };
-    if !is_group_chat(&reaction.chat) {
-        return Ok(());
-    }
     let added = reaction
         .new_reaction
         .iter()
@@ -385,6 +483,7 @@ async fn process_message_reaction(
     Ok(())
 }
 
+#[cfg(feature = "reputation")]
 #[derive(sqlx::FromRow)]
 struct ReactionTarget {
     user_id: i64,
@@ -395,6 +494,7 @@ struct ReactionTarget {
     text: Option<String>,
 }
 
+#[cfg(feature = "reputation")]
 struct RatingContext<'a> {
     chat: &'a Chat,
     thread_id: Option<ThreadId>,
@@ -405,6 +505,7 @@ struct RatingContext<'a> {
     rated_text: Option<&'a str>,
 }
 
+#[cfg(feature = "reputation")]
 async fn report_rating(
     bot: &AppBot,
     state: &AppState,
@@ -422,7 +523,6 @@ async fn report_rating(
     }
     let chat_id = context.chat.id;
     let thread_id = context.thread_id;
-    let target_id = target.id.0 as i64;
     if get_cached_rating_enabled(state, chat_id.0).await? {
         // Reputation notices never ping either participant via @mentions or Telegram replies.
         let target_label = user_display_name(target);
@@ -435,7 +535,7 @@ async fn report_rating(
                     context.rated_id,
                     context.rated_text,
                 );
-                (EventNotice::Reputation, None)
+                (EventNotice::Reputation(context.rated_id.0), None)
             } else {
                 (EventNotice::ReputationRejected, context.reply_to)
             };
@@ -444,10 +544,30 @@ async fn report_rating(
                 .enqueue_event_notice(bot, state, chat_id, thread_id, reply_to, kind, text);
         }
     }
-    if !matches!(outcome, rep::RepChangeOutcome::Applied { delta, .. } if delta < 0) {
-        return Ok(());
+    #[cfg(feature = "challenges")]
+    if matches!(outcome, rep::RepChangeOutcome::Applied { delta, .. } if delta < 0)
+        && state
+            .chat_settings()
+            .chat_modules(chat_id.0)
+            .await?
+            .is_enabled(FeatureModule::Challenges)
+    {
+        apply_passive_toxic(bot, state, context, actor, target).await?;
     }
+    Ok(())
+}
 
+#[cfg(all(feature = "reputation", feature = "challenges"))]
+async fn apply_passive_toxic(
+    bot: &AppBot,
+    state: &AppState,
+    context: RatingContext<'_>,
+    actor: &User,
+    target: &User,
+) -> AppResult<()> {
+    let chat_id = context.chat.id;
+    let thread_id = context.thread_id;
+    let target_id = target.id.0 as i64;
     let actor_id = actor.id.0 as i64;
     if let Some(cached_holder) = state.toxic_holders.get(&chat_id.0)
         && cached_holder != Some(target_id)
@@ -515,6 +635,7 @@ async fn report_rating(
     Ok(())
 }
 
+#[cfg(feature = "fun")]
 fn media_rating_status(pool_kind: &str, status: &str) -> &'static str {
     match (pool_kind == "gif", status) {
         (true, "approved") => "Гифка одобрена ✅",
@@ -526,6 +647,7 @@ fn media_rating_status(pool_kind: &str, status: &str) -> &'static str {
     }
 }
 
+#[cfg(feature = "challenges")]
 async fn check_nofuck_violation(
     bot: &AppBot,
     msg: &Message,
@@ -586,7 +708,7 @@ async fn check_nofuck_violation(
         let alert = format!(
             "{} нарушил условия вызова «Без мата» ⚡️\n\
                  Результат: {} без нецензурной лексики.{record_note}\n\n\
-                 Рейтинги /nofuck_challenge обновлены ✨",
+                 Рейтинги /nomat обновлены ✨",
             escape_html(&label),
             dur,
         );
@@ -603,6 +725,7 @@ async fn check_nofuck_violation(
     Ok(())
 }
 
+#[cfg(feature = "challenges")]
 fn is_slash_command(msg: &Message, text: &str) -> bool {
     let trimmed = text.trim_start();
     if !trimmed.starts_with('/') {
@@ -625,10 +748,15 @@ async fn process_edited_message(bot: &AppBot, msg: &Message, state: &AppState) -
     let entities = extract_quote_entities(msg);
     let edited_at = msg.edit_date().copied().unwrap_or_else(Utc::now);
 
-    ingest_message(msg, text_opt, &entities, Some(edited_at), state).await?;
-    if let Some(text) = text_opt {
+    let modules = ingest_message(msg, text_opt, &entities, Some(edited_at), state).await?;
+    #[cfg(feature = "challenges")]
+    if modules.is_enabled(FeatureModule::Challenges)
+        && let Some(text) = text_opt
+    {
         check_nofuck_violation(bot, msg, text, &entities, state).await?;
     }
+    #[cfg(not(feature = "challenges"))]
+    let _ = (bot, modules);
     Ok(())
 }
 
@@ -638,10 +766,7 @@ async fn ingest_message(
     entities: &[QuoteEntity],
     edited_at: Option<DateTime<Utc>>,
     state: &AppState,
-) -> AppResult<()> {
-    if let Some(replied) = msg.reply_to_message() {
-        state.gif_cleanup.keep(msg.chat.id, replied.id);
-    }
+) -> AppResult<ChatModules> {
     let started = Instant::now();
     let span = info_span!(
         "db.ingest",
@@ -675,7 +800,7 @@ async fn persist_message(
     entities: &[QuoteEntity],
     edited_at: Option<DateTime<Utc>>,
     state: &AppState,
-) -> AppResult<()> {
+) -> AppResult<ChatModules> {
     let (media_type, file_id, file_unique_id) = extract_media_info(msg);
     Span::current().record("telegram.media_type", media_type);
     let pool = state.db.pool();
@@ -720,6 +845,19 @@ async fn persist_message(
         state.known_chats.insert(chat_id, chat_meta);
     }
 
+    let is_group = is_group_chat(&msg.chat);
+    let modules = if is_group {
+        state.chat_settings().chat_modules(chat_id).await?
+    } else {
+        ChatModules::all_compiled()
+    };
+    #[cfg(feature = "fun")]
+    if modules.is_enabled(FeatureModule::Fun)
+        && let Some(replied) = msg.reply_to_message()
+    {
+        state.gif_cleanup.keep(msg.chat.id, replied.id);
+    }
+
     let mut sender_name_cache = None;
     if let Some(user) = msg.from.as_ref() {
         let uid = user.id.0 as i64;
@@ -750,8 +888,12 @@ async fn persist_message(
         sender_name_cache = sc.title().map(str::to_owned);
     }
 
-    let should_archive_text =
-        !is_group_chat(&msg.chat) || get_cached_archive_texts(state, chat_id).await?;
+    let should_archive_text = if is_group {
+        (modules.is_enabled(FeatureModule::Quotes) || modules.is_enabled(FeatureModule::Stats))
+            && get_cached_archive_texts(state, chat_id).await?
+    } else {
+        modules.is_enabled(FeatureModule::Quotes)
+    };
     let archived_text = if should_archive_text { text } else { None };
     let entities_json = if !should_archive_text || entities.is_empty() {
         None
@@ -794,25 +936,27 @@ async fn persist_message(
         .filter(|u| !u.is_bot)
         .map(|u| u.id.0 as i64);
     // Word and activity statistics count only regular (non-forwarded) user messages in groups.
-    let user_id_for_stats = if is_group_chat(&msg.chat) && msg.forward_origin().is_none() {
-        non_bot_user_id
-    } else {
-        None
-    };
+    let user_id_for_stats =
+        if is_group && modules.is_enabled(FeatureModule::Stats) && msg.forward_origin().is_none() {
+            non_bot_user_id
+        } else {
+            None
+        };
 
     if let Some(edited_at) = edited_at {
         let edit = EditedMessage {
             message: new_msg,
             edited_at,
         };
-        return db_stats::apply_edited_message_and_analytics(
+        db_stats::apply_edited_message_and_analytics(
             pool,
             &edit,
             user_id_for_stats,
             state.cfg.analytics.min_word_len,
             state.cfg.storage.synchronous_commit,
         )
-        .await;
+        .await?;
+        return Ok(modules);
     }
 
     // Capture Forum topic names whenever topics are created or renamed
@@ -863,9 +1007,10 @@ async fn persist_message(
             .messages_archived_total
             .fetch_add(1, Ordering::Relaxed);
 
-        // Index GIFs & stickers from groups into the per-chat/shared media pool (only on first insert)
-        if let Some(uid) = non_bot_user_id
-            && is_group_chat(&msg.chat)
+        #[cfg(feature = "fun")]
+        if is_group
+            && modules.is_enabled(FeatureModule::Fun)
+            && let Some(uid) = non_bot_user_id
         {
             if let Some(anim) = msg.animation() {
                 let _ = media_pool::index_media(
@@ -887,24 +1032,33 @@ async fn persist_message(
                     Some(uid),
                 )
                 .await;
-                let _ = quotes::record_sticker_usage(
-                    pool,
-                    chat_id,
-                    &st.file.unique_id.0,
-                    &st.file.id.0,
-                    st.set_name.as_deref(),
-                    st.emoji.as_deref(),
-                    st.is_animated(),
-                    st.is_video(),
-                )
-                .await;
             }
+        }
+
+        #[cfg(feature = "quotes")]
+        if is_group
+            && modules.is_enabled(FeatureModule::Quotes)
+            && non_bot_user_id.is_some()
+            && let Some(st) = msg.sticker()
+        {
+            let _ = quotes::record_sticker_usage(
+                pool,
+                chat_id,
+                &st.file.unique_id.0,
+                &st.file.id.0,
+                st.set_name.as_deref(),
+                st.emoji.as_deref(),
+                st.is_animated(),
+                st.is_video(),
+            )
+            .await;
         }
     }
 
-    Ok(())
+    Ok(modules)
 }
 
+#[cfg(feature = "fun")]
 #[cfg(test)]
 mod tests {
     use super::media_rating_status;

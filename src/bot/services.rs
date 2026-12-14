@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::bot::AppState;
+use crate::bot::modules::{ChatModules, FeatureModule};
 use crate::config::ChatCooldownSettings;
 use crate::db::archive;
 use crate::db::cooldowns as db_cooldowns;
@@ -9,6 +10,9 @@ use crate::db::media_pool;
 use crate::db::rep::{self, ChatRepTriggers};
 use crate::db::stats as db_stats;
 use crate::error::AppResult;
+
+const SELECT_CHAT_MODULES_SQL: &str = "SELECT module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun \
+     FROM chats WHERE chat_id = $1 FOR SHARE";
 
 /// Domain service for per-chat settings, feature toggles, privacy flags, and cache invalidation.
 #[derive(Clone, Copy)]
@@ -19,6 +23,115 @@ pub struct ChatSettingsService<'a> {
 impl<'a> ChatSettingsService<'a> {
     pub fn new(state: &'a AppState) -> Self {
         Self { state }
+    }
+
+    pub async fn chat_modules(&self, chat_id: i64) -> AppResult<ChatModules> {
+        if let Some(modules) = self.state.chat_modules.get(&chat_id) {
+            return Ok(modules);
+        }
+        let mut tx = self.state.db.pool().begin().await?;
+        let modules = sqlx::query_as::<_, ChatModules>(SELECT_CHAT_MODULES_SQL)
+            .bind(chat_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if let Some(modules) = modules {
+            self.state.chat_modules.insert(chat_id, modules);
+        }
+        tx.commit().await?;
+        Ok(modules.unwrap_or_else(ChatModules::new_chat_defaults))
+    }
+
+    pub async fn set_chat_module(
+        &self,
+        chat_id: i64,
+        module: FeatureModule,
+        enabled: bool,
+    ) -> AppResult<ChatModules> {
+        let query = match module {
+            FeatureModule::Core => return self.chat_modules(chat_id).await,
+            FeatureModule::Stats => {
+                "UPDATE chats SET module_stats = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+            }
+            FeatureModule::Reputation => {
+                "UPDATE chats SET module_reputation = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+            }
+            FeatureModule::Quotes => {
+                "UPDATE chats SET module_quotes = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+            }
+            FeatureModule::Daily => {
+                "UPDATE chats SET module_daily = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+            }
+            FeatureModule::Challenges => {
+                "UPDATE chats SET module_challenges = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+            }
+            FeatureModule::Fun => {
+                "UPDATE chats SET module_fun = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+            }
+        };
+        let modules = sqlx::query_as::<_, ChatModules>(query)
+            .bind(chat_id)
+            .bind(enabled)
+            .fetch_one(self.state.db.pool())
+            .await?;
+        self.state.chat_modules.invalidate(&chat_id);
+        Ok(modules)
+    }
+
+    pub async fn delete_trigger_commands(&self, chat_id: i64) -> AppResult<bool> {
+        if let Some(enabled) = self.state.delete_trigger_commands.get(&chat_id) {
+            return Ok(enabled);
+        }
+        let mut tx = self.state.db.pool().begin().await?;
+        let enabled = sqlx::query_scalar(
+            "SELECT delete_trigger_commands FROM chats WHERE chat_id = $1 FOR SHARE",
+        )
+        .bind(chat_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(enabled) = enabled {
+            self.state.delete_trigger_commands.insert(chat_id, enabled);
+        }
+        tx.commit().await?;
+        Ok(enabled.unwrap_or(true))
+    }
+
+    pub async fn set_delete_trigger_commands(&self, chat_id: i64, enabled: bool) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE chats SET delete_trigger_commands = $2, updated_at = NOW() WHERE chat_id = $1",
+        )
+        .bind(chat_id)
+        .bind(enabled)
+        .execute(self.state.db.pool())
+        .await?;
+        self.state.delete_trigger_commands.invalidate(&chat_id);
+        Ok(())
+    }
+
+    pub async fn set_welcome_message_id(&self, chat_id: i64, msg_id: Option<i32>) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE chats SET welcome_message_id = $2, updated_at = NOW() WHERE chat_id = $1",
+        )
+        .bind(chat_id)
+        .bind(msg_id)
+        .execute(self.state.db.pool())
+        .await?;
+        Ok(())
+    }
+
+    pub async fn welcome_message_id(&self, chat_id: i64) -> AppResult<Option<i32>> {
+        Ok(
+            sqlx::query_scalar("SELECT welcome_message_id FROM chats WHERE chat_id = $1")
+                .bind(chat_id)
+                .fetch_optional(self.state.db.pool())
+                .await?
+                .flatten(),
+        )
     }
 
     pub async fn rep_triggers(&self, chat_id: i64) -> AppResult<Arc<ChatRepTriggers>> {
@@ -116,7 +229,12 @@ impl<'a> ChatSettingsService<'a> {
         self.state.chat_ranks.invalidate(&chat_id);
         self.state.archive_texts.invalidate(&chat_id);
         self.state.auto_cleanup_secs.invalidate(&chat_id);
-        self.state.active_help_hubs.remove(&chat_id);
+        self.state.chat_modules.invalidate(&chat_id);
+        self.state.delete_trigger_commands.invalidate(&chat_id);
+        self.state.synced_chat_commands.invalidate(&chat_id);
+        self.state
+            .active_help_hubs
+            .retain(|&(cid, _), _| cid != chat_id);
     }
 }
 

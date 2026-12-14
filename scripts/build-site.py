@@ -18,7 +18,7 @@ CARGO_PATH = ROOT / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 MODULES_PATH = SITE_DIR / "modules.json"
 
-VERSION = "1.4.4"
+VERSION = "1.5.0"
 RELEASE_DATE = "2026-12-14"
 PRIVACY_UPDATED = "2026-12-14"
 FIRST_PUBLISHED = "2026-12-06"
@@ -65,236 +65,232 @@ docker compose up -d --build""",
 MODULE_DETAILS = {
     "en": {
         "stats": {
-            "try_now": "Send `/stat` for the group summary, `/me` for your own contribution, or `/top` for the 20 most frequent chat words.",
+            "try_now": "Send `/stat` for group activity with period tabs, `/me` for your own contribution and PNG stat card, or `/top` for frequent chat words.",
             "body": (
-                "Slovobot indexes group messages in PostgreSQL 19 so chat summaries load fast. "
-                "Forwards and DMs stay out of group word counts. Edits update counts cleanly without duplicates."
+                "Counts group messages, media types, and frequent words with interactive period tabs (Today, 7 days, 30 days, All time). "
+                "Forwards and DMs stay out of group word counts, and edits reconcile cleanly without duplicates."
             ),
             "items": [
-                "Tracks total messages, photos, stickers, GIFs, videos, voice notes, and files per group.",
+                "Switch `/stat` between overview and Top Members across four time windows.",
+                "Tap the Card button under `/me` to render a dark-glass PNG summary card on demand.",
                 "In a DM with the bot, `/me` aggregates your stats across shared groups.",
                 "Word counts skip commands, links, and short filler words so `/top` stays readable.",
             ],
-            "admin_note": None,
+            "admin_note": "Admins toggle the Stats module and Sunday weekly chat digest (20:00 chat time) in private `/settings`.",
         },
         "reputation": {
-            "try_now": "Reply to any message with `+`, `-`, or a score like `5/10`, then check `/rating`.",
+            "try_now": "Reply to any message with `+`, `-`, `+3`, or `5/10`, react with 👍 or 👎, then check `/rating`.",
             "body": (
-                "Reputation rewards helpful replies without turning into score inflation. "
-                "Admins can add custom words or emojis via `/rating_commands`, and emoji triggers also work as native Telegram reactions."
+                "Reputation rewards helpful messages without score inflation. "
+                "Thumbs-up and thumbs-down Telegram reactions work out of the box, and admins can add custom words or emoji triggers."
             ),
             "items": [
-                "Single `+` and `-` votes are free. Multi-point votes (`2/10` to `10/10`) spend the same points from the giver and multiply their cooldown.",
-                "A member's balance never drops below zero.",
+                "Single `+` and `-` votes are free. Multi-point votes (`+3` or `5/10`) spend the same points from the giver and scale their cooldown.",
+                "A member's balance never drops below zero, and trying to push someone negative returns a short explanation instead of silence.",
                 "Admins can silence reputation reply notices with `/rating_switch` while keeping scores counted.",
             ],
-            "admin_note": "Admins manage custom words and emoji reactions with `/rating_commands` and toggle notices with `/rating_switch`.",
+            "admin_note": "Admins manage custom words and emoji reactions with `/rating_commands` or toggle notices in private `/settings`.",
         },
         "quotes": {
-            "try_now": "Reply `/q` to any message (or `/q 3` to chain three messages) to get a crisp WebP sticker.",
+            "try_now": "Reply `/q` to any memorable message (or `/q 3` to chain three messages) to turn it into a tight WebP sticker.",
             "body": (
-                "Quote stickers render directly on CPU with tiny-skia and cosmic-text. "
-                "There's no Chrome or Node.js sidecar, so memory stays low and rendering stays fast."
+                "Turn chat moments into crisp quote stickers rendered directly on CPU. "
+                "Every group sticker replies to the original message, removes the `/q` trigger when cleanup is on, and adds quick Story, PNG, and Save-to-Pack buttons."
             ),
             "items": [
+                "Five unique member votes (or one admin tap) save any `/q` quote straight into the group's sticker pack.",
                 "Supports glass and classic bubbles, Telegram partial quotes in an accent frame, admin badges, and Forum topic pills.",
                 "Renders polls, voice waveforms, video notes, documents, audio tracks, albums, custom emoji, and Twemoji.",
-                "Switch output with `/q p` (transparent PNG), `/q i` (backdrop image), `/q s` (9:16 Stories), `/q t` (text only), or `/q nr` (no reply header).",
-                "Check the chat's most-sent stickers with `/qtop` over 7 days, 30 days, or all time. No voting required.",
+                "Switch output with `/q p` (transparent PNG), `/q i` (backdrop image), `/q s` (9:16 Stories), `/q t` (text only), or `/q nr` (no reply header), and check `/qtop` for most-used stickers.",
             ],
-            "admin_note": "Admins customize style and backdrop in `/qsettings` and manage group sticker packs with `/qs`, `/qd`, `/qpos`, and `/qpack` (including 1-click import of static packs).",
+            "admin_note": "Admins preview and switch styles in private `/settings` (or `/qsettings`) and manage group packs with `/qs`, `/qd`, `/qpos`, and `/qpack`.",
         },
         "daily": {
-            "try_now": "Join the chat pool once with `/reg`, then roll `/pidor` or `/human` once a day.",
+            "try_now": "Join the chat pool with `/reg` (or tap the Join button), then roll `/human` once a day.",
             "body": (
-                "Two independent daily rolls share one chat pool and respect the group's own IANA timezone. "
-                "Anyone can opt out permanently with `/unreg`."
+                "Daily chat draws pick one winner per calendar day in the group's timezone, play suspense inside a single edited message, and award a custom 512x512 WebP sticker with the winner's avatar."
             ),
             "items": [
-                "The first draw plays three suspense lines and pings the winner. Repeat calls on the same day answer quietly without a ping.",
-                "Generates a 512x512 die-cut WebP badge sticker on the fly with the winner's avatar, win count, and streak banner.",
-                "Tracks doubles, hat-tricks, and longer streaks. Win both titles on the same day and the bot awards a dedicated Combo sticker.",
-                "Browse group history and records in `/pidor_stats` and `/human_stats` by month, year, or all time.",
+                "Automatic daily draw runs at 12:00 chat time when enabled and skips groups with fewer than two active players.",
+                "Tracks doubles, hat-tricks, and streaks. Repeat calls on the same day answer quietly without pinging again.",
+                "Browse group leaderboards and records in `/day_stats` by month, year, or all time, and opt out permanently with `/unreg`.",
+                "Russian-language groups can also enable the second ironic daily title in `/day_settings`.",
             ],
-            "admin_note": "Admins configure timezone, active-writer vs opt-in pool mode, stickers, and enabled games in `/day_settings`.",
+            "admin_note": "Admins configure timezone, pool mode, auto-draw hour, stickers, and enabled games in `/day_settings` or private `/settings`.",
         },
         "challenges": {
-            "try_now": "Check who holds the crown with `/toxic`, or start a profanity-free streak with `/nofuck_challenge`.",
+            "try_now": "Check who holds the crown with `/toxic`, or start a profanity-free streak with `/nomat`.",
             "body": (
                 "Two lightweight social games add friendly pressure without spamming the chat. "
-                "Every streak and crown stays strictly scoped to that group."
+                "Every streak, Hall of Fame entry, and crown stays strictly scoped to that group."
             ),
             "items": [
-                "Reply with the Toxic trigger to pass the crown. Backfire, contagion on downvoting the current Toxic, and crown-drop odds are configurable.",
-                "The profanity-free challenge checks both new messages and edits against Russian morphology, transliteration, masks, and split words.",
-                "Hardcore mode catches edits to older messages too, and admins can undo a false reset within 48 hours via `/nofuck_pardon`.",
+                "`/toxic` displays how long the current holder has worn the crown alongside the group's Hall of Fame.",
+                "`/nomat` separates active streaks from chat records and includes one-tap Start and Leave buttons.",
+                "The profanity filter checks new messages and edits against Russian morphology, transliteration, masks, and split words; admins can undo false resets within 48 hours via `/pardon`.",
             ],
-            "admin_note": "Admins toggle hardcore checking with `/nofuck_hardcore` and pardon false hits with `/nofuck_pardon`.",
+            "admin_note": "Admins toggle hardcore checking with `/nofuck_hardcore` and pardon false hits with `/pardon`.",
         },
         "fun": {
-            "try_now": "Fetch a Russian joke with `/anek` (or `/anek best`), or pull a rated chat GIF with `/gif`.",
+            "try_now": "Fetch a Russian joke with `/anek` (or `/anek best`), pull a GIF with `/gif`, or browse stickers with `/sticker`.",
             "body": (
-                "When chat slows down, grab a fresh joke from anekdot.ru, an optional AI joke, or a community-rated GIF or sticker from your own group."
+                "When chat slows down, grab a fresh joke from anekdot.ru, an optional AI joke, or a rated GIF or sticker with inline vote and next-item buttons."
             ),
             "items": [
-                "`/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search.",
-                "`/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works with zero external AI keys.",
-                "`/gif` and `/gfi` share a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sfi` and `/sif` keep sticker pools isolated per chat.",
+                "`/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search, with a Next button on every post.",
+                "`/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works without external AI keys.",
+                "`/gif` (and `/gif new` for rating) shares a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sticker` and `/sticker top` stay isolated per chat.",
             ],
-            "admin_note": "Admins can turn group GIF commands off or back on at any time with `/gif_off`.",
+            "admin_note": "Admins can turn group GIF commands off or back on with `/gif_off`, or disable the whole module in private `/settings`.",
         },
         "core": {
-            "try_now": "Open `/commands` for the interactive module hub, `/about` for the welcome card, or `/privacy` to inspect data rules.",
+            "try_now": "Open `/help` for the module menu with quick-launch buttons, `/settings` for private admin controls in DM, or `/privacy` for data rules.",
             "body": (
-                "Built-in controls keep chats clean and data handling explicit. "
+                "New groups start clean with Stats, Quotes, and Reputation enabled; admins turn other modules on or off in a private DM panel so group chats stay uncluttered. "
                 "Phone numbers from contacts and exact GPS coordinates from shared locations are never written to the database."
             ),
             "items": [
-                "Any member can wipe all of their archived message texts in a chat with `/forget_me` while keeping aggregate counters intact.",
-                "Admins can switch a chat to stats-only mode, wipe archived texts, or enable auto-redaction when the bot leaves via `/privacy`.",
-                "Reputation notices and hints expire after 45 seconds by default. Interactive menus stay open for at least two minutes after the last click. Admins can change or disable chat cleanup with `/cleanup`.",
-                "Per-chat, per-command, and per-user rate limits live in `/cooldown`, and release notes are available via `/changelog`.",
+                "Private `/settings` moves every admin toggle into DM with the bot and posts a short grouped audit summary back to the chat.",
+                "Any member can wipe all of their archived message texts in a chat (or pick a chat in DM) with `/forget_me` while keeping aggregate counters intact.",
+                "Noisy replies and their trigger commands auto-delete after 45 seconds by default; interactive menus stay open for at least two minutes after the last tap.",
+                "Weekly Sunday digests (20:00 chat time) summarize active chats using only enabled modules and stay silent in quiet groups.",
             ],
-            "admin_note": "Admins open all control panels from `/service`, configure `/cooldown`, `/cleanup`, `/privacy`, and toggle release announcements with `/changelog_post`.",
+            "admin_note": "Admins configure modules, privacy, auto-cleanup, home topic, digests, and cooldowns from private `/settings` (or `/privacy`, `/cleanup`, `/cooldown`, `/changelog_post`).",
         },
     },
     "ru": {
         "stats": {
-            "try_now": "Отправьте `/stat` для общей сводки чата, `/me` для личного вклада или `/top` для 20 частых слов.",
+            "try_now": "Отправьте `/stat` для сводки с вкладками периодов, `/me` для личного вклада и PNG-карточки или `/top` для частых слов.",
             "body": (
-                "Словобот индексирует сообщения группы в PostgreSQL 19, поэтому отчеты открываются без задержек. "
-                "Пересылки и личка не портят частые слова, а правки сообщений пересчитывают статистику без дублей."
+                "Считает сообщения, типы медиа и частые слова группы по периодам (Сегодня, 7 дней, 30 дней и Все время). "
+                "Пересылки и личка не портят частые слова, а правки сообщений пересчитываются без дублей."
             ),
             "items": [
-                "Считает сообщения, фото, стикеры, гифки, видео, голосовые и файлы в группе.",
+                "В `/stat` одним нажатием переключаются периоды и вкладка «Топ участников».",
+                "Кнопка «Карточка» под `/me` рисует компактную PNG-карточку вашей статистики с аватаркой.",
                 "В личке с ботом команда `/me` собирает сводку по всем общим чатам.",
                 "Словарь пропускает команды, ссылки и служебные слова, поэтому `/top` остается живым.",
             ],
-            "admin_note": None,
+            "admin_note": "Админы включают или выключают модуль и воскресный дайджест чата (20:00) в приватной панели `/settings`.",
         },
         "reputation": {
-            "try_now": "Ответьте на сообщение `+`, `-` или оценкой вроде `5/10`, а таблицу посмотрите по `/rating`.",
+            "try_now": "Ответьте на сообщение `+`, `-`, `+3` или `5/10`, поставьте реакцию 👍 или 👎 и откройте `/rating`.",
             "body": (
                 "Репутация поощряет полезные ответы и защищена от накрутки. "
-                "Админы добавляют свои слова и эмодзи через `/rating_commands`, причем эмодзи работают и как реакции Telegram."
+                "Реакции 👍 и 👎 работают из коробки, а админы могут добавить свои слова и эмодзи."
             ),
             "items": [
-                "Обычные `+` и `-` бесплатны. За оценку от `2/10` до `10/10` столько же списывается у отправителя, а его пауза растет во столько же раз.",
-                "Баланс участника не уходит ниже нуля.",
+                "Обычные `+` и `-` бесплатны. Оценки вроде `+3` или `5/10` списывают столько же очков у отправителя и увеличивают паузу.",
+                "Баланс участника не уходит ниже нуля, а при попытке увести кого-то в минус бот коротко объясняет причину вместо молчания.",
                 "Админы могут отключить уведомления о плюсах командой `/rating_switch`, сохранив сам подсчет.",
             ],
-            "admin_note": "Админы задают свои слова и реакции через `/rating_commands` и переключают уведомления через `/rating_switch`.",
+            "admin_note": "Админы задают свои слова и реакции через `/rating_commands` и управляют уведомлениями в приватной панели `/settings`.",
         },
         "quotes": {
-            "try_now": "Ответьте `/q` на сообщение (или `/q 3` для цепочки из трех постов), чтобы получить WebP-стикер.",
+            "try_now": "Ответьте `/q` на легендарное сообщение (или `/q 3` на цепочку из трех постов), чтобы получить компактный WebP-стикер.",
             "body": (
-                "Цитаты рендерятся прямо на CPU через tiny-skia и cosmic-text. "
-                "Боту не нужны Chrome и Node.js, поэтому он легкий и отвечает быстро."
+                "Превращает лучшие реплики чата в стикеры прямо на CPU без браузера и сторонних сервисов. "
+                "Стикер отвечает прямо на исходное сообщение, убирает лишнюю команду `/q` и добавляет кнопки Story, PNG и «В пак»."
             ),
             "items": [
+                "Пять голосов участников (или один клик админа) добавляют цитату прямо в стикерпак группы.",
                 "Поддерживает стили glass и classic, частичное цитирование Telegram в акцентной рамке, роли админов и темы форумов.",
                 "Рисует опросы, голосовые с волной, видеокружки, документы, аудио, альбомы, кастомные эмодзи и Twemoji.",
-                "Форматы по флагам `/q p` (прозрачный PNG), `/q i` (картинка с фоном), `/q s` (карточка 9:16 для Stories), `/q t` (только текст), `/q nr` (без ответа).",
-                "Команда `/qtop` показывает частые стикеры и паки группы по реальным отправкам за 7 дней, 30 дней или все время.",
+                "Флаги `/q p` (прозрачный PNG), `/q i` (фон), `/q s` (9:16 Stories), `/q t` (только текст) и `/q nr` (без ответа), а `/qtop` показывает топ стикеров и паков по названиям.",
             ],
-            "admin_note": "Админы настраивают оформление в `/qsettings` и ведут стикерпаки чата через `/qs`, `/qd`, `/qpos` и `/qpack` (включая импорт готового статического пака в один клик).",
+            "admin_note": "Админы меняют стиль с живым превью в `/settings` (или `/qsettings`) и ведут паки через `/qs`, `/qd`, `/qpos` и `/qpack`.",
         },
         "daily": {
-            "try_now": "Вступите в пул один раз командой `/reg` и запускайте `/pidor` или `/human` раз в сутки.",
+            "try_now": "Вступите в пул кнопкой «Участвовать» (или `/reg`) и запускайте `/human` или `/pidor` раз в сутки.",
             "body": (
-                "Два независимых ежедневных розыгрыша используют общий пул и идут по часовому поясу группы. "
-                "Выйти из списка можно в любой момент через `/unreg`."
+                "Два независимых ежедневных розыгрыша с общим пулом по часовому поясу чата. "
+                "Интрига обновляется в одном сообщении вместо трех, а победителю прилетает вырубной WebP-стикер 512x512 с его аватаркой."
             ),
             "items": [
-                "При первом розыгрыше бот шлет три строки саспенса и по-настоящему пингует победителя. Повторный вызов за тот же день напоминает тихо, без пинга.",
-                "На лету собирает прозрачный WebP-стикер 512x512 с аватаркой победителя, счетом побед и плашкой серии.",
-                "Отмечает дубли, хет-трики и длинные серии, а если оба титула достались одному участнику, выдает стикер «Комбо дня».",
-                "Сводка и рекорды открываются по `/pidor_stats` и `/human_stats` с кнопками за месяц, год и все время.",
+                "Авторозыгрыш сам запускается в 12:00 по времени чата и тихо пропускает чаты, где меньше двух участников.",
+                "Повторный вызов в тот же день отвечает спокойно без лишнего пинга, а дубли, серии и «Комбо дня» отмечаются отдельными стикерами.",
+                "Единая команда `/day_stats` переключает игры, периоды (Месяц, Год, Все время, Рекорды) и дает кнопки «Участвовать» и «Выйти».",
+                "Выйти из списка можно в любой момент кнопкой или через `/unreg`.",
             ],
-            "admin_note": "Админы настраивают часовой пояс, режим пула (регистрация или активные авторы), стикеры и состав игр в `/day_settings`.",
+            "admin_note": "Админы настраивают часовой пояс, режим пула, час авторозыгрыша, стикеры и состав игр в `/day_settings` или в `/settings`.",
         },
         "challenges": {
-            "try_now": "Узнайте, у кого корона, по `/toxic` или начните личную серию по `/nofuck_challenge`.",
+            "try_now": "Проверьте обладателя короны через `/toxic` или начните серию «Без мата» командой `/nomat`.",
             "body": (
-                "Две легкие механики держат чат в тонусе и не пересекаются между разными группами. "
-                "Каждая серия и корона привязаны к конкретному чату."
+                "Две легкие механики держат чат в тонусе и строго изолированы по группам. "
+                "Корона, рекорды и текущие серии не пересекаются между разными чатами."
             ),
             "items": [
-                "Ответ «Токсик» передает или перехватывает корону. Шансы осечки, заражения при минусе текущему токсику и сброса настраиваются.",
-                "Вызов «Без мата» проверяет новые сообщения и правки по русской морфологии, транслиту, маскам и словам через пробел.",
-                "Хардкор-режим ловит правки старых сообщений, а ошибочный сброс админ отменяет командой `/nofuck_pardon` в течение 48 часов.",
+                "`/toxic` показывает, сколько держится текущий обладатель короны, и выводит «Зал славы токсиков».",
+                "`/nomat` разделяет текущие активные серии и рекорды чата и дает кнопки «Начать серию» и «Выйти».",
+                "Антимат проверяет новые посты и правки по русской морфологии, транслиту, маскам и словам через пробел, а ошибочный сброс админ снимает через `/pardon` за 48 часов.",
             ],
-            "admin_note": "Админы включают хардкор-режим через `/nofuck_hardcore` и отменяют ложный сброс через `/nofuck_pardon`.",
+            "admin_note": "Админы включают хардкор-режим через `/nofuck_hardcore` и отменяют ложный сброс через `/pardon`.",
         },
         "fun": {
-            "try_now": "Запросите анекдот командой `/anek` (или `/anek best`) либо гифку из пула группы по `/gif`.",
+            "try_now": "Запросите анекдот по `/anek` (или `/anek best`), гифку по `/gif` либо стикер из пула по `/sticker`.",
             "body": (
-                "Когда в чате затишье, бот принесет свежий анекдот с anekdot.ru, шутку от нейросети или гифку из коллекции вашей группы."
+                "Когда в чате затишье, бот принесет свежий анекдот с anekdot.ru, шутку от нейросети, гифку или стикер с кнопками оценки и «Еще»."
             ),
             "items": [
                 "`/anek` понимает категории `fresh`, `best`, `old`, `month`, `year`, конкретный год вроде `2004` и поиск по теме.",
-                "`/ia` придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальные функции работают без внешних нейросетей.",
-                "`/gif` и `/gfi` работают из общего пула гифок на весь сервер (`GIF_POOL_SCOPE=global`), а стикеры `/sfi` и `/sif` остаются отдельными для каждого чата.",
+                "`/ia` придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальное работает без внешних нейросетей.",
+                "`/gif` и `/gif new` берут гифки из общего пула сервера (`GIF_POOL_SCOPE=global`), а `/sticker` и `/sticker top` остаются отдельными для каждого чата.",
             ],
-            "admin_note": "Админы отключают и возвращают гифки в группе командой `/gif_off`.",
+            "admin_note": "Админы отключают гифки командой `/gif_off` или выключают весь модуль целиком в приватной панели `/settings`.",
         },
         "core": {
-            "try_now": "Откройте `/commands` для выбора модуля кнопками, `/about` для обзорной карточки или `/privacy` для проверки настроек архива.",
+            "try_now": "Откройте `/help` для выбора модуля с кнопками запуска, `/settings` для настроек в личке или `/privacy` для проверки архива.",
             "body": (
-                "Управление данными и чистотой чата вынесено прямо в команды. "
+                "Новые чаты стартуют с тремя базовыми модулями (статистика, цитаты и репутация), а остальные админ включает в личке с ботом, не засоряя переписку. "
                 "Телефоны из контактов и точные координаты геолокаций в базу не записываются."
             ),
             "items": [
-                "Любой участник может стереть тексты своих сообщений в чате командой `/forget_me`, не ломая общую статистику.",
-                "Админы могут перевести чат в режим только статистики, очистить архив или включить автоочистку при выходе бота через `/privacy`.",
-                "Подсказки и уведомления о репутации удаляются через 45 секунд по умолчанию. Меню остаются в чате минимум две минуты после последнего нажатия. Админ может настроить или отключить автоочистку через `/cleanup`.",
-                "Кулдауны на чат, команду или участника задаются в `/cooldown`, а список обновлений доступен по `/changelog`.",
+                "Команда `/settings` открывает всю панель управления в личке и шлет в группу короткую сводку изменений.",
+                "Любой участник стирает тексты своих сообщений командой `/forget_me` в группе или через выбор чата в личке, не ломая общую статистику.",
+                "Шумные ответы и сами команды-триггеры удаляются через 45 секунд по умолчанию, а открытые меню живут минимум две минуты после нажатия.",
+                "Воскресный дайджест (20:00) подводит итоги недели только по включенным модулям и не беспокоит тихие чаты.",
             ],
-            "admin_note": "Админы открывают служебную панель по `/service`, настраивают `/cooldown`, `/cleanup`, `/privacy` и рассылку релизов через `/changelog_post`.",
+            "admin_note": "Админы управляют модулями, приватностью, автоочисткой, темой форума, дайджестом и кулдаунами через `/settings` (или `/privacy`, `/cleanup`, `/cooldown`, `/changelog_post`).",
         },
     },
 }
 
 COMMAND_DESCRIPTIONS = {
     "en": {
-        "stat": "Group activity summary (messages, media counts, active authors).",
-        "me": "Your personal stats in this group, or across shared groups in DM.",
-        "top": "Top 20 frequent words in the group (or your lexicon in DM).",
+        "stat": "Group activity summary with period tabs (Today, 7d, 30d, All time) and Top Members.",
+        "me": "Your personal stats in this group (with a PNG card button), or across shared groups in DM.",
+        "top": "Top 20 frequent words in the group with period tabs (or your personal lexicon in DM).",
         "rating": "Group reputation leaderboard.",
         "rating_commands": "View or configure custom reputation words and emoji reactions.",
         "rating_switch": "Toggle reputation reply notifications in the chat.",
-        "q": "Render a quote WebP sticker, PNG (`/q p`), backdrop photo (`/q i`), or 9:16 Story (`/q s`).",
+        "q": "Render a quote WebP sticker with Story, PNG, and Save-to-Pack voting buttons.",
         "qtop": "Most-sent stickers and packs in the chat over 7 days, 30 days, or all time.",
         "qsettings": "Configure quote bubble style, backdrop, partial quote, reply, and media options.",
         "qs": "Save a sticker, photo, or quote into the group sticker pack.",
         "qd": "Remove a sticker from the group sticker pack.",
         "qpos": "Move a sticker to a specific position inside the pack.",
         "qpack": "List, create, rename, switch, link, or import group sticker packs.",
-        "pidor": "Run the daily Pidor of the Day roll (once per chat calendar day).",
-        "human": "Run the daily Human of the Day roll (once per chat calendar day).",
+        "pidor": "Optional Russian-language daily draw (disabled in English reference).",
+        "human": "Run the daily Human of the Day draw (once per chat calendar day).",
         "reg": "Join the chat's daily games participant pool.",
         "unreg": "Opt out permanently from the chat's daily games pool.",
-        "pidor_stats": "Leaderboard and records for `/pidor` (month, year, all time).",
-        "human_stats": "Leaderboard and records for `/human` (month, year, all time).",
-        "day_settings": "View or configure daily games timezone, pool mode, and stickers.",
-        "toxic": "Show who holds the Toxic crown in the chat.",
-        "nofuck_challenge": "Start or check your profanity-free streak and group records.",
+        "day_stats": "Unified daily games leaderboard, records, game switcher, and Join/Leave buttons.",
+        "day_settings": "Configure daily games timezone, pool mode, auto-draw hour, and stickers.",
+        "toxic": "Show who holds the Toxic crown, how long they have held it, and the Hall of Fame.",
+        "nomat": "Start or check your profanity-free streak, active list, and chat records.",
         "nofuck_hardcore": "Toggle hardcore checking for edits of older messages.",
-        "nofuck_pardon": "Undo a false profanity reset within 48 hours.",
+        "pardon": "Undo a false profanity reset within 48 hours.",
         "anek": "Fetch a Russian joke from anekdot.ru by category, year, or search.",
         "ia": "Generate a joke with an optional OpenAI-compatible API.",
-        "gif": "Send an approved GIF from the shared server GIF pool.",
-        "gfi": "Send an unrated GIF from the shared server pool for `+`/`-` voting.",
+        "gif": "Send an approved GIF from the shared server pool (`/gif new` for unrated voting).",
         "gif_off": "Disable or re-enable GIF commands in the group.",
-        "sfi": "Send an unrated sticker from the chat pool.",
-        "sif": "Send a frequently used sticker from the chat pool.",
+        "sticker": "Send a sticker from the chat pool (`/sticker top` for frequent stickers).",
         "start": "Show the welcome card in a group or quick guide in DM.",
-        "about": "Replay the current release overview card with module buttons.",
-        "help": "Open the interactive module menu (alias for `/commands`).",
-        "commands": "Open the interactive module hub or jump directly to a module (`/commands quotes`).",
-        "service": "Open the compact admin control hub.",
+        "help": "Open the interactive module menu with quick-launch buttons.",
+        "settings": "Open the private DM admin settings panel for this group.",
         "privacy": "Inspect or change text archiving, stats-only mode, and wipe-on-leave.",
-        "forget_me": "Immediately erase all of your archived message texts in the current chat.",
+        "forget_me": "Erase all of your archived message texts in the current chat (or pick a chat in DM).",
         "cooldown": "Inspect or configure per-chat, per-command, and per-user rate limits.",
         "cleanup": "Inspect or configure the auto-delete timer for noisy bot replies.",
         "changelog": "Show recent release notes inside Telegram.",
@@ -302,13 +298,13 @@ COMMAND_DESCRIPTIONS = {
         "changelog_post": "Enable or disable automatic release posts in the chat.",
     },
     "ru": {
-        "stat": "Общая статистика группы (сообщения, медиа и активные авторы).",
-        "me": "Ваш личный вклад в группе или сводка по общим чатам в личке.",
-        "top": "20 частых слов группы (или ваш личный словарь в личке).",
+        "stat": "Сводка активности группы с вкладками периодов и «Топом участников».",
+        "me": "Ваш личный вклад в группе с кнопкой PNG-карточки (или общая сводка в личке).",
+        "top": "20 частых слов группы с вкладками периодов (или ваш личный словарь в личке).",
         "rating": "Таблица лидеров репутации группы.",
         "rating_commands": "Показать или настроить свои слова и эмодзи-реакции для оценок.",
         "rating_switch": "Включить или выключить уведомления о репутации в чате.",
-        "q": "Стикер из цитаты, PNG (`/q p`), картинка с фоном (`/q i`) или Stories (`/q s`).",
+        "q": "Стикер из цитаты с кнопками Story, PNG и голосованием «В пак».",
         "qtop": "Самые частые стикеры и паки группы за 7 дней, 30 дней или все время.",
         "qsettings": "Настройки стиля цитат, фона, частичной цитаты, ответа и медиа.",
         "qs": "Сохранить стикер, фото или цитату в стикерпак группы.",
@@ -319,27 +315,22 @@ COMMAND_DESCRIPTIONS = {
         "human": "Ежедневный розыгрыш «Человек дня» (раз в сутки по поясу чата).",
         "reg": "Вступить в пул участников ежедневных розыгрышей.",
         "unreg": "Выйти из пула ежедневных розыгрышей.",
-        "pidor_stats": "Статистика и рекорды `/pidor` (месяц, год, все время).",
-        "human_stats": "Статистика и рекорды `/human` (месяц, год, все время).",
-        "day_settings": "Посмотреть или настроить пояс, режим пула и стикеры игр дня.",
-        "toxic": "Показать, у кого сейчас корона «Токсика».",
-        "nofuck_challenge": "Запустить или проверить серию «Без мата» и рекорды чата.",
+        "day_stats": "Единая статистика игр дня, рекорды, переключатель игр и кнопки входа/выхода.",
+        "day_settings": "Посмотреть или настроить пояс, режим пула, авторозыгрыш и стикеры.",
+        "toxic": "Показать текущего «Токсика», время удержания короны и Зал славы.",
+        "nomat": "Запустить или проверить серию «Без мата», активных участников и рекорды.",
         "nofuck_hardcore": "Переключить хардкор-проверку правок старых сообщений.",
-        "nofuck_pardon": "Отменить ошибочный сброс серии «Без мата» за 48 часов.",
+        "pardon": "Отменить ошибочный сброс серии «Без мата» в течение 48 часов.",
         "anek": "Случайный анекдот с anekdot.ru по категории, году или поиску.",
         "ia": "Анекдот от нейросети (если настроен OpenAI-совместимый API).",
-        "gif": "Отправить одобренную гифку из общего пула гифок сервера.",
-        "gfi": "Показать неоцененную гифку из общего пула сервера для голосования `+` и `-`.",
+        "gif": "Отправить гифку из общего пула сервера (`/gif new` для оценки новых).",
         "gif_off": "Отключить или вернуть команды гифок в чате.",
-        "sfi": "Показать неоцененный стикер из пула чата.",
-        "sif": "Показать популярный стикер из пула чата.",
+        "sticker": "Отправить стикер из пула чата (`/sticker top` для частых стикеров).",
         "start": "Показать обзорную карточку в группе или справку в личке.",
-        "about": "Повторно показать приветствие бота с актуальным списком модулей.",
-        "help": "Открыть интерактивное меню модулей (алиас `/commands`).",
-        "commands": "Открыть интерактивный хаб модулей или конкретный модуль (`/commands quotes`).",
-        "service": "Открыть компактную панель администратора.",
+        "help": "Открыть интерактивное меню модулей с кнопками быстрого запуска.",
+        "settings": "Открыть приватную панель настроек группы в личке с ботом.",
         "privacy": "Посмотреть или изменить режим архива, только статистику и очистку при выходе.",
-        "forget_me": "Сразу стереть все ваши сохраненные тексты в текущем чате.",
+        "forget_me": "Стереть все ваши сохраненные тексты в текущем чате (или выбрать чат в личке).",
         "cooldown": "Посмотреть или задать кулдауны на чат, команду или участника.",
         "cleanup": "Посмотреть или задать таймер автоудаления шумных сообщений бота.",
         "changelog": "Показать заметки о последних релизах прямо в Telegram.",
@@ -378,10 +369,10 @@ CONTENT = {
         "theme_label_light": "Switch to light theme",
         "eyebrow": f"Free · MIT · Open Source · v{VERSION}",
         "h1": "Slovobot",
-        "slogan": "You chat, I count.",
+        "slogan": "Every group chat has its legends.",
         "lead": (
-            "One open-source Telegram bot replaces five separate chat bots. "
-            "It groups everything into six clear modules, cleans up its own noisy replies automatically, and stays free under MIT."
+            "Turn chat replies into WebP quote stickers with `/q`, track activity and reputation, and turn extra modules on only when your group wants them. "
+            "Admin controls stay private in DM, noisy notices auto-delete, and every feature ships free under MIT."
         ),
         "cta_add": "Add to Telegram group",
         "cta_code": "Source code on GitHub",
@@ -430,8 +421,8 @@ CONTENT = {
             ),
             (
                 "3",
-                "Explore on demand",
-                "The `/` menu stays short (7 commands). Tap `/commands` whenever you want to browse a module, or `/about` to replay the overview.",
+                "Configure quietly in DM",
+                "New chats start with Stats, Quotes, and Reputation. Open `/help` for quick launchers or `/settings` to toggle modules privately in DM.",
             ),
         ],
         "modules_h2": "Six modules plus built-in privacy",
@@ -450,8 +441,8 @@ CONTENT = {
         "selfhost_intro": "You don't have to rely on the public instance. Run your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.",
         "why_cards": [
             (
-                "Single Rust binary",
-                "Static musl binary in a ~40 MB distroless Debian 13 image. Runs as non-root UID 10001 with a read-only root filesystem.",
+                "Single modular Rust binary",
+                "Static musl binary in a ~40 MB distroless image (non-root UID 10001, read-only FS). Compile all six modules or pick a lean slice with Cargo feature flags.",
             ),
             (
                 "PostgreSQL 19 core",
@@ -459,7 +450,7 @@ CONTENT = {
             ),
             (
                 "Observable in production",
-                "Structured JSON logs without secrets, Prometheus `/metrics`, `/livez` and `/readyz` probes, and optional OTLP/HTTP traces.",
+                "Structured JSON logs without secrets, Prometheus `/metrics` with zero-PII aggregate counters, `/livez` and `/readyz` probes, and optional OTLP/HTTP traces.",
             ),
             (
                 "Verified supply chain",
@@ -511,8 +502,8 @@ CONTENT = {
                 "Yes. Running `/forget_me` inside a group immediately wipes that member's archived message texts in that chat while keeping overall counters intact. Admins can also enable stats-only mode in `/privacy`.",
             ),
             (
-                "How do `/pidor` and `/human` avoid spam and spoilers?",
-                "Each game rolls at most once per calendar day in the group's timezone. Repeat calls on the same day reply quietly without pinging, stats hide unrevealed rolls, and `/unreg` opt-outs stick.",
+                "How do daily draws avoid spam and spoilers?",
+                "Each game rolls at most once per calendar day in the group's timezone, animates suspense inside a single edited message, replies quietly without pinging on repeat calls, and respects permanent `/unreg` opt-outs.",
             ),
             (
                 "Can I run Slovobot on my own server?",
@@ -561,10 +552,10 @@ CONTENT = {
         "theme_label_light": "Включить светлую тему",
         "eyebrow": f"Бесплатно · MIT · Открытый код · v{VERSION}",
         "h1": "Словобот",
-        "slogan": "Вы болтаете, я считаю.",
+        "slogan": "У каждого чата свои легенды.",
         "lead": (
-            "Один открытый Telegram-бот заменяет сразу пять разрозненных ботов. "
-            "Все функции разложены по шести модулям, шумные ответы удаляются сами, а исходный код открыт под MIT."
+            "Делайте стикеры из лучших цитат чата командой `/q`, считайте активность и репутацию, а дополнительные модули включайте только когда они нужны. "
+            "Настройки открываются приватно в личке, шумные ответы удаляются сами, а весь код открыт под MIT."
         ),
         "cta_add": "Добавить в чат",
         "cta_code": "Исходный код на GitHub",
@@ -575,12 +566,12 @@ CONTENT = {
         "zoom_prefix": "Увеличить стикер",
         "stickers": [
             {
-                "src": "../assets/img/sticker-pidor.webp",
-                "alt": "Пример вырубного WebP-стикера для ежедневного розыгрыша «Пидор дня» с аватаркой победителя и плашкой серии",
-                "caption": "Стикер для `/pidor`",
+                "src": "../assets/img/sticker-quote.webp",
+                "alt": "Пример WebP-стикера из цитаты чата в стиле glass с ролью админа и темой форума",
+                "caption": "Стикер-цитата `/q`",
                 "wide": True,
                 "width": 512,
-                "height": 512,
+                "height": 246,
             },
             {
                 "src": "../assets/img/sticker-human.webp",
@@ -613,15 +604,15 @@ CONTENT = {
             ),
             (
                 "3",
-                "Открывайте модули по запросу",
-                "В меню `/` только 7 главных команд. Нужны подробности? Жмите `/commands` или пересмотрите приветствие через `/about`.",
+                "Настраивайте тихо в личке",
+                "Новые чаты стартуют со статистикой, цитатами и репутацией. Открывайте `/help` для запуска модулей или `/settings` для приватных настроек в личке.",
             ),
         ],
         "modules_h2": "Шесть модулей и встроенная приватность",
         "modules_intro": "Бот не заваливает чат стеной команд. Выберите нужный модуль ниже, а полный список команд спрятан в справочнике внизу раздела.",
         "try_label": "Попробуйте",
         "admin_summary": "Команды для администраторов модуля",
-        "drawer_summary": "Показать полный справочник (все {count} команды)",
+        "drawer_summary": "Показать полный справочник (все {count} команд)",
         "drawer_caption": "Полный справочник команд по модулям",
         "col_module": "Модуль",
         "col_cmd": "Команда",
@@ -633,8 +624,8 @@ CONTENT = {
         "selfhost_intro": "Не обязательно зависеть от публичного экземпляра. Поднимите своего бота на любом Linux VPS через Docker Compose и PostgreSQL 18 или 19.",
         "why_cards": [
             (
-                "Один бинарник на Rust",
-                "Статический musl-бинарник в distroless-образе Debian 13 весом около 40 МБ. Работает без root (UID 10001) с read-only ФС.",
+                "Один модульный бинарник на Rust",
+                "Статический musl-бинарник в distroless-образе весом около 40 МБ (без root, UID 10001, read-only ФС). Можно собрать все шесть модулей или легкий срез через Cargo-фичи.",
             ),
             (
                 "База на PostgreSQL 19",
@@ -642,7 +633,7 @@ CONTENT = {
             ),
             (
                 "Готов к мониторингу",
-                "JSON-логи без секретов, метрики Prometheus на `/metrics`, пробы `/livez` и `/readyz`, опциональные трассы OTLP/HTTP.",
+                "JSON-логи без секретов, метрики Prometheus на `/metrics` без PII, пробы `/livez` и `/readyz`, опциональные трассы OTLP/HTTP.",
             ),
             (
                 "Проверенная сборка",
@@ -695,7 +686,7 @@ CONTENT = {
             ),
             (
                 "Как `/pidor` и `/human` защищены от спама и спойлеров?",
-                "Каждая игра разыгрывается не чаще раза в сутки по часовому поясу группы. Повторный вызов в тот же день отвечает тихо без пинга, статистика скрывает идущий розыгрыш, а выход по `/unreg` не сбрасывается.",
+                "Каждая игра разыгрывается не чаще раза в сутки по поясу чата, интрига обновляется в одном сообщении, повторный вызов отвечает тихо без пинга, а выход через `/unreg` сохраняется.",
             ),
             (
                 "Можно ли поднять Словобот на своем сервере?",
@@ -1157,6 +1148,8 @@ def render_page(data: dict, modules_data: dict) -> str:
 
         for cmd_obj in mod["commands"]:
             cname = cmd_obj["name"]
+            if lang == "en" and cname == "pidor":
+                continue
             role_label = (
                 data["role_admin"] if cmd_obj["admin_only"] else data["role_all"]
             )
@@ -1205,7 +1198,7 @@ def render_page(data: dict, modules_data: dict) -> str:
         else ""
     )
 
-    total_cmds = sum(len(m["commands"]) for m in modules_data["modules"])
+    total_cmds = len(all_cmd_rows)
     drawer_summary_text = data["drawer_summary"].format(count=total_cmds)
     json_ld = build_json_ld(data, modules_data)
     hero_preload = data["stickers"][0]["src"]
@@ -1634,6 +1627,8 @@ def render_markdown_mirror(data: dict, modules_data: dict) -> str:
         title = mod["title_ru"] if lang == "ru" else mod["title_en"]
         for cmd_obj in mod["commands"]:
             cname = cmd_obj["name"]
+            if lang == "en" and cname == "pidor":
+                continue
             role_label = (
                 data["role_admin"] if cmd_obj["admin_only"] else data["role_all"]
             )

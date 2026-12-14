@@ -9,6 +9,7 @@ use super::{AppBot, AppState, telegram::is_chat_admin};
 
 #[derive(Clone, Copy)]
 enum Activity {
+    #[cfg_attr(not(feature = "fun"), allow(dead_code))]
     Keep(ChatId, MessageId),
     CancelChat(ChatId),
     CancelAll,
@@ -30,6 +31,7 @@ impl Default for GifCleanup {
 }
 
 impl GifCleanup {
+    #[cfg_attr(not(feature = "fun"), allow(dead_code))]
     pub(crate) fn keep(&self, chat: ChatId, message: MessageId) {
         let _ = self.events.send(Activity::Keep(chat, message));
     }

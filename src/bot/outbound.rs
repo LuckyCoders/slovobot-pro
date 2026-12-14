@@ -8,8 +8,8 @@ use futures_util::FutureExt;
 use teloxide::payloads::{SendAnimationSetters, SendMessageSetters, SendStickerSetters};
 use teloxide::prelude::*;
 use teloxide::types::{
-    ChatId, InlineKeyboardMarkup, InputFile, LinkPreviewOptions, MessageId, ParseMode,
-    ReplyParameters, ThreadId,
+    ChatId, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, LinkPreviewOptions, MessageId,
+    ParseMode, ReplyParameters, ThreadId,
 };
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
@@ -18,10 +18,10 @@ use tracing::{Instrument, debug, error, info_span, warn};
 
 use crate::bot::telegram::{
     CollapseThresholds, EventNotice, MAX_TELEGRAM_HTML_UTF16,
-    format_telegram_html_chunks_with_thresholds, is_thread_not_found,
-    schedule_interactive_panel_cleanup, schedule_message_cleanup, send_ephemeral_html,
-    send_ephemeral_html_chunks, send_event_notice, send_html, send_html_with_collapse_title,
-    split_telegram_html,
+    format_telegram_html_chunks_with_thresholds, interactive_panel_cleanup_ttl,
+    is_thread_not_found, schedule_interactive_panel_cleanup, schedule_message_cleanup,
+    schedule_trigger_cleanup, send_ephemeral_html, send_ephemeral_html_chunks, send_event_notice,
+    send_html, send_html_with_collapse_title, split_telegram_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::media_pool;
@@ -54,6 +54,7 @@ pub enum OutboundJob {
     AutoDeleteHtml {
         chat_id: ChatId,
         thread_id: Option<ThreadId>,
+        trigger_msg_id: Option<MessageId>,
         html: String,
         delete_after: Duration,
     },
@@ -70,8 +71,10 @@ pub enum OutboundJob {
         reply_to: Option<MessageId>,
         html: String,
         markup: InlineKeyboardMarkup,
+        collapse: Option<(Option<String>, CollapseThresholds)>,
         ephemeral: bool,
         help_hub: bool,
+        record_welcome: bool,
     },
     MediaBatch {
         chat_id: ChatId,
@@ -155,6 +158,7 @@ impl ChatQueue {
 #[derive(Clone)]
 pub struct OutboundSender {
     pub(super) cleanup_timers: Arc<DashMap<(ChatId, MessageId), Arc<CancellationToken>>>,
+    pub(super) paired_triggers: Arc<DashMap<(ChatId, MessageId), MessageId>>,
     queues: Arc<DashMap<i64, Arc<ChatQueue>>>,
     queued_depth: Arc<AtomicUsize>,
     send_slots: Arc<Semaphore>,
@@ -167,6 +171,7 @@ impl OutboundSender {
     pub fn new(metrics: Arc<Metrics>, shutdown: CancellationToken) -> Self {
         Self {
             cleanup_timers: Arc::new(DashMap::new()),
+            paired_triggers: Arc::new(DashMap::new()),
             queues: Arc::new(DashMap::new()),
             queued_depth: Arc::new(AtomicUsize::new(0)),
             send_slots: Arc::new(Semaphore::new(GLOBAL_SEND_CONCURRENCY)),
@@ -278,6 +283,28 @@ impl OutboundSender {
         html: impl Into<String>,
         delete_after: Duration,
     ) -> bool {
+        self.enqueue_auto_delete_html_with_trigger(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            None,
+            html,
+            delete_after,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_auto_delete_html_with_trigger(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        trigger_msg_id: Option<MessageId>,
+        html: impl Into<String>,
+        delete_after: Duration,
+    ) -> bool {
         self.enqueue(
             bot.clone(),
             state.clone(),
@@ -286,6 +313,7 @@ impl OutboundSender {
             OutboundJob::AutoDeleteHtml {
                 chat_id,
                 thread_id,
+                trigger_msg_id,
                 html: html.into(),
                 delete_after,
             },
@@ -340,8 +368,72 @@ impl OutboundSender {
                 reply_to,
                 html: html.into(),
                 markup,
+                collapse: None,
                 ephemeral: false,
                 help_hub: false,
+                record_welcome: false,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_collapsible_markup_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+        markup: InlineKeyboardMarkup,
+        collapse_title: Option<&str>,
+        thresholds: CollapseThresholds,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::HtmlWithMarkup {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                markup,
+                collapse: Some((collapse_title.map(str::to_owned), thresholds)),
+                ephemeral: false,
+                help_hub: false,
+                record_welcome: false,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_welcome_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+        markup: InlineKeyboardMarkup,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::HtmlWithMarkup {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                markup,
+                collapse: None,
+                ephemeral: false,
+                help_hub: false,
+                record_welcome: true,
             },
         )
     }
@@ -368,8 +460,10 @@ impl OutboundSender {
                 reply_to,
                 html: html.into(),
                 markup,
+                collapse: None,
                 ephemeral: true,
                 help_hub: false,
+                record_welcome: false,
             },
         )
     }
@@ -396,8 +490,10 @@ impl OutboundSender {
                 reply_to,
                 html: html.into(),
                 markup,
+                collapse: None,
                 ephemeral: false,
                 help_hub: true,
+                record_welcome: false,
             },
         )
     }
@@ -756,6 +852,7 @@ impl OutboundSender {
             OutboundJob::AutoDeleteHtml {
                 chat_id,
                 thread_id,
+                trigger_msg_id,
                 html,
                 delete_after,
             } => match send_html(bot, &state.metrics, chat_id, thread_id, None, &html).await {
@@ -767,7 +864,17 @@ impl OutboundSender {
                         } else {
                             delete_after
                         };
-                        schedule_message_cleanup(bot, state, chat_id, sent.id, ttl).await
+                        schedule_message_cleanup(bot, state, chat_id, sent.id, ttl).await?;
+                        let _ = schedule_trigger_cleanup(
+                            bot,
+                            state,
+                            chat_id,
+                            Some(sent.id),
+                            trigger_msg_id,
+                            ttl,
+                        )
+                        .await;
+                        Ok::<(), crate::error::AppError>(())
                     }
                     .await;
                     if let Err(err) = result {
@@ -807,10 +914,20 @@ impl OutboundSender {
                 reply_to,
                 html,
                 markup,
+                collapse,
                 ephemeral,
                 help_hub,
+                record_welcome,
             } => {
-                let mut chunks = split_telegram_html(&html, MAX_TELEGRAM_HTML_UTF16);
+                let mut chunks = match collapse {
+                    Some((title, thresholds)) => format_telegram_html_chunks_with_thresholds(
+                        &html,
+                        title.as_deref(),
+                        MAX_TELEGRAM_HTML_UTF16,
+                        thresholds,
+                    ),
+                    None => split_telegram_html(&html, MAX_TELEGRAM_HTML_UTF16),
+                };
                 let html = chunks
                     .pop()
                     .expect("HTML splitting always yields at least one chunk");
@@ -876,6 +993,33 @@ impl OutboundSender {
                     .metrics
                     .record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
                 if let Ok(ref sent) = res
+                    && record_welcome
+                    && (sent.chat.is_group() || sent.chat.is_supergroup())
+                    && let Err(err) = state
+                        .chat_settings()
+                        .set_welcome_message_id(chat_id.0, Some(sent.id.0))
+                        .await
+                {
+                    warn!(chat_id = chat_id.0, error = %err, "failed to record welcome_message_id");
+                }
+                if let Ok(ref sent) = res
+                    && (ephemeral || help_hub)
+                    && (sent.chat.is_group() || sent.chat.is_supergroup())
+                {
+                    let seconds = state
+                        .chat_settings()
+                        .auto_cleanup_secs(chat_id.0)
+                        .await
+                        .unwrap_or(0);
+                    let ttl = interactive_panel_cleanup_ttl(seconds);
+                    if let Err(err) =
+                        schedule_trigger_cleanup(bot, state, chat_id, Some(sent.id), reply_to, ttl)
+                            .await
+                    {
+                        warn!(chat_id = chat_id.0, error = %err, "outbound markup trigger cleanup failed");
+                    }
+                }
+                if let Ok(ref sent) = res
                     && ephemeral
                     && let Err(err) = schedule_interactive_panel_cleanup(bot, state, sent).await
                 {
@@ -930,13 +1074,26 @@ impl OutboundSender {
                     if self.shutdown.is_cancelled() {
                         break;
                     }
+                    let is_last = idx + 1 == total;
                     let started = Instant::now();
                     let sent = if is_gif {
+                        let kb = if is_last {
+                            InlineKeyboardMarkup::new(vec![vec![
+                                InlineKeyboardButton::callback("👍", "md:v:1"),
+                                InlineKeyboardButton::callback("👎", "md:v:-1"),
+                                InlineKeyboardButton::callback("🎲 Еще", "md:g:a"),
+                                InlineKeyboardButton::callback("🗳 Новые", "md:g:n"),
+                            ]])
+                        } else {
+                            InlineKeyboardMarkup::new(vec![vec![
+                                InlineKeyboardButton::callback("👍", "md:v:1"),
+                                InlineKeyboardButton::callback("👎", "md:v:-1"),
+                            ]])
+                        };
                         let build = |tid: Option<ThreadId>| {
-                            let mut req = bot.send_animation(
-                                chat_id,
-                                InputFile::file_id(file_id.clone().into()),
-                            );
+                            let mut req = bot
+                                .send_animation(chat_id, InputFile::file_id(file_id.clone().into()))
+                                .reply_markup(kb.clone());
                             if let Some(t) = tid {
                                 req = req.message_thread_id(t);
                             }
@@ -958,11 +1115,20 @@ impl OutboundSender {
                             Err(err) => Err(err),
                         }
                     } else {
+                        let kb = is_last.then(|| {
+                            InlineKeyboardMarkup::new(vec![vec![
+                                InlineKeyboardButton::callback("🎲 Случайный", "md:s:r"),
+                                InlineKeyboardButton::callback("🔥 Частые", "md:s:f"),
+                            ]])
+                        });
                         let build = |tid: Option<ThreadId>| {
                             let mut req = bot
                                 .send_sticker(chat_id, InputFile::file_id(file_id.clone().into()));
                             if let Some(t) = tid {
                                 req = req.message_thread_id(t);
+                            }
+                            if let Some(markup) = kb.clone() {
+                                req = req.reply_markup(markup);
                             }
                             req
                         };

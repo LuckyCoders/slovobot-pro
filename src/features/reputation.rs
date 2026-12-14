@@ -26,13 +26,26 @@ fn match_rep_trigger_with(
         return None;
     }
 
-    // `1/10` and `-1/10` count as an ordinary `+` and `-`, so they stay free for the giver.
-    let explicit = trimmed.strip_suffix("/10").and_then(|points| {
-        points
-            .parse::<i32>()
-            .ok()
-            .filter(|n| (1..=10).contains(&n.unsigned_abs()))
-    });
+    // Explicit multi-point ratings: `3/10`, `-3/10`, `+3`, `-3` (`1 <= |N| <= max_delta`).
+    // Bare unsigned integers like `5` remain ordinary chat text.
+    let explicit = trimmed
+        .strip_suffix("/10")
+        .and_then(|points| {
+            points
+                .parse::<i32>()
+                .ok()
+                .filter(|n| (1..=10).contains(&n.unsigned_abs()))
+        })
+        .or_else(|| {
+            let signed = trimmed.starts_with('+') || trimmed.starts_with('-');
+            if !signed || trimmed.len() < 2 {
+                return None;
+            }
+            trimmed
+                .parse::<i32>()
+                .ok()
+                .filter(|n| (1..=10).contains(&n.unsigned_abs()))
+        });
     if let Some(value) = explicit.filter(|n| n.unsigned_abs() <= max_delta.unsigned_abs()) {
         return Some((value, trimmed.to_owned()));
     }
@@ -251,7 +264,18 @@ pub fn format_rep_outcome(
     outcome: &RepChangeOutcome,
 ) -> Option<String> {
     match outcome {
-        RepChangeOutcome::Ignored | RepChangeOutcome::TargetBelowZero => None,
+        RepChangeOutcome::Ignored => None,
+        RepChangeOutcome::TargetBelowZero { target_balance } => {
+            let target = escape_html(target_label);
+            if *target_balance <= 0 {
+                Some(format!("У {target} уже 0 репутации, ниже некуда."))
+            } else {
+                let unit = plural_ru(*target_balance, "очко", "очка", "очков");
+                Some(format!(
+                    "У {target} только {target_balance} {unit}, в минус увести нельзя."
+                ))
+            }
+        }
         RepChangeOutcome::Applied {
             giver_balance,
             target_balance,
@@ -280,7 +304,7 @@ pub fn format_rep_outcome(
             if *self_cost > 0 {
                 let unit = plural_ru(i64::from(*self_cost), "очко", "очка", "очков");
                 reply.push_str(&format!(
-                    " С баланса отправителя списал {self_cost} {unit}."
+                    " Списано {self_cost} {unit}, осталось {giver_balance}."
                 ));
             }
             Some(reply)
@@ -340,9 +364,33 @@ mod tests {
         assert_eq!(match_rep_trigger("-10/10", &t, 10).map(|x| x.0), Some(-10));
         assert_eq!(match_rep_trigger("1/10", &t, 10).map(|x| x.0), Some(1));
         assert_eq!(match_rep_trigger("-1/10", &t, 10).map(|x| x.0), Some(-1));
-        for ignored in ["5", "-10", "+2", "1", "0", "0/10", "11/10", "3/5", "3/10!"] {
+        assert_eq!(match_rep_trigger("+3", &t, 10).map(|x| x.0), Some(3));
+        assert_eq!(match_rep_trigger("-3", &t, 10).map(|x| x.0), Some(-3));
+        assert_eq!(match_rep_trigger("+10", &t, 10).map(|x| x.0), Some(10));
+        assert_eq!(match_rep_trigger("-10", &t, 10).map(|x| x.0), Some(-10));
+        for ignored in [
+            "5", "1", "0", "+0", "-0", "0/10", "11/10", "+11", "-11", "3/5", "3/10!",
+        ] {
             assert_eq!(match_rep_trigger(ignored, &t, 10), None, "{ignored}");
         }
+        assert_eq!(
+            format_rep_outcome(
+                "Алиса",
+                "Боб",
+                &RepChangeOutcome::TargetBelowZero { target_balance: 0 }
+            )
+            .as_deref(),
+            Some("У Боб уже 0 репутации, ниже некуда.")
+        );
+        assert_eq!(
+            format_rep_outcome(
+                "Алиса",
+                "Боб",
+                &RepChangeOutcome::TargetBelowZero { target_balance: 2 }
+            )
+            .as_deref(),
+            Some("У Боб только 2 очка, в минус увести нельзя.")
+        );
         assert_eq!(match_rep_trigger("6/10", &t, 5), None);
         assert_eq!(match_rep_trigger("База!", &t, 10).map(|x| x.0), Some(1));
         assert_eq!(match_rep_trigger("Кринж.", &t, 10).map(|x| x.0), Some(-1));

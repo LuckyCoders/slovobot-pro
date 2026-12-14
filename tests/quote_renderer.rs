@@ -608,3 +608,36 @@ fn renders_daily_game_badge_stickers_deterministically() {
     assert_eq!(combo_img.dimensions(), (512, 512));
     assert_eq!(combo_img.get_pixel(0, 0).0[3], 0);
 }
+
+#[test]
+fn renders_personal_stat_card_png_deterministically() {
+    use sha2::{Digest, Sha256};
+    use slovobot_pro::render::{StatCardInput, render_stat_card_sync};
+
+    let input = StatCardInput {
+        user_id: 1001,
+        display_name: "Вебсаня".to_owned(),
+        subtitle: "Закрытый чат разработчиков".to_owned(),
+        avatar_rgba: Some(synthetic_avatar()),
+        metric_1_label: "Сообщений в чате".to_owned(),
+        metric_1_value: "1 234 (28%)".to_owned(),
+        metric_2_label: "Словарный запас".to_owned(),
+        metric_2_value: "842 слова".to_owned(),
+        metric_3_label: "Любимый формат".to_owned(),
+        metric_3_value: "Стикеры".to_owned(),
+        metric_4_label: "Главное слово".to_owned(),
+        metric_4_value: "Релиз (56)".to_owned(),
+        top_words: vec![
+            "Релиз".to_owned(),
+            "Бот".to_owned(),
+            "Стикер".to_owned(),
+            "Тест".to_owned(),
+        ],
+    };
+    let png1 = render_stat_card_sync(&input).expect("stat card renders");
+    let png2 = render_stat_card_sync(&input).expect("stat card repeats");
+    assert!(png1.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(Sha256::digest(&png1), Sha256::digest(&png2));
+    let decoded = image::load_from_memory(&png1).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (900, 520));
+}

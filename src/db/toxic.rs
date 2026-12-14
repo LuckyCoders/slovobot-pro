@@ -53,6 +53,58 @@ pub enum PassiveToxicOutcome {
     },
 }
 
+#[derive(Debug, Clone, FromRow)]
+pub struct ToxicHallOfFameEntry {
+    pub user_id: i64,
+    pub times_crowned: i32,
+    pub steals: i32,
+    pub backfires: i32,
+    pub total_secs_held: i64,
+    pub username: Option<String>,
+    pub first_name: String,
+    pub last_name: Option<String>,
+}
+
+impl ToxicHallOfFameEntry {
+    pub fn display_name(&self) -> String {
+        let base = match &self.last_name {
+            Some(l) if !l.trim().is_empty() => format!("{} {}", self.first_name, l),
+            _ => self.first_name.clone(),
+        };
+        let clean = if !base.trim().is_empty() {
+            base
+        } else if let Some(u) = self.username.as_deref().filter(|u| !u.trim().is_empty()) {
+            u.to_owned()
+        } else {
+            format!("id:{}", self.user_id)
+        };
+        clean.replace('@', "＠")
+    }
+}
+
+pub async fn get_toxic_hall_of_fame(
+    pool: &PgPool,
+    chat_id: i64,
+    limit: i64,
+) -> AppResult<Vec<ToxicHallOfFameEntry>> {
+    let rows = sqlx::query_as::<_, ToxicHallOfFameEntry>(
+        r#"
+        SELECT s.user_id, s.times_crowned, s.steals, s.backfires, s.total_secs_held,
+               u.username, COALESCE(u.first_name, '') AS first_name, u.last_name
+        FROM toxic_user_stats s
+        LEFT JOIN users u ON u.user_id = s.user_id
+        WHERE s.chat_id = $1 AND s.times_crowned > 0
+        ORDER BY s.times_crowned DESC, s.total_secs_held DESC, s.user_id ASC
+        LIMIT $2
+        "#,
+    )
+    .bind(chat_id)
+    .bind(limit.clamp(1, 20))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows)
+}
+
 pub async fn get_toxic_state(pool: &PgPool, chat_id: i64) -> AppResult<Option<ToxicStateRow>> {
     let row = sqlx::query_as::<_, ToxicStateRow>(
         r#"

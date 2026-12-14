@@ -5,3 +5,6 @@ pub mod error;
 pub mod features;
 pub mod observability;
 pub mod render;
+
+#[cfg(any(feature = "renderer", feature = "fun"))]
+mod http;

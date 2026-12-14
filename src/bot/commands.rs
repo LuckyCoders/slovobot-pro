@@ -7,24 +7,21 @@ use crate::render::{QuoteBackdrop, QuoteBubbleStyle};
 pub enum BotCommand {
     Start,
     Help,
-    Commands,
     Stat,
     Me,
     Top,
     Toxic,
-    NofuckChallenge,
+    Nomat,
     NofuckHardcore,
-    NofuckPardon,
+    Pardon,
     Rating,
     RatingCommands,
     RatingSwitch,
     Anek,
     AiAnek,
     Gif,
-    Gfi,
     GifOff,
-    Sfi,
-    Sif,
+    Sticker,
     Quote,
     QuoteSave,
     QuoteDelete,
@@ -32,7 +29,7 @@ pub enum BotCommand {
     QuotePosition,
     QuoteTop,
     QuoteSettings,
-    Service,
+    Settings,
     Changelog,
     ChangelogPost,
     ChangelogStatus,
@@ -43,35 +40,30 @@ pub enum BotCommand {
     Human,
     Reg,
     Unreg,
-    PidorStats,
-    HumanStats,
+    DayStats,
     DaySettings,
-    About,
     Cleanup,
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 38] = [
         Self::Start,
         Self::Help,
-        Self::Commands,
         Self::Stat,
         Self::Me,
         Self::Top,
         Self::Toxic,
-        Self::NofuckChallenge,
+        Self::Nomat,
         Self::NofuckHardcore,
-        Self::NofuckPardon,
+        Self::Pardon,
         Self::Rating,
         Self::RatingCommands,
         Self::RatingSwitch,
         Self::Anek,
         Self::AiAnek,
         Self::Gif,
-        Self::Gfi,
         Self::GifOff,
-        Self::Sfi,
-        Self::Sif,
+        Self::Sticker,
         Self::Quote,
         Self::QuoteSave,
         Self::QuoteDelete,
@@ -79,7 +71,7 @@ impl BotCommand {
         Self::QuotePosition,
         Self::QuoteTop,
         Self::QuoteSettings,
-        Self::Service,
+        Self::Settings,
         Self::Changelog,
         Self::ChangelogPost,
         Self::ChangelogStatus,
@@ -90,10 +82,8 @@ impl BotCommand {
         Self::Human,
         Self::Reg,
         Self::Unreg,
-        Self::PidorStats,
-        Self::HumanStats,
+        Self::DayStats,
         Self::DaySettings,
-        Self::About,
         Self::Cleanup,
     ];
 
@@ -112,24 +102,17 @@ impl BotCommand {
             | Self::Human
             | Self::Reg
             | Self::Unreg
-            | Self::PidorStats
-            | Self::HumanStats
+            | Self::DayStats
             | Self::DaySettings => FeatureModule::Daily,
-            Self::Toxic | Self::NofuckChallenge | Self::NofuckHardcore | Self::NofuckPardon => {
+            Self::Toxic | Self::Nomat | Self::NofuckHardcore | Self::Pardon => {
                 FeatureModule::Challenges
             }
-            Self::Anek
-            | Self::AiAnek
-            | Self::Gif
-            | Self::Gfi
-            | Self::Sfi
-            | Self::Sif
-            | Self::GifOff => FeatureModule::Fun,
+            Self::Anek | Self::AiAnek | Self::Gif | Self::Sticker | Self::GifOff => {
+                FeatureModule::Fun
+            }
             Self::Start
-            | Self::About
             | Self::Help
-            | Self::Commands
-            | Self::Service
+            | Self::Settings
             | Self::Privacy
             | Self::ForgetMe
             | Self::Cooldown
@@ -144,11 +127,11 @@ impl BotCommand {
     pub const fn is_admin_only(self) -> bool {
         matches!(
             self,
-            Self::Service
+            Self::Settings
                 | Self::ChangelogPost
                 | Self::RatingSwitch
                 | Self::NofuckHardcore
-                | Self::NofuckPardon
+                | Self::Pardon
                 | Self::GifOff
                 | Self::QuoteSave
                 | Self::QuoteDelete
@@ -161,31 +144,27 @@ impl BotCommand {
     pub const fn metric_name(&self) -> &'static str {
         match self {
             Self::Start => "start",
-            Self::About => "about",
             Self::Cleanup => "cleanup",
             Self::Help => "help",
-            Self::Service => "service",
+            Self::Settings => "settings",
             Self::Changelog => "changelog",
             Self::ChangelogPost => "changelog_post",
             Self::ChangelogStatus => "changelog_status",
-            Self::Commands => "commands",
             Self::Stat => "stat",
             Self::Me => "me",
             Self::Top => "top",
             Self::Toxic => "toxic",
-            Self::NofuckChallenge => "nofuck_challenge",
+            Self::Nomat => "nomat",
             Self::NofuckHardcore => "nofuck_hardcore",
-            Self::NofuckPardon => "nofuck_pardon",
+            Self::Pardon => "pardon",
             Self::Rating => "rating",
             Self::RatingCommands => "rating_commands",
             Self::RatingSwitch => "rating_switch",
             Self::Anek => "anek",
             Self::AiAnek => "ia",
             Self::Gif => "gif",
-            Self::Gfi => "gfi",
             Self::GifOff => "gif_off",
-            Self::Sfi => "sfi",
-            Self::Sif => "sif",
+            Self::Sticker => "sticker",
             Self::Quote => "q",
             Self::QuoteSave => "qs",
             Self::QuoteDelete => "qd",
@@ -200,75 +179,61 @@ impl BotCommand {
             Self::Human => "human",
             Self::Reg => "reg",
             Self::Unreg => "unreg",
-            Self::PidorStats => "pidor_stats",
-            Self::HumanStats => "human_stats",
+            Self::DayStats => "day_stats",
             Self::DaySettings => "day_settings",
         }
     }
 
-    /// Parse a command token (with or without leading `/`, ASCII or Cyrillic alias).
+    /// Parse a single canonical command token (with or without leading `/`).
     pub fn parse_name(raw: &str) -> Option<Self> {
         let lower = raw.trim().trim_start_matches('/').to_lowercase();
         let kind = match lower.as_str() {
             "start" => Self::Start,
-            "about" | "welcome" | "о_боте" => Self::About,
-            "cleanup" | "autodelete" | "очистка" => Self::Cleanup,
+            "cleanup" => Self::Cleanup,
             "help" => Self::Help,
-            "service" => Self::Service,
+            "settings" => Self::Settings,
             "changelog" => Self::Changelog,
             "changelog_post" => Self::ChangelogPost,
             "changelog_status" => Self::ChangelogStatus,
-            "commands" => Self::Commands,
             "stat" => Self::Stat,
             "me" => Self::Me,
             "top" => Self::Top,
             "toxic" => Self::Toxic,
-            "nofuck_challenge" => Self::NofuckChallenge,
+            "nomat" => Self::Nomat,
             "nofuck_hardcore" => Self::NofuckHardcore,
-            "nofuck_pardon" | "pardon" => Self::NofuckPardon,
+            "pardon" => Self::Pardon,
             "rating" => Self::Rating,
             "rating_commands" => Self::RatingCommands,
             "rating_switch" => Self::RatingSwitch,
-            "anek" | "anekdot" | "анек" | "анекдот" => Self::Anek,
-            "ia" | "ianek" | "iianek" | "iianekdot" | "иа" | "ианек" | "иианек" | "иианекдот" => {
-                Self::AiAnek
-            }
+            "anek" => Self::Anek,
+            "ia" => Self::AiAnek,
             "gif" => Self::Gif,
-            "gfi" => Self::Gfi,
             "gif_off" => Self::GifOff,
-            "sfi" => Self::Sfi,
-            "sif" => Self::Sif,
+            "sticker" => Self::Sticker,
             "q" => Self::Quote,
             "qs" => Self::QuoteSave,
             "qd" => Self::QuoteDelete,
             "qpack" => Self::QuotePack,
             "qpos" => Self::QuotePosition,
-            "qtop" | "stickertop" | "top_stickers" => Self::QuoteTop,
+            "qtop" => Self::QuoteTop,
             "qsettings" => Self::QuoteSettings,
-            "cooldown" | "cd" | "кулдаун" => Self::Cooldown,
-            "privacy" | "приватность" => Self::Privacy,
-            "forget_me" | "забыть_меня" => Self::ForgetMe,
+            "cooldown" => Self::Cooldown,
+            "privacy" => Self::Privacy,
+            "forget_me" => Self::ForgetMe,
             "pidor" => Self::Pidor,
             "human" => Self::Human,
             "reg" => Self::Reg,
             "unreg" => Self::Unreg,
-            "pidor_stats" => Self::PidorStats,
-            "human_stats" => Self::HumanStats,
+            "day_stats" => Self::DayStats,
             "day_settings" => Self::DaySettings,
             _ => return None,
         };
         Some(kind)
     }
 
-    /// Canonical cooldown bucket key so aliases and media pairs share cooldowns
-    /// (`/commands` -> `/help`, `/gfi` -> `/gif`, `/sif` -> `/sfi`).
+    /// Canonical cooldown bucket key.
     pub fn cooldown_key(self) -> Self {
-        match self {
-            Self::Commands => Self::Help,
-            Self::Gfi => Self::Gif,
-            Self::Sif => Self::Sfi,
-            other => other,
-        }
+        self
     }
 
     /// Whether default command cooldowns apply unless overridden in `[cooldowns.commands]`.
@@ -276,34 +241,26 @@ impl BotCommand {
         matches!(
             self,
             Self::Help
-                | Self::About
-                | Self::Commands
-                | Self::Service
+                | Self::Settings
                 | Self::Changelog
                 | Self::Stat
                 | Self::Me
                 | Self::Top
                 | Self::Toxic
-                | Self::NofuckChallenge
+                | Self::Nomat
                 | Self::Rating
                 | Self::RatingCommands
                 | Self::Anek
                 | Self::AiAnek
                 | Self::Gif
-                | Self::Gfi
-                | Self::Sfi
-                | Self::Sif
+                | Self::Sticker
                 | Self::Quote
                 | Self::QuoteTop
                 | Self::Cooldown
-                | Self::Privacy
-                | Self::ForgetMe
                 | Self::Pidor
                 | Self::Human
                 | Self::Reg
-                | Self::Unreg
-                | Self::PidorStats
-                | Self::HumanStats
+                | Self::DayStats
                 | Self::DaySettings
         )
     }
@@ -349,6 +306,54 @@ pub fn parse_command(text: &str, bot_username: &str) -> Option<ParsedCommand> {
     let kind = BotCommand::parse_name(cmd_raw)?;
 
     Some(ParsedCommand { kind, args })
+}
+
+/// 1-release soft deprecation hints for removed v1.4 aliases.
+/// Returns `(old_command, canonical_replacement)` when the message invokes a retired alias.
+pub fn deprecated_alias_redirect(
+    text: &str,
+    bot_username: &str,
+) -> Option<(&'static str, &'static str)> {
+    let trimmed = text.trim();
+    let without_slash = trimmed.strip_prefix('/')?;
+    if without_slash.is_empty() {
+        return None;
+    }
+    let head = without_slash.split_whitespace().next()?;
+    let (cmd_raw, mention) = match head.split_once('@') {
+        Some((c, m)) => (c, Some(m)),
+        None => (head, None),
+    };
+    if let Some(m) = mention
+        && !bot_username.is_empty()
+        && !m.eq_ignore_ascii_case(bot_username)
+    {
+        return None;
+    }
+    let lower = cmd_raw.to_lowercase();
+    let pair = match lower.as_str() {
+        "commands" => ("/commands", "/help"),
+        "service" => ("/service", "/settings"),
+        "about" | "welcome" | "о_боте" => ("/about", "/start"),
+        "autodelete" | "очистка" => ("/autodelete", "/cleanup"),
+        "nofuck_challenge" => ("/nofuck_challenge", "/nomat"),
+        "nofuck_pardon" => ("/nofuck_pardon", "/pardon"),
+        "gfi" => ("/gfi", "/gif new"),
+        "sfi" => ("/sfi", "/sticker"),
+        "sif" => ("/sif", "/sticker top"),
+        "pidor_stats" => ("/pidor_stats", "/day_stats"),
+        "human_stats" => ("/human_stats", "/day_stats"),
+        "cd" | "кулдаун" => ("/cd", "/cooldown"),
+        "anekdot" | "анек" | "анекдот" => ("/анек", "/anek"),
+        "ianek" | "iianek" | "iianekdot" | "иа" | "ианек" | "иианек" | "иианекдот" => {
+            ("/иа", "/ia")
+        }
+        "stickertop" | "top_stickers" => ("/stickertop", "/qtop"),
+        "приватность" => ("/приватность", "/privacy"),
+        "забыть_меня" => ("/забыть_меня", "/forget_me"),
+        _ => return None,
+    };
+    Some(pair)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -488,33 +493,60 @@ pub fn parse_quote_flags(args: &str, defaults: &QuoteSettings, max_messages: usi
     flags
 }
 
-pub fn parse_batch_count(args: &str) -> i64 {
-    args.split_whitespace()
-        .next()
-        .and_then(|s| s.parse::<i64>().ok())
-        .map(|n| n.clamp(1, 12))
-        .unwrap_or(1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn parses_ascii_cyrillic_emoji_and_mentions() {
+    fn parses_canonical_commands_and_soft_deprecates_old_aliases() {
         assert_eq!(
-            parse_command("/анек", "mybot"),
+            parse_command("/anek", "mybot"),
             Some(ParsedCommand {
                 kind: BotCommand::Anek,
                 args: String::new()
             })
         );
         assert_eq!(
-            parse_command("/иа про Rust и кота", "mybot"),
+            parse_command("/ia про Rust и кота", "mybot"),
             Some(ParsedCommand {
                 kind: BotCommand::AiAnek,
                 args: "про Rust и кота".into()
             })
+        );
+        assert_eq!(
+            parse_command("/nomat", "mybot"),
+            Some(ParsedCommand {
+                kind: BotCommand::Nomat,
+                args: String::new()
+            })
+        );
+        assert_eq!(
+            parse_command("/sticker top", "mybot"),
+            Some(ParsedCommand {
+                kind: BotCommand::Sticker,
+                args: "top".into()
+            })
+        );
+        assert_eq!(
+            parse_command("/day_stats month", "mybot"),
+            Some(ParsedCommand {
+                kind: BotCommand::DayStats,
+                args: "month".into()
+            })
+        );
+        // Retired aliases return None from parse_command and soft-redirect via deprecated_alias_redirect.
+        assert!(parse_command("/commands", "mybot").is_none());
+        assert_eq!(
+            deprecated_alias_redirect("/commands", "mybot"),
+            Some(("/commands", "/help"))
+        );
+        assert_eq!(
+            deprecated_alias_redirect("/gfi 3", "mybot"),
+            Some(("/gfi", "/gif new"))
+        );
+        assert_eq!(
+            deprecated_alias_redirect("/анек", "mybot"),
+            Some(("/анек", "/anek"))
         );
         assert!(parse_command("/🔥", "mybot").is_none());
         assert!(parse_command("/hot", "mybot").is_none());

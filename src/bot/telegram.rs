@@ -8,11 +8,14 @@ use teloxide::payloads::{
     SendStickerSetters,
 };
 use teloxide::prelude::*;
+#[cfg(any(test, feature = "reputation"))]
+use teloxide::types::Chat;
 use teloxide::types::{
-    Chat, ChatAction, ChatKind, ChatMemberKind, InputFile, LinkPreviewOptions, MessageEntity,
+    ChatAction, ChatKind, ChatMemberKind, InputFile, LinkPreviewOptions, MessageEntity,
     MessageEntityKind, MessageId, ParseMode, PollType, ReplyParameters, ThreadId,
 };
 use tracing::{debug, warn};
+#[cfg(any(test, feature = "reputation"))]
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::bot::{AppBot, AppState};
@@ -154,7 +157,8 @@ async fn send_html_single(
 
 #[derive(Clone, Copy, Debug)]
 pub enum EventNotice {
-    Reputation,
+    /// Scoped to the rated message ID so concurrent votes on different messages do not snipe each other.
+    Reputation(i32),
     ReputationRejected,
     Toxic,
     ToxicRejected,
@@ -164,27 +168,30 @@ pub enum EventNotice {
 }
 
 impl EventNotice {
-    fn name(self) -> &'static str {
+    fn notice_key(self) -> std::borrow::Cow<'static, str> {
         match self {
-            Self::Reputation => "reputation",
-            Self::ReputationRejected => "reputation_rejected",
-            Self::Toxic => "toxic",
-            Self::ToxicRejected => "toxic_rejected",
-            Self::NoFuck => "nofuck",
-            Self::GifVote => "gif_vote",
-            Self::StickerVote => "sticker_vote",
+            Self::Reputation(msg_id) => std::borrow::Cow::Owned(format!("reputation:{msg_id}")),
+            Self::ReputationRejected => std::borrow::Cow::Borrowed("reputation_rejected"),
+            Self::Toxic => std::borrow::Cow::Borrowed("toxic"),
+            Self::ToxicRejected => std::borrow::Cow::Borrowed("toxic_rejected"),
+            Self::NoFuck => std::borrow::Cow::Borrowed("nofuck"),
+            Self::GifVote => std::borrow::Cow::Borrowed("gif_vote"),
+            Self::StickerVote => std::borrow::Cow::Borrowed("sticker_vote"),
         }
     }
 }
 
 /// Longest excerpt of the rated post quoted in a reputation notice.
+#[cfg(any(test, feature = "reputation"))]
 const RATING_QUOTE_MAX_GRAPHEMES: usize = 200;
+#[cfg(any(test, feature = "reputation"))]
 const RATING_QUOTE_MAX_LINES: usize = 4;
 
 /// Quote the start of the rated post as plain text, without carrying over Telegram
 /// entities or turning a username in the post into another notification, then link
 /// to the post when Telegram can open it by URL. Media without a caption gets only
 /// the link.
+#[cfg(any(test, feature = "reputation"))]
 pub(super) fn append_rating_context(
     html: &mut String,
     chat: &Chat,
@@ -236,7 +243,35 @@ pub async fn schedule_message_cleanup(
     if ttl.is_zero() || message_id.0 <= 0 {
         return Ok(false);
     }
-    upsert_message_cleanup(bot, state, chat_id, message_id, ttl, None).await
+    upsert_message_cleanup(bot, state, chat_id, message_id, ttl, None, 1).await
+}
+
+pub async fn schedule_trigger_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    bot_msg_id: Option<MessageId>,
+    trigger_msg_id: Option<MessageId>,
+    ttl: std::time::Duration,
+) -> AppResult<bool> {
+    let Some(msg_id) = trigger_msg_id else {
+        return Ok(false);
+    };
+    if chat_id.0 >= 0 || ttl.is_zero() || msg_id.0 <= 0 {
+        return Ok(false);
+    }
+    if !state
+        .chat_settings()
+        .delete_trigger_commands(chat_id.0)
+        .await?
+    {
+        return Ok(false);
+    }
+    let scheduled = upsert_message_cleanup(bot, state, chat_id, msg_id, ttl, None, 1).await?;
+    if scheduled && let Some(bm) = bot_msg_id {
+        state.outbound.paired_triggers.insert((chat_id, bm), msg_id);
+    }
+    Ok(scheduled)
 }
 
 pub fn interactive_panel_cleanup_ttl(auto_cleanup_secs: u64) -> std::time::Duration {
@@ -269,6 +304,7 @@ pub(super) async fn schedule_interactive_panel_cleanup(
     Ok(())
 }
 
+#[cfg_attr(not(feature = "quotes"), allow(dead_code))]
 pub(super) async fn refresh_interactive_panel_cleanup(
     bot: &AppBot,
     state: &AppState,
@@ -287,6 +323,7 @@ pub(super) async fn refresh_interactive_panel_cleanup(
     }
 }
 
+#[cfg_attr(not(feature = "quotes"), allow(dead_code))]
 pub(super) async fn cancel_message_cleanup(
     state: &AppState,
     chat_id: ChatId,
@@ -307,7 +344,22 @@ pub(super) async fn cancel_message_cleanup(
     .fetch_one(state.db.pool())
     .await?;
     if cancelled {
+        let paired_trigger = state
+            .outbound
+            .paired_triggers
+            .remove(&(chat_id, message_id))
+            .map(|(_, trigger_id)| trigger_id);
         cancel_cleanup_timer(state, chat_id, message_id);
+        if let Some(trigger_id) = paired_trigger {
+            let _ = sqlx::query(
+                "DELETE FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = $2 AND NOT deleting",
+            )
+            .bind(chat_id.0)
+            .bind(trigger_id.0)
+            .execute(state.db.pool())
+            .await;
+            cancel_cleanup_timer(state, chat_id, trigger_id);
+        }
     }
     Ok(cancelled)
 }
@@ -322,20 +374,23 @@ pub(super) async fn refresh_notice_cleanup(
     bot: &AppBot,
     state: &AppState,
     chat_id: ChatId,
+    thread_id: i32,
     message_id: MessageId,
     kind: &str,
 ) -> AppResult<bool> {
+    let thread_id = thread_id.max(1);
     let seconds = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
     let ttl = interactive_panel_cleanup_ttl(seconds);
     if !ttl.is_zero() {
-        return upsert_message_cleanup(bot, state, chat_id, message_id, ttl, Some(kind)).await;
+        return upsert_message_cleanup(bot, state, chat_id, message_id, ttl, Some(kind), thread_id)
+            .await;
     }
 
     // A chat can turn cleanup off while this panel still has an earlier deadline.
     let active = sqlx::query_scalar(
         "WITH active AS (
              SELECT 1 FROM bot_event_notices
-             WHERE chat_id = $1 AND thread_id = 1 AND kind = $3 AND message_id = $2 FOR UPDATE
+             WHERE chat_id = $1 AND thread_id = $4 AND kind = $3 AND message_id = $2 FOR UPDATE
          ), cancelled AS (
              DELETE FROM bot_event_notice_deletions
              WHERE chat_id = $1 AND message_id = $2 AND NOT deleting AND EXISTS (SELECT 1 FROM active)
@@ -350,6 +405,7 @@ pub(super) async fn refresh_notice_cleanup(
     .bind(chat_id.0)
     .bind(message_id.0)
     .bind(kind)
+    .bind(thread_id)
     .fetch_one(state.db.pool())
     .await?;
     if active {
@@ -365,11 +421,12 @@ async fn upsert_message_cleanup(
     message_id: MessageId,
     ttl: std::time::Duration,
     kind: Option<&str>,
+    thread_id: i32,
 ) -> AppResult<bool> {
     let scheduled = sqlx::query(
         "WITH active AS (
              SELECT 1 FROM bot_event_notices
-             WHERE chat_id = $1 AND thread_id = 1 AND kind = $4 AND message_id = $2 FOR UPDATE
+             WHERE chat_id = $1 AND thread_id = $5 AND kind = $4 AND message_id = $2 FOR UPDATE
          )
          INSERT INTO bot_event_notice_deletions (chat_id, message_id, next_attempt_at, expires_at)
          SELECT $1, $2, NOW() + make_interval(secs => $3), NOW() + INTERVAL '48 hours'
@@ -382,6 +439,7 @@ async fn upsert_message_cleanup(
     .bind(message_id.0)
     .bind(ttl.as_secs_f64())
     .bind(kind)
+    .bind(thread_id.max(1))
     .execute(state.db.pool())
     .await?
     .rows_affected()
@@ -419,6 +477,7 @@ pub(super) fn spawn_message_cleanup(
                 if let Err(err) = delete_due_event_notices(&bot, &state.metrics, state.db.pool(), Some(chat_id), Some(message_id)).await {
                     warn!(chat_id = chat_id.0, error_kind = err.kind_str(), "scheduled bot message cleanup failed");
                 }
+                state.outbound.paired_triggers.remove(&key);
             }
         }
         state.outbound.cleanup_timers.remove_if(&key, |_, current| Arc::ptr_eq(current, &timer));
@@ -485,6 +544,29 @@ pub(super) async fn send_ephemeral_html_chunks(
                 "could not schedule bot message cleanup"
             );
         }
+        if idx == 0 && (sent.chat.is_group() || sent.chat.is_supergroup()) {
+            let seconds = state
+                .chat_settings()
+                .auto_cleanup_secs(chat_id.0)
+                .await
+                .unwrap_or(0);
+            if let Err(err) = schedule_trigger_cleanup(
+                bot,
+                state,
+                chat_id,
+                Some(sent.id),
+                reply_to,
+                std::time::Duration::from_secs(seconds),
+            )
+            .await
+            {
+                warn!(
+                    chat_id = chat_id.0,
+                    error_kind = err.kind_str(),
+                    "could not schedule trigger command cleanup"
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -510,7 +592,7 @@ pub async fn send_event_notice(
     .await?;
     match kind {
         EventNotice::Toxic | EventNotice::NoFuck => return Ok(()),
-        EventNotice::Reputation
+        EventNotice::Reputation(_)
         | EventNotice::ReputationRejected
         | EventNotice::GifVote
         | EventNotice::StickerVote
@@ -528,11 +610,12 @@ pub async fn send_event_notice(
     if sent.id.0 <= 0 || thread_id.is_some_and(|id| id.0.0 > 1 && id.0.0 != actual_thread) {
         return Ok(());
     }
+    let notice_key = kind.notice_key();
     if let Some(previous) = replace_event_notice(
         state.db.pool(),
         chat_id,
         actual_thread.max(1),
-        kind.name(),
+        &notice_key,
         sent.id,
     )
     .await?
@@ -949,6 +1032,18 @@ pub async fn send_webp_sticker(
     reply_to: Option<teloxide::types::MessageId>,
     bytes: Vec<u8>,
 ) -> AppResult<Message> {
+    send_webp_sticker_with_markup(bot, metrics, chat_id, thread_id, reply_to, bytes, None).await
+}
+
+pub async fn send_webp_sticker_with_markup(
+    bot: &AppBot,
+    metrics: &Metrics,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: Option<teloxide::types::MessageId>,
+    bytes: Vec<u8>,
+    markup: Option<teloxide::types::InlineKeyboardMarkup>,
+) -> AppResult<Message> {
     let build = |tid: Option<ThreadId>, data: Vec<u8>| {
         let mut req = bot.send_sticker(chat_id, InputFile::memory(data).file_name("quote.webp"));
         if let Some(t) = tid {
@@ -956,6 +1051,9 @@ pub async fn send_webp_sticker(
         }
         if let Some(r) = reply_to {
             req = req.reply_parameters(ReplyParameters::new(r).allow_sending_without_reply());
+        }
+        if let Some(ref kb) = markup {
+            req = req.reply_markup(kb.clone());
         }
         req
     };
@@ -1510,9 +1608,20 @@ pub fn extract_special_card(msg: &Message) -> Option<QuoteSpecialCard> {
     None
 }
 
+fn build_utf16_offset_map(text: &str) -> Vec<usize> {
+    let mut map = Vec::with_capacity(text.len() + 1);
+    for (byte_idx, ch) in text.char_indices() {
+        for _ in 0..ch.len_utf16() {
+            map.push(byte_idx);
+        }
+    }
+    map.push(text.len());
+    map
+}
+
 /// Extract UTF-8 byte ranges for code/pre/url entities so profanity detection skips code blocks and URLs.
 pub fn extract_profanity_skip_ranges(text: &str, entities: &[QuoteEntity]) -> Vec<(usize, usize)> {
-    let map = crate::render::painter::build_utf16_offset_map(text);
+    let map = build_utf16_offset_map(text);
     let max_u16 = map.len().saturating_sub(1);
     let mut ranges = Vec::new();
     for ent in entities {
@@ -1621,6 +1730,64 @@ pub fn extract_media_info(msg: &Message) -> (&'static str, Option<String>, Optio
         return ("giveaway", None, None);
     }
     ("text", None, None)
+}
+
+pub fn extract_forward_json(msg: &Message) -> Option<serde_json::Value> {
+    let origin = msg.forward_origin()?;
+    let val = match origin {
+        teloxide::types::MessageOrigin::User { sender_user, .. } => {
+            let name = match &sender_user.last_name {
+                Some(l) if !l.trim().is_empty() => format!("{} {}", sender_user.first_name, l),
+                _ => sender_user.first_name.clone(),
+            };
+            serde_json::json!({
+                "kind": "user",
+                "sender_id": sender_user.id.0 as i64,
+                "avatar_user_id": sender_user.id.0 as i64,
+                "sender_name": name,
+            })
+        }
+        teloxide::types::MessageOrigin::HiddenUser {
+            sender_user_name, ..
+        } => {
+            serde_json::json!({
+                "kind": "hidden_user",
+                "sender_name": sender_user_name,
+            })
+        }
+        teloxide::types::MessageOrigin::Chat {
+            sender_chat,
+            author_signature,
+            ..
+        } => {
+            let name = author_signature
+                .clone()
+                .or_else(|| sender_chat.title().map(str::to_owned))
+                .unwrap_or_else(|| "Чат".to_owned());
+            serde_json::json!({
+                "kind": "chat",
+                "sender_id": sender_chat.id.0,
+                "sender_name": name,
+            })
+        }
+        teloxide::types::MessageOrigin::Channel {
+            chat,
+            author_signature,
+            ..
+        } => {
+            let name = chat
+                .title()
+                .map(str::to_owned)
+                .or_else(|| author_signature.clone())
+                .unwrap_or_else(|| "Канал".to_owned());
+            serde_json::json!({
+                "kind": "channel",
+                "sender_id": chat.id.0,
+                "sender_name": name,
+            })
+        }
+    };
+    Some(val)
 }
 
 #[cfg(test)]

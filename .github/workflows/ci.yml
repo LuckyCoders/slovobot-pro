@@ -102,6 +102,15 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      - name: Check Cargo feature matrix
+        run: |
+          cargo check --no-default-features
+          cargo check --no-default-features --features stats,reputation
+          cargo check --no-default-features --features daily
+          cargo check --no-default-features --features quotes
+          cargo check --no-default-features --features fun
+          cargo check --no-default-features --features challenges
+
       - name: Clippy strict lints
         run: cargo clippy --all-targets --all-features -- -D warnings
 

@@ -1,3 +1,4 @@
+use crate::bot::avatar::fetch_user_avatar;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -6,14 +7,15 @@ use std::time::Instant;
 use futures_util::stream::{self, StreamExt};
 use image::RgbaImage;
 use teloxide::prelude::*;
-use teloxide::types::{CustomEmojiId, MessageOrigin, ThreadId};
+use teloxide::types::{CustomEmojiId, ThreadId};
 use tracing::{debug, warn};
 
 use crate::bot::commands::{QuoteFlagOutput, parse_quote_flags};
 use crate::bot::telegram::{
-    convert_message_entities, download_file_bytes, download_file_bytes_limited, extract_media_info,
-    extract_quote_entities, extract_special_card, is_forum_chat, resolve_role_badge,
-    send_ephemeral_html, send_png_document, send_png_photo, send_webp_sticker,
+    convert_message_entities, download_file_bytes, download_file_bytes_limited,
+    extract_forward_json, extract_media_info, extract_quote_entities, extract_special_card,
+    is_forum_chat, is_group_chat, resolve_role_badge, send_ephemeral_html, send_png_document,
+    send_png_photo, send_webp_sticker, send_webp_sticker_with_markup,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::archive::{self, ArchivedMessage, UserRow};
@@ -21,8 +23,8 @@ use crate::db::quotes;
 use crate::error::AppResult;
 use crate::features::stats::effective_reply_parent;
 use crate::render::assets::{
-    AVATAR_CACHE_MAX_EDGE, CEMOJI_CACHE_MAX_EDGE, CachedImageLookup,
-    decode_and_cap_rgba_with_metrics, decode_quote_attachment_with_metrics,
+    CEMOJI_CACHE_MAX_EDGE, CachedImageLookup, decode_and_cap_rgba_with_metrics,
+    decode_quote_attachment_with_metrics,
 };
 use crate::render::{
     PartialQuoteMode, QuoteBubbleInput, QuoteBubbleStyle, QuoteEntity, QuoteEntityKind,
@@ -292,20 +294,68 @@ pub async fn handle_quote_command(
         },
     };
 
-    render_and_send_quote(
+    let is_group = is_group_chat(&msg.chat);
+    let reply_target = if is_group { replied.id } else { msg.id };
+    let keep_fallback_text = !is_group
+        || state
+            .chat_settings()
+            .archive_texts_enabled(chat_id.0)
+            .await
+            .unwrap_or(true);
+    let stored_ctx = super::actions::StoredQuoteContext {
+        message_ids: archived_list.iter().map(|m| m.message_id).collect(),
+        fallback_bubbles: if keep_fallback_text {
+            bubbles
+                .iter()
+                .map(|b| super::actions::StoredFallbackBubble {
+                    sender_id: b.sender_id,
+                    sender_name: b.sender_name.clone(),
+                    text: b.text.clone(),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        include_reply: flags.include_reply,
+        include_media: flags.include_media,
+        text_only: flags.text_only,
+        smart_crop: flags.smart_crop,
+        show_role_badge: settings.show_role_badge,
+        show_topic_badge: settings.show_topic_badge,
+        style: flags.style.as_db().to_owned(),
+        backdrop: flags.backdrop.as_db().to_owned(),
+        sticker_emoji: settings.sticker_emoji.clone(),
+        is_group,
+    };
+
+    let sent_ok = render_and_send_quote(
         bot,
         state,
         chat_id,
         thread_id,
-        Some(msg.id),
+        Some(reply_target),
         bubbles,
         flags.style,
         output_format,
         settings.show_role_badge,
         settings.show_topic_badge,
         flags.smart_crop,
+        Some((&stored_ctx, Some(replied.id.0))),
     )
-    .await
+    .await?;
+
+    if sent_ok
+        && is_group
+        && state
+            .chat_settings()
+            .delete_trigger_commands(chat_id.0)
+            .await
+            .unwrap_or(false)
+    {
+        let _ = bot.delete_message(chat_id, msg.id).await;
+    }
+
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -321,7 +371,8 @@ pub(super) async fn render_and_send_quote(
     show_role_badge: bool,
     show_topic_badge: bool,
     smart_crop: bool,
-) -> AppResult<()> {
+    quote_ctx: Option<(&super::actions::StoredQuoteContext, Option<i32>)>,
+) -> AppResult<bool> {
     let twemoji_texts = collect_twemoji_texts(&bubbles);
     let twemoji_map = state
         .assets
@@ -360,7 +411,7 @@ pub(super) async fn render_and_send_quote(
             )
             .await
             .inspect_err(|err| state.metrics.record_app_error(err));
-            return Ok(());
+            return Ok(false);
         }
     };
 
@@ -388,18 +439,46 @@ pub(super) async fn render_and_send_quote(
             .await?;
         }
         QuoteOutputFormat::WebpSticker { .. } => {
-            send_webp_sticker(
-                bot,
-                &state.metrics,
-                chat_id,
-                thread_id,
-                reply_to,
-                rendered.bytes,
-            )
-            .await?;
+            if let Some((ctx, source_msg_id)) = quote_ctx {
+                let kb = if ctx.is_group {
+                    super::actions::group_quote_keyboard(0, false)
+                } else {
+                    super::actions::dm_quote_keyboard()
+                };
+                let sent = send_webp_sticker_with_markup(
+                    bot,
+                    &state.metrics,
+                    chat_id,
+                    thread_id,
+                    reply_to,
+                    rendered.bytes,
+                    Some(kb),
+                )
+                .await?;
+                super::actions::persist_and_schedule_quote_markup(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    sent.id,
+                    source_msg_id,
+                    ctx,
+                )
+                .await;
+            } else {
+                send_webp_sticker(
+                    bot,
+                    &state.metrics,
+                    chat_id,
+                    thread_id,
+                    reply_to,
+                    rendered.bytes,
+                )
+                .await?;
+            }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn collect_twemoji_texts(bubbles: &[QuoteBubbleInput]) -> Vec<&str> {
@@ -1013,51 +1092,6 @@ fn resolve_sender_identity_cached(
     (cid, name, None)
 }
 
-pub(crate) async fn fetch_user_avatar(
-    bot: &AppBot,
-    state: &AppState,
-    user_id: i64,
-) -> Option<Arc<RgbaImage>> {
-    let key = user_id.to_string();
-    match state
-        .assets
-        .lookup_cached_image("avatars", &key, Some(AVATAR_CACHE_MAX_EDGE))
-        .await
-    {
-        CachedImageLookup::Hit(img) => return Some(img),
-        CachedImageLookup::NegativeHit => return None,
-        CachedImageLookup::Miss => {}
-    }
-
-    let uid = u64::try_from(user_id).ok()?;
-    let Ok(photos) = bot
-        .get_user_profile_photos(UserId(uid))
-        .limit(1)
-        .await
-        .inspect_err(|err| state.metrics.record_telegram_error(err))
-    else {
-        return None;
-    };
-    let Some(sizes) = photos.photos.first() else {
-        // User has no profile photo: negative-cache in RAM so we skip repeated Telegram calls
-        state.assets.put_negative_ram("avatars", &key).await;
-        return None;
-    };
-    let Some(chosen) = sizes
-        .iter()
-        .find(|p| p.width >= 160)
-        .or_else(|| sizes.last())
-    else {
-        state.assets.put_negative_ram("avatars", &key).await;
-        return None;
-    };
-    let bytes = download_file_bytes(bot, &state.metrics, &chosen.file.id.0).await?;
-    state
-        .assets
-        .put_cached_raw_image("avatars", &key, bytes, Some(AVATAR_CACHE_MAX_EDGE))
-        .await
-}
-
 async fn fetch_custom_emojis_batch(
     bot: &AppBot,
     state: &AppState,
@@ -1190,64 +1224,6 @@ pub fn message_to_archived(msg: &Message) -> ArchivedMessage {
         is_topic_message: msg.is_topic_message,
         created_at: msg.date,
     }
-}
-
-pub fn extract_forward_json(msg: &Message) -> Option<serde_json::Value> {
-    let origin = msg.forward_origin()?;
-    let val = match origin {
-        MessageOrigin::User { sender_user, .. } => {
-            let name = match &sender_user.last_name {
-                Some(l) if !l.trim().is_empty() => format!("{} {}", sender_user.first_name, l),
-                _ => sender_user.first_name.clone(),
-            };
-            serde_json::json!({
-                "kind": "user",
-                "sender_id": sender_user.id.0 as i64,
-                "avatar_user_id": sender_user.id.0 as i64,
-                "sender_name": name,
-            })
-        }
-        MessageOrigin::HiddenUser {
-            sender_user_name, ..
-        } => {
-            serde_json::json!({
-                "kind": "hidden_user",
-                "sender_name": sender_user_name,
-            })
-        }
-        MessageOrigin::Chat {
-            sender_chat,
-            author_signature,
-            ..
-        } => {
-            let name = author_signature
-                .clone()
-                .or_else(|| sender_chat.title().map(str::to_owned))
-                .unwrap_or_else(|| "Чат".to_owned());
-            serde_json::json!({
-                "kind": "chat",
-                "sender_id": sender_chat.id.0,
-                "sender_name": name,
-            })
-        }
-        MessageOrigin::Channel {
-            chat,
-            author_signature,
-            ..
-        } => {
-            let name = chat
-                .title()
-                .map(str::to_owned)
-                .or_else(|| author_signature.clone())
-                .unwrap_or_else(|| "Канал".to_owned());
-            serde_json::json!({
-                "kind": "channel",
-                "sender_id": chat.id.0,
-                "sender_name": name,
-            })
-        }
-    };
-    Some(val)
 }
 
 fn media_placeholder_label(media_type: &str) -> &'static str {

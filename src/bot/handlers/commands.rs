@@ -1,54 +1,95 @@
 use std::sync::Arc;
+#[cfg(any(feature = "challenges", feature = "fun"))]
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+#[cfg(any(feature = "challenges", feature = "fun"))]
 use chrono::Utc;
+#[cfg(any(feature = "challenges", feature = "fun"))]
 use rand::RngExt;
+#[cfg(any(
+    feature = "challenges",
+    feature = "fun",
+    all(feature = "stats", feature = "renderer")
+))]
+use teloxide::payloads::AnswerCallbackQuerySetters;
+#[cfg(any(feature = "challenges", feature = "stats"))]
+use teloxide::payloads::EditMessageTextSetters;
 use teloxide::prelude::*;
+#[cfg(any(feature = "quotes", feature = "fun"))]
 use teloxide::types::ChatAction;
-use tracing::{Instrument, field, info_span, warn};
+#[cfg(any(feature = "challenges", feature = "stats"))]
+use teloxide::types::ParseMode;
+#[cfg(any(feature = "challenges", feature = "fun", feature = "stats"))]
+use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup};
+#[cfg(feature = "fun")]
+use tracing::warn;
+use tracing::{Instrument, field, info_span};
 
-use crate::bot::commands::{BotCommand, parse_batch_count};
+use crate::bot::commands::BotCommand;
 use crate::bot::cooldowns::{
     CooldownCommandAction, CooldownHit, CooldownNoticeAction, CooldownRejection,
     CooldownTargetUser, ReplyTargetKind, format_chat_cooldown_notice, format_cooldown_settings,
     parse_cooldown_args,
 };
-use crate::bot::modules::{self, HelpPage};
+use crate::bot::modules::{self, ChatModules, HelpPage};
+#[cfg(feature = "quotes")]
 use crate::bot::quote_handler::{
     handle_qsettings_command, handle_quote_command, handle_quote_delete, handle_quote_pack_command,
     handle_quote_position, handle_quote_save, handle_sticker_top_command,
 };
-use crate::bot::telegram::{
-    CollapseThresholds, EventNotice, is_chat_admin, is_group_chat, is_message_from_chat_admin,
-    send_chat_action,
-};
-use crate::bot::{AppBot, AppState, releases};
+#[cfg(feature = "fun")]
+use crate::bot::telegram::CollapseThresholds;
+#[cfg(feature = "challenges")]
+use crate::bot::telegram::EventNotice;
+#[cfg(any(feature = "quotes", feature = "fun"))]
+use crate::bot::telegram::send_chat_action;
+use crate::bot::telegram::{is_chat_admin, is_group_chat, is_message_from_chat_admin};
+use crate::bot::{AppBot, AppState, dm_settings, releases};
 use crate::config::{CommandCooldownOverride, MAX_CHAT_USER_COOLDOWN_OVERRIDES};
 use crate::db::archive;
 use crate::db::cooldowns as db_cooldowns;
+#[cfg(feature = "fun")]
 use crate::db::media_pool;
+#[cfg(feature = "challenges")]
 use crate::db::nofuck::{self, ChallengeStartOutcome, PardonOutcome};
+#[cfg(feature = "reputation")]
 use crate::db::rep;
-use crate::db::stats as db_stats;
+#[cfg(feature = "stats")]
+use crate::db::stats::{self as db_stats, StatsPeriod};
+#[cfg(feature = "challenges")]
 use crate::db::toxic;
 use crate::error::AppResult;
+#[cfg(feature = "fun")]
 use crate::features::jokes::{self, AiJokeOutcome, AnekRequest};
+#[cfg(feature = "reputation")]
 use crate::features::reputation::{
     RatingCommandsAction, format_leaderboard, format_triggers_message, parse_rating_commands_args,
 };
+#[cfg(feature = "stats")]
 use crate::features::stats::{
-    format_chat_stat, format_top_words, format_user_chat_me, format_user_dm_me,
+    format_chat_stat_for_period, format_chat_top_members, format_top_words,
+    format_top_words_for_period, format_user_chat_me, format_user_dm_me,
 };
-use crate::features::text::{escape_html, format_ru_duration, format_ru_duration_accusative};
+use crate::features::text::escape_html;
+#[cfg(feature = "challenges")]
+use crate::features::text::format_ru_duration;
+#[cfg(feature = "fun")]
+use crate::features::text::format_ru_duration_accusative;
+#[cfg(feature = "challenges")]
 use crate::features::toxic::format_nomination_outcome;
 use crate::observability::record_span_error;
 
-use super::{
-    get_cached_chat_cooldowns, get_cached_gif_enabled, get_cached_rep_triggers,
-    spawn_heavy_command, user_display_name,
-};
+use super::get_cached_chat_cooldowns;
+#[cfg(feature = "fun")]
+use super::get_cached_gif_enabled;
+#[cfg(feature = "reputation")]
+use super::get_cached_rep_triggers;
+#[cfg(any(feature = "stats", feature = "fun", feature = "quotes"))]
+use super::spawn_heavy_command;
+use super::user_display_name;
 
+#[cfg(feature = "fun")]
 const AI_UPSTREAM_ERROR_REPLIES: &[&str] = &[
     "ИИ решил устроить глобальный шатдаун, лишь бы не придумывать этот анекдот.",
     "Нейросеть увидела запрос и выдернула вилку из розетки. Попробуйте позже.",
@@ -63,7 +104,24 @@ pub(super) async fn dispatch_command(
     msg: &Message,
     cmd: BotCommand,
     args: &str,
+    modules: ChatModules,
 ) -> AppResult<()> {
+    let feature = cmd.feature_module();
+    if !feature.is_compiled() {
+        return Ok(());
+    }
+    if is_group_chat(&msg.chat) && !modules.is_enabled(feature) {
+        state.outbound.enqueue_ephemeral_html(
+            bot,
+            state,
+            msg.chat.id,
+            msg.thread_id,
+            Some(msg.id),
+            modules::disabled_module_message(feature),
+        );
+        return Ok(());
+    }
+
     let mut started = Some(Instant::now());
     state.metrics.record_command(&cmd);
     let span = info_span!(
@@ -74,7 +132,16 @@ pub(super) async fn dispatch_command(
         error.kind = field::Empty,
     );
     async {
-        let result = Box::pin(run_command(bot, state, msg, cmd, args, &mut started)).await;
+        let result = Box::pin(run_command(
+            bot,
+            state,
+            msg,
+            cmd,
+            args,
+            modules,
+            &mut started,
+        ))
+        .await;
         // The offloaded future owns the start time once it has been dispatched.
         if let Some(started) = started {
             state
@@ -96,17 +163,22 @@ async fn run_command(
     msg: &Message,
     cmd: BotCommand,
     args: &str,
+    modules: ChatModules,
     started: &mut Option<Instant>,
 ) -> AppResult<()> {
+    #[cfg(not(any(
+        feature = "stats",
+        feature = "quotes",
+        feature = "fun",
+        feature = "daily"
+    )))]
+    let _ = started;
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
     let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
 
     match cmd {
-        BotCommand::Start | BotCommand::About => {
-            if cmd == BotCommand::About && !acquire_command_cooldown(bot, state, msg, cmd).await? {
-                return Ok(());
-            }
+        BotCommand::Start => {
             if is_group {
                 let mut bot_is_admin = sqlx::query_scalar::<_, bool>(
                     "SELECT bot_is_admin FROM chats WHERE chat_id = $1",
@@ -125,12 +197,18 @@ async fn run_command(
                         .execute(state.db.pool())
                         .await;
                 }
+                let archive_texts = state
+                    .chat_settings()
+                    .archive_texts_enabled(chat_id.0)
+                    .await?;
                 let (text, markup) = modules::render_group_welcome(
                     chat_id.0,
                     bot_is_admin,
-                    env!("CARGO_PKG_VERSION"),
+                    archive_texts,
+                    &state.bot_username,
+                    modules,
                 );
-                state.outbound.enqueue_markup_html(
+                state.outbound.enqueue_welcome_html(
                     bot,
                     state,
                     chat_id,
@@ -139,27 +217,80 @@ async fn run_command(
                     text,
                     markup,
                 );
-            } else if cmd == BotCommand::Start && args.eq_ignore_ascii_case("me") {
-                return handle_me_command(bot, state, msg).await;
             } else {
+                if let Some(target_chat) = args
+                    .trim()
+                    .strip_prefix("cfg_")
+                    .and_then(|raw| raw.parse::<i64>().ok())
+                {
+                    return dm_settings::handle_dm_settings_entry(
+                        bot,
+                        state,
+                        msg,
+                        Some(target_chat),
+                    )
+                    .await;
+                }
+                #[cfg(feature = "stats")]
+                if args.eq_ignore_ascii_case("me") {
+                    return handle_me_command(bot, state, msg).await;
+                }
                 send_private_help(bot, state, msg);
             }
         }
-        BotCommand::Help | BotCommand::Commands | BotCommand::Service => {
+        BotCommand::Help | BotCommand::Settings => {
             let messages = &state.cfg.messages;
-            let (page, custom_text) = if cmd == BotCommand::Service {
-                (
-                    HelpPage::AdminHub,
-                    (!messages.uses_default_group_service()).then_some(&messages.group_service),
-                )
-            } else {
-                (
-                    HelpPage::from_arg(args).unwrap_or(HelpPage::Hub),
-                    (!messages.uses_default_group_help()).then_some(&messages.group_help),
-                )
-            };
+            if cmd == BotCommand::Settings {
+                if !is_group {
+                    return dm_settings::handle_dm_settings_entry(bot, state, msg, None).await;
+                }
+                if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
+                    state.outbound.enqueue_ephemeral_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        "Только для администраторов чата",
+                    );
+                    return Ok(());
+                }
+                if !acquire_command_cooldown(bot, state, msg, cmd).await? {
+                    return Ok(());
+                }
+                if !messages.uses_default_group_service() {
+                    state.outbound.enqueue_ephemeral_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        &messages.group_service,
+                    );
+                } else {
+                    let (text, markup) = dm_settings::group_settings_bridge(
+                        chat_id.0,
+                        thread_id,
+                        &state.bot_username,
+                    );
+                    state.outbound.enqueue_ephemeral_markup_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        text,
+                        markup,
+                    );
+                }
+                return Ok(());
+            }
+
+            let page = HelpPage::from_arg(args).unwrap_or(HelpPage::Hub);
+            let custom_text = (!messages.uses_default_group_help()).then_some(&messages.group_help);
             if is_group
-                && (cmd == BotCommand::Service || (custom_text.is_none() && page.requires_admin()))
+                && custom_text.is_none()
+                && page.requires_admin()
                 && !is_message_from_chat_admin(bot, &state.metrics, msg).await
             {
                 state.outbound.enqueue_ephemeral_html(
@@ -195,19 +326,29 @@ async fn run_command(
                         Some(msg.id),
                         owner,
                         page,
+                        modules,
                     );
                 }
-            } else if cmd != BotCommand::Service && messages.uses_default_private_help() {
-                send_private_help(bot, state, msg);
+            } else if messages.uses_default_private_help() {
+                modules::enqueue_help_page(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    0,
+                    page,
+                    ChatModules::all_compiled(),
+                );
             } else {
-                let text = if cmd == BotCommand::Service {
-                    &messages.private_service
-                } else {
-                    &messages.private_help
-                };
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    &messages.private_help,
+                );
             }
         }
         BotCommand::Cleanup => {
@@ -254,6 +395,7 @@ async fn run_command(
                 releases::changelog_reply(),
             );
         }
+        #[cfg(feature = "stats")]
         BotCommand::Stat => {
             if !is_group {
                 state.outbound.enqueue_html(
@@ -277,20 +419,23 @@ async fn run_command(
                 let summary =
                     db_stats::get_chat_stats_with_rank(state_c.db.pool(), chat_id.0, Some(rank))
                         .await?;
-                state_c.outbound.enqueue_html(
+                state_c.outbound.enqueue_markup_html(
                     &bot_c,
                     &state_c,
                     chat_id,
                     thread_id,
                     Some(msg_id),
-                    format_chat_stat(&summary),
+                    format_chat_stat_for_period(&summary, StatsPeriod::All),
+                    stat_keyboard(StatsPeriod::All, false),
                 );
                 Ok(())
             });
         }
+        #[cfg(feature = "stats")]
         BotCommand::Me => {
             handle_me_command(bot, state, msg).await?;
         }
+        #[cfg(feature = "stats")]
         BotCommand::Top => {
             if is_group {
                 if !acquire_command_cooldown(bot, state, msg, cmd).await? {
@@ -298,6 +443,7 @@ async fn run_command(
                 }
                 let words = db_stats::get_chat_top_words(state.db.pool(), chat_id.0, 20).await?;
                 let title = format!("Топ-20 слов чата {}", msg.chat.title().unwrap_or(""));
+                let html = format_top_words_for_period(&title, StatsPeriod::All, &words, true);
                 if words.is_empty() {
                     state.outbound.enqueue_ephemeral_html(
                         bot,
@@ -305,16 +451,17 @@ async fn run_command(
                         chat_id,
                         thread_id,
                         Some(msg.id),
-                        format_top_words(&title, &words),
+                        html,
                     );
                 } else {
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_markup_html(
                         bot,
                         state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
-                        format_top_words(&title, &words),
+                        html,
+                        top_words_keyboard(StatsPeriod::All),
                     );
                 }
             } else if let Some(user) = msg.from.as_ref() {
@@ -333,6 +480,7 @@ async fn run_command(
                 );
             }
         }
+        #[cfg(feature = "challenges")]
         BotCommand::Toxic => {
             if !is_group {
                 state.outbound.enqueue_html(
@@ -357,26 +505,58 @@ async fn run_command(
                 return handle_toxic_nomination(bot, state, msg, actor, target).await;
             }
             let curr = toxic::get_toxic_state(state.db.pool(), chat_id.0).await?;
-            let holder = curr.and_then(|s| s.current_user_id);
+            let holder = curr.as_ref().and_then(|s| s.current_user_id);
+            let assigned_at = curr.as_ref().and_then(|s| s.assigned_at);
             state.toxic_holders.insert(chat_id.0, holder);
-            let reply = match holder {
+            let mut reply = match holder {
                 Some(uid) => {
                     let mention = match archive::get_user(state.db.pool(), uid).await? {
                         Some(u) => u.safe_display_name(),
                         None => format!("id:{uid}"),
                     };
-                    format!("Токсик чата: {} 🙊", escape_html(&mention))
+                    let held = assigned_at
+                        .map(|at| {
+                            let secs = (Utc::now() - at).num_seconds().max(0);
+                            format!(" (держит уже {})", format_ru_duration(secs))
+                        })
+                        .unwrap_or_default();
+                    format!("Токсик чата: <b>{}</b> 🙊{held}", escape_html(&mention))
                 }
                 None => {
-                    "Сейчас в чате нет токсика 😇\nОтветьте на сообщение словом «Токсик», чтобы назначить первого."
+                    "Сейчас в чате нет токсика 😇\nОтветьте словом «Токсик» или командой /toxic на сообщение участника, чтобы вручить корону."
                         .to_owned()
                 }
             };
+            let hof = toxic::get_toxic_hall_of_fame(state.db.pool(), chat_id.0, 5).await?;
+            if !hof.is_empty() {
+                reply.push_str("\n\n<b>🏆 Зал славы токсиков</b>");
+                for (idx, entry) in hof.iter().enumerate() {
+                    let mut extra = Vec::new();
+                    if entry.steals > 0 {
+                        extra.push(format!("краж: {}", entry.steals));
+                    }
+                    if entry.backfires > 0 {
+                        extra.push(format!("обраток: {}", entry.backfires));
+                    }
+                    let extra_str = if extra.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", extra.join(", "))
+                    };
+                    reply.push_str(&format!(
+                        "\n{}. {} · корон: {}{extra_str}",
+                        idx + 1,
+                        escape_html(&entry.display_name()),
+                        entry.times_crowned,
+                    ));
+                }
+            }
             state
                 .outbound
                 .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
         }
-        BotCommand::NofuckChallenge => {
+        #[cfg(feature = "challenges")]
+        BotCommand::Nomat => {
             if !is_group {
                 state.outbound.enqueue_html(
                     bot,
@@ -399,8 +579,7 @@ async fn run_command(
             let outcome = nofuck::start_or_status(state.db.pool(), chat_id.0, uid, now).await?;
             state.active_nofuck.insert((chat_id.0, uid));
             let board = nofuck::get_leaderboard(state.db.pool(), chat_id.0, 15).await?;
-
-            let mut text = match outcome {
+            let header = match outcome {
                 ChallengeStartOutcome::Started { best_secs, .. } => {
                     if best_secs > 0 {
                         format!(
@@ -426,28 +605,22 @@ async fn run_command(
                     )
                 }
             };
-
-            if !board.is_empty() {
-                text.push_str("\n\n<b>Без мата 👮‍♂️</b>\n");
-                for (i, entry) in board.iter().enumerate() {
-                    let dur = format_ru_duration(entry.effective_best_secs(now));
-                    let marker = if entry.active { "🟢" } else { "⚪" };
-                    text.push_str(&format!(
-                        "{}. {marker} {} : {} ({})\n",
-                        i + 1,
-                        escape_html(&entry.display_name()),
-                        dur,
-                        entry.attempts
-                    ));
-                }
-            }
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+            let text = render_nomat_board(Some(&header), &board, now);
+            state.outbound.enqueue_markup_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                text,
+                nomat_keyboard(),
+            );
         }
-        BotCommand::NofuckPardon => {
+        #[cfg(feature = "challenges")]
+        BotCommand::Pardon => {
             handle_nofuck_pardon_command(bot, state, msg, args).await?;
         }
+        #[cfg(feature = "reputation")]
         BotCommand::Rating => {
             if !is_group {
                 state.outbound.enqueue_html(
@@ -485,8 +658,17 @@ async fn run_command(
                 );
             }
         }
+        #[cfg(feature = "reputation")]
         BotCommand::RatingSwitch => {
             if !is_group {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    "Команда /rating_switch работает только в группах.",
+                );
                 return Ok(());
             }
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
@@ -516,8 +698,17 @@ async fn run_command(
                 reply,
             );
         }
+        #[cfg(feature = "challenges")]
         BotCommand::NofuckHardcore => {
             if !is_group {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    "Команда /nofuck_hardcore работает только в группах.",
+                );
                 return Ok(());
             }
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
@@ -546,8 +737,17 @@ async fn run_command(
                 reply,
             );
         }
+        #[cfg(feature = "reputation")]
         BotCommand::RatingCommands => {
             if !is_group {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    "Команда /rating_commands работает только в группах.",
+                );
                 return Ok(());
             }
             let action = parse_rating_commands_args(args);
@@ -646,6 +846,7 @@ async fn run_command(
                 }
             }
         }
+        #[cfg(feature = "fun")]
         BotCommand::Anek => {
             let request = jokes::parse_anek_request(args);
             if request == AnekRequest::QueryTooLong {
@@ -687,37 +888,51 @@ async fn run_command(
                 .await;
                 let reply = match result {
                     Ok(Some(joke)) => {
-                        state_c.outbound.enqueue_collapsible_html(
+                        state_c.outbound.enqueue_collapsible_markup_html(
                             &bot_c,
                             &state_c,
                             chat_id,
                             thread_id,
                             Some(msg_id),
                             jokes::format_anekdot_html(&joke),
+                            anek_more_keyboard(),
                             Some("Анекдот:"),
                             collapse_thresholds(&state_c),
                         );
                         return Ok(());
                     }
-                    Ok(None) if is_search => "По этой теме анекдотов не нашлось.",
-                    Ok(None) => "Не удалось загрузить анекдот. Попробуйте чуть позже.",
+                    Ok(None) if is_search => (
+                        "По этой теме анекдотов не нашлось. Попробуйте другое слово или нажмите кнопку ниже для случайного.",
+                        "🎲 Случайный анекдот",
+                    ),
+                    Ok(None) => (
+                        "Не удалось загрузить анекдот. Попробуйте чуть позже.",
+                        "🔄 Повторить",
+                    ),
                     Err(err) => {
                         record_span_error(&err);
                         warn!(error_kind = err.kind_str(), "failed to get anekdot");
-                        "Не удалось загрузить анекдот. Попробуйте чуть позже."
+                        (
+                            "Не удалось загрузить анекдот. Попробуйте чуть позже.",
+                            "🔄 Повторить",
+                        )
                     }
                 };
-                state_c.outbound.enqueue_ephemeral_html(
+                state_c.outbound.enqueue_ephemeral_markup_html(
                     &bot_c,
                     &state_c,
                     chat_id,
                     thread_id,
                     Some(msg_id),
-                    reply,
+                    reply.0,
+                    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                        reply.1, "md:a:r",
+                    )]]),
                 );
                 Ok(())
             });
         }
+        #[cfg(feature = "fun")]
         BotCommand::AiAnek => {
             let uid = msg
                 .from
@@ -900,8 +1115,17 @@ async fn run_command(
                 Ok(())
             });
         }
-        BotCommand::Gif | BotCommand::Gfi => {
+        #[cfg(feature = "fun")]
+        BotCommand::Gif => {
             if !is_group {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    "Команда /gif работает только в группах.",
+                );
                 return Ok(());
             }
             if !get_cached_gif_enabled(state, chat_id.0).await? {
@@ -911,54 +1135,41 @@ async fn run_command(
                     chat_id,
                     thread_id,
                     Some(msg.id),
-                    "Гифки отключены в этом чате.",
+                    "Гифки отключены в этом чате. Администратор может включить их через /gif_off или /settings.",
                 );
                 return Ok(());
             }
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
             }
-            let approved_only = matches!(cmd, BotCommand::Gif);
-            let count = parse_batch_count(args);
+            let (approved_only, count) = parse_gif_args(args);
             let bot_c = bot.clone();
             let state_c = state.clone();
             let msg_id = msg.id;
             spawn_heavy_command(state, cmd, chat_id.0, msg_id.0, started, async move {
-                let pool_scope = (!state_c.cfg.storage.is_global_gif_pool()).then_some(chat_id.0);
-                let items =
-                    media_pool::fetch_gifs(state_c.db.pool(), pool_scope, approved_only, count)
-                        .await?;
-                if items.is_empty() {
-                    let empty_msg = if approved_only {
-                        "Одобренных гифок пока нет. Используйте /gfi и оцените понравившиеся ответом «+»."
-                    } else {
-                        "Гифок для голосования пока нет. Отправьте пару GIF в чат, чтобы пополнить пул."
-                    };
-                    state_c.outbound.enqueue_ephemeral_html(
-                        &bot_c,
-                        &state_c,
-                        chat_id,
-                        thread_id,
-                        Some(msg_id),
-                        empty_msg,
-                    );
-                    return Ok(());
-                }
-                let batch = items.into_iter().map(|i| (i.id, i.file_id)).collect();
-                state_c.outbound.enqueue_media_batch(
+                dispatch_gif_fetch(
                     &bot_c,
                     &state_c,
                     chat_id,
                     thread_id,
                     Some(msg_id),
-                    true,
-                    batch,
-                );
-                Ok(())
+                    approved_only,
+                    count,
+                )
+                .await
             });
         }
+        #[cfg(feature = "fun")]
         BotCommand::GifOff => {
             if !is_group {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    "Команда /gif_off работает только в группах.",
+                );
                 return Ok(());
             }
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
@@ -988,42 +1199,40 @@ async fn run_command(
                 reply,
             );
         }
-        BotCommand::Sfi | BotCommand::Sif => {
+        #[cfg(feature = "fun")]
+        BotCommand::Sticker => {
             if !is_group {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    "Команда /sticker работает только в группах.",
+                );
                 return Ok(());
             }
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
             }
-            let frequent = matches!(cmd, BotCommand::Sif);
-            let count = parse_batch_count(args);
+            let (frequent, count) = parse_sticker_args(args);
             let bot_c = bot.clone();
             let state_c = state.clone();
             let msg_id = msg.id;
             spawn_heavy_command(state, cmd, chat_id.0, msg_id.0, started, async move {
-                let pool_scope =
-                    (!state_c.cfg.storage.is_global_sticker_pool()).then_some(chat_id.0);
-                let items =
-                    media_pool::fetch_stickers(state_c.db.pool(), pool_scope, frequent, count)
-                        .await?;
-                if items.is_empty() {
-                    state_c.outbound.enqueue_ephemeral_html(
-                        &bot_c,
-                        &state_c,
-                        chat_id,
-                        thread_id,
-                        Some(msg_id),
-                        "Подходящих стикеров пока нет. Отправляйте стикеры в чат, чтобы пополнить пул.",
-                    );
-                    return Ok(());
-                }
-                let batch = items.into_iter().map(|i| (i.id, i.file_id)).collect();
-                state_c
-                    .outbound
-                    .enqueue_media_batch(&bot_c, &state_c, chat_id, thread_id, None, false, batch);
-                Ok(())
+                dispatch_sticker_fetch(
+                    &bot_c,
+                    &state_c,
+                    chat_id,
+                    thread_id,
+                    Some(msg_id),
+                    frequent,
+                    count,
+                )
+                .await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::Quote => {
             let has_real_reply = msg
                 .reply_to_message()
@@ -1050,6 +1259,7 @@ async fn run_command(
                 handle_quote_command(&bot_c, &state_c, &msg_c, &args_c).await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::QuoteSave => {
             let bot_c = bot.clone();
             let state_c = state.clone();
@@ -1069,6 +1279,7 @@ async fn run_command(
                 handle_quote_save(&bot_c, &state_c, &msg_c, &args_c).await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::QuoteDelete => {
             let bot_c = bot.clone();
             let state_c = state.clone();
@@ -1077,6 +1288,7 @@ async fn run_command(
                 handle_quote_delete(&bot_c, &state_c, &msg_c).await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::QuotePack => {
             let bot_c = bot.clone();
             let state_c = state.clone();
@@ -1086,6 +1298,7 @@ async fn run_command(
                 handle_quote_pack_command(&bot_c, &state_c, &msg_c, &args_c).await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::QuotePosition => {
             let bot_c = bot.clone();
             let state_c = state.clone();
@@ -1095,6 +1308,7 @@ async fn run_command(
                 handle_quote_position(&bot_c, &state_c, &msg_c, &args_c).await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::QuoteTop => {
             if is_group && !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
@@ -1107,6 +1321,7 @@ async fn run_command(
                 handle_sticker_top_command(&bot_c, &state_c, &msg_c, &args_c).await
             });
         }
+        #[cfg(feature = "quotes")]
         BotCommand::QuoteSettings => {
             let bot_c = bot.clone();
             let state_c = state.clone();
@@ -1124,6 +1339,7 @@ async fn run_command(
         BotCommand::ForgetMe => {
             handle_forget_me_command(bot, state, msg).await?;
         }
+        #[cfg(feature = "daily")]
         BotCommand::Pidor => {
             super::daily_games::handle_daily_roll_command(
                 bot,
@@ -1135,6 +1351,7 @@ async fn run_command(
             )
             .await?;
         }
+        #[cfg(feature = "daily")]
         BotCommand::Human => {
             super::daily_games::handle_daily_roll_command(
                 bot,
@@ -1146,37 +1363,47 @@ async fn run_command(
             )
             .await?;
         }
+        #[cfg(feature = "daily")]
         BotCommand::Reg => {
             super::daily_games::handle_reg_command(bot, state, msg).await?;
         }
+        #[cfg(feature = "daily")]
         BotCommand::Unreg => {
             super::daily_games::handle_unreg_command(bot, state, msg).await?;
         }
-        BotCommand::PidorStats => {
-            super::daily_games::handle_daily_stats_command(
-                bot,
-                state,
-                msg,
-                cmd,
-                crate::features::daily_games::DailyGameKind::Pidor,
-                args,
-            )
-            .await?;
+        #[cfg(feature = "daily")]
+        BotCommand::DayStats => {
+            let mut parts = args.split_whitespace();
+            let (kind, rest_args) = match parts.next().map(str::to_ascii_lowercase).as_deref() {
+                Some("pidor" | "пидор") => (
+                    crate::features::daily_games::DailyGameKind::Pidor,
+                    parts.collect::<Vec<_>>().join(" "),
+                ),
+                Some("human" | "человек") => (
+                    crate::features::daily_games::DailyGameKind::Human,
+                    parts.collect::<Vec<_>>().join(" "),
+                ),
+                _ => (
+                    crate::features::daily_games::DailyGameKind::Human,
+                    args.to_owned(),
+                ),
+            };
+            super::daily_games::handle_daily_stats_command(bot, state, msg, cmd, kind, &rest_args)
+                .await?;
         }
-        BotCommand::HumanStats => {
-            super::daily_games::handle_daily_stats_command(
-                bot,
-                state,
-                msg,
-                cmd,
-                crate::features::daily_games::DailyGameKind::Human,
-                args,
-            )
-            .await?;
-        }
+        #[cfg(feature = "daily")]
         BotCommand::DaySettings => {
             super::daily_games::handle_day_settings_command(bot, state, msg, args).await?;
         }
+        #[cfg(not(all(
+            feature = "stats",
+            feature = "reputation",
+            feature = "quotes",
+            feature = "daily",
+            feature = "challenges",
+            feature = "fun"
+        )))]
+        _ => unreachable!("command feature checked before dispatch"),
     }
 
     Ok(())
@@ -1190,7 +1417,7 @@ fn send_private_help(bot: &AppBot, state: &AppState, msg: &Message) {
         msg.thread_id,
         Some(msg.id),
         state.cfg.messages.private_help.as_str(),
-        modules::private_help_keyboard(),
+        modules::private_help_keyboard(&state.bot_username),
     );
 }
 
@@ -1319,11 +1546,12 @@ async fn handle_cooldown_rejection(
         let configured_delay = state.cfg.cooldowns.notice_delete_secs;
         if configured_delay > 0 {
             let delay_secs = configured_delay.min(remaining_secs.max(2));
-            state.outbound.enqueue_auto_delete_html(
+            state.outbound.enqueue_auto_delete_html_with_trigger(
                 bot,
                 state,
                 chat_id,
                 thread_id,
+                Some(msg.id),
                 reply,
                 Duration::from_secs(delay_secs),
             );
@@ -1583,6 +1811,7 @@ async fn handle_cooldown_command(
     Ok(())
 }
 
+#[cfg(feature = "challenges")]
 async fn handle_nofuck_pardon_command(
     bot: &AppBot,
     state: &AppState,
@@ -1598,7 +1827,7 @@ async fn handle_nofuck_pardon_command(
             chat_id,
             None,
             Some(msg.id),
-            "Команда /nofuck_pardon работает только в группах.",
+            "Команда /pardon работает только в группах.",
         );
         return Ok(());
     }
@@ -1643,7 +1872,7 @@ async fn handle_nofuck_pardon_command(
             chat_id,
             thread_id,
             Some(msg.id),
-            "Ответьте командой <code>/nofuck_pardon</code> на сообщение участника или укажите <code>/nofuck_pardon @ник</code>, чтобы отменить последний ложный сброс вызова «Без мата».",
+            "Ответьте командой <code>/pardon</code> на сообщение участника или укажите <code>/pardon @ник</code>, чтобы отменить последний ложный сброс вызова «Без мата».",
         );
         return Ok(());
     };
@@ -1757,6 +1986,11 @@ async fn handle_privacy_command(
         } else {
             "Автоочистка текстов по сроку не включена.".to_owned()
         };
+        let gif_scope = if state.cfg.storage.is_global_gif_pool() {
+            "общий для сервера (стикеры хранятся отдельно по чатам)"
+        } else {
+            "отдельно по чатам"
+        };
         state.outbound.enqueue_html(
             bot,
             state,
@@ -1766,8 +2000,9 @@ async fn handle_privacy_command(
             format!(
                 "🔒 <b>Приватность данных</b>\n\n\
                  Бот хранит счетчики активности, словарь, репутацию и (если включено в группе) архив текстов сообщений для цитат и пересчета статистики.\n\
+                 • GIF-пул: <b>{gif_scope}</b>\n\
                  {retention}\n\n\
-                 В любой группе вы можете выполнить /forget_me, чтобы удалить свои сохраненные тексты сообщений в этой группе. Администраторы группы управляют режимом архива через /privacy."
+                 Выполните /forget_me в ЛС или в группе, чтобы удалить свои сохраненные тексты сообщений. Администраторы управляют режимом архива через /settings или /privacy."
             ),
         );
         return Ok(());
@@ -1794,6 +2029,11 @@ async fn handle_privacy_command(
         } else {
             "бессрочно".to_owned()
         };
+        let gif_scope = if state.cfg.storage.is_global_gif_pool() {
+            "общий для сервера (стикеры хранятся отдельно по чатам)"
+        } else {
+            "отдельно по чатам"
+        };
         state.outbound.enqueue_ephemeral_html(
             bot,
             state,
@@ -1804,7 +2044,8 @@ async fn handle_privacy_command(
                 "🔒 <b>Приватность этого чата</b>\n\n\
                  • Архив текстов: <b>{archive_status}</b>\n\
                  • Очистка при выходе бота: <b>{leave_status}</b>\n\
-                 • Хранение текстов: <b>{retention}</b>\n\n\
+                 • Хранение текстов: <b>{retention}</b>\n\
+                 • GIF-пул: <b>{gif_scope}</b>\n\n\
                  <b>Команды для участников:</b>\n\
                  <code>/forget_me</code> удалить свои сохраненные тексты в этом чате\n\n\
                  <b>Команды для администраторов:</b>\n\
@@ -1921,15 +2162,7 @@ async fn handle_forget_me_command(bot: &AppBot, state: &AppState, msg: &Message)
         return Ok(());
     };
     if !is_group_chat(&msg.chat) {
-        state.outbound.enqueue_html(
-            bot,
-            state,
-            chat_id,
-            None,
-            Some(msg.id),
-            "Выполните /forget_me внутри группы, чтобы удалить свои сохраненные тексты сообщений именно в ней.",
-        );
-        return Ok(());
+        return dm_settings::handle_dm_forget_me_entry(bot, state, msg).await;
     }
     if !acquire_command_cooldown(bot, state, msg, BotCommand::ForgetMe).await? {
         return Ok(());
@@ -1951,6 +2184,7 @@ async fn handle_forget_me_command(bot: &AppBot, state: &AppState, msg: &Message)
     Ok(())
 }
 
+#[cfg(feature = "stats")]
 async fn resolve_chat_activity_rank(state: &AppState, chat_id: i64) -> AppResult<i64> {
     state.analytics().chat_activity_rank(chat_id).await
 }
@@ -2007,6 +2241,7 @@ async fn load_cooldown_user_labels(
         .collect())
 }
 
+#[cfg(feature = "stats")]
 async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> AppResult<()> {
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
@@ -2021,9 +2256,24 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
             Some(stat) => {
                 let html =
                     format_user_chat_me(&user_display_name(user), &stat, &state.bot_username);
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), html);
+                #[cfg(feature = "renderer")]
+                {
+                    state.outbound.enqueue_markup_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        html,
+                        me_card_keyboard(chat_id.0, user.id.0 as i64),
+                    );
+                }
+                #[cfg(not(feature = "renderer"))]
+                {
+                    state
+                        .outbound
+                        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), html);
+                }
             }
             None => {
                 state.outbound.enqueue_ephemeral_html(
@@ -2039,13 +2289,35 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
     } else {
         let stat = db_stats::get_user_global_stats(state.db.pool(), user.id.0 as i64).await?;
         let html = format_user_dm_me(&user_display_name(user), &stat);
-        state
-            .outbound
-            .enqueue_html(bot, state, chat_id, None, Some(msg.id), html);
+        #[cfg(feature = "renderer")]
+        {
+            if stat.total_messages > 0 {
+                state.outbound.enqueue_markup_html(
+                    bot,
+                    state,
+                    chat_id,
+                    None,
+                    Some(msg.id),
+                    html,
+                    me_card_keyboard(0, user.id.0 as i64),
+                );
+            } else {
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, None, Some(msg.id), html);
+            }
+        }
+        #[cfg(not(feature = "renderer"))]
+        {
+            state
+                .outbound
+                .enqueue_html(bot, state, chat_id, None, Some(msg.id), html);
+        }
     }
     Ok(())
 }
 
+#[cfg(feature = "fun")]
 fn collapse_thresholds(state: &AppState) -> CollapseThresholds {
     CollapseThresholds {
         max_chars: state.cfg.telegram.collapse_max_chars,
@@ -2053,6 +2325,7 @@ fn collapse_thresholds(state: &AppState) -> CollapseThresholds {
     }
 }
 
+#[cfg(feature = "challenges")]
 pub(super) async fn handle_toxic_nomination(
     bot: &AppBot,
     state: &AppState,
@@ -2129,5 +2402,873 @@ pub(super) async fn handle_toxic_nomination(
         kind,
         reply,
     );
+    Ok(())
+}
+
+#[cfg(feature = "fun")]
+fn anek_more_keyboard() -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "🎲 Еще",
+        "md:a:r",
+    )]])
+}
+
+#[cfg(feature = "fun")]
+fn parse_gif_args(args: &str) -> (bool, i64) {
+    let mut approved_only = true;
+    let mut count = 1i64;
+    for tok in args.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        if matches!(lower.as_str(), "new" | "vote" | "новые") {
+            approved_only = false;
+        } else if let Ok(n) = lower.parse::<i64>() {
+            count = n.clamp(1, 12);
+        }
+    }
+    (approved_only, count)
+}
+
+#[cfg(feature = "fun")]
+fn parse_sticker_args(args: &str) -> (bool, i64) {
+    let mut frequent = false;
+    let mut count = 1i64;
+    for tok in args.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        if matches!(lower.as_str(), "top" | "freq" | "частые") {
+            frequent = true;
+        } else if let Ok(n) = lower.parse::<i64>() {
+            count = n.clamp(1, 12);
+        }
+    }
+    (frequent, count)
+}
+
+#[cfg(feature = "fun")]
+async fn dispatch_gif_fetch(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<teloxide::types::ThreadId>,
+    reply_to: Option<teloxide::types::MessageId>,
+    approved_only: bool,
+    count: i64,
+) -> AppResult<()> {
+    let pool_scope = (!state.cfg.storage.is_global_gif_pool()).then_some(chat_id.0);
+    let items = media_pool::fetch_gifs(state.db.pool(), pool_scope, approved_only, count).await?;
+    if items.is_empty() {
+        let (empty_msg, btn_label, btn_cb) = if approved_only {
+            (
+                "Одобренных гифок пока нет. Нажмите «Новые», чтобы оценить гифки из очереди, или отправьте пару GIF в чат.",
+                "🗳 Новые на оценку",
+                "md:g:n",
+            )
+        } else {
+            (
+                "Новых гифок на оценку пока нет: все уже оценены или пул пуст. Отправьте любую GIF в чат, чтобы пополнить очередь.",
+                "🎲 Показать одобренные",
+                "md:g:a",
+            )
+        };
+        state.outbound.enqueue_ephemeral_markup_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            reply_to,
+            empty_msg,
+            InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                btn_label, btn_cb,
+            )]]),
+        );
+        return Ok(());
+    }
+    let batch = items.into_iter().map(|i| (i.id, i.file_id)).collect();
+    state
+        .outbound
+        .enqueue_media_batch(bot, state, chat_id, thread_id, reply_to, true, batch);
+    Ok(())
+}
+
+#[cfg(feature = "fun")]
+async fn dispatch_sticker_fetch(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<teloxide::types::ThreadId>,
+    reply_to: Option<teloxide::types::MessageId>,
+    frequent: bool,
+    count: i64,
+) -> AppResult<()> {
+    let pool_scope = (!state.cfg.storage.is_global_sticker_pool()).then_some(chat_id.0);
+    let items = media_pool::fetch_stickers(state.db.pool(), pool_scope, frequent, count).await?;
+    if items.is_empty() {
+        if frequent {
+            state.outbound.enqueue_ephemeral_markup_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                reply_to,
+                "Частых стикеров в этом чате пока не накопилось. Отправляйте любимые стикеры в чат или нажмите «Случайный».",
+                InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                    "🎲 Случайный стикер",
+                    "md:s:r",
+                )]]),
+            );
+        } else {
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                reply_to,
+                "Стикеров в пуле этого чата пока нет. Отправляйте стикеры в чат, чтобы пополнить пул.",
+            );
+        }
+        return Ok(());
+    }
+    let batch = items.into_iter().map(|i| (i.id, i.file_id)).collect();
+    state
+        .outbound
+        .enqueue_media_batch(bot, state, chat_id, thread_id, None, false, batch);
+    Ok(())
+}
+
+#[cfg(feature = "fun")]
+pub(super) async fn handle_media_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let data = q.data.as_deref().unwrap_or("");
+    let Some(msg) = q.regular_message() else {
+        bot.answer_callback_query(q.id.clone()).await?;
+        return Ok(());
+    };
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    let is_group = is_group_chat(&msg.chat);
+
+    if is_group
+        && !state
+            .chat_settings()
+            .chat_modules(chat_id.0)
+            .await?
+            .is_enabled(modules::FeatureModule::Fun)
+    {
+        let _ = bot
+            .answer_callback_query(q.id.clone())
+            .text("Модуль «Анекдоты и мемы» отключен в этом чате.")
+            .show_alert(true)
+            .await;
+        return Ok(());
+    }
+
+    match data {
+        "md:v:1" | "md:v:-1" => {
+            if !is_group {
+                let _ = bot.answer_callback_query(q.id.clone()).await;
+                return Ok(());
+            }
+            let vote = if data == "md:v:1" { 1i16 } else { -1i16 };
+            if let Some(outcome) = media_pool::vote_on_sent_media(
+                state.db.pool(),
+                chat_id.0,
+                msg.id.0,
+                q.from.id.0 as i64,
+                vote,
+                state.cfg.storage.gif_approval_score,
+            )
+            .await?
+            {
+                if vote > 0 {
+                    state.gif_cleanup.keep(chat_id, msg.id);
+                }
+                let label = match outcome.new_status.as_str() {
+                    "approved" => "Одобрена",
+                    "banned" => "Скрыта",
+                    _ => "На голосовании",
+                };
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text(format!("Гифка: {label} (рейтинг: {})", outcome.score))
+                    .await;
+            } else {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("Эта гифка уже не в очереди голосования.")
+                    .await;
+            }
+            return Ok(());
+        }
+        "md:g:a" | "md:g:n" => {
+            if !is_group {
+                let _ = bot.answer_callback_query(q.id.clone()).await;
+                return Ok(());
+            }
+            if !get_cached_gif_enabled(state, chat_id.0).await? {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("Гифки отключены в этом чате.")
+                    .show_alert(true)
+                    .await;
+                return Ok(());
+            }
+            let uid = q.from.id.0 as i64;
+            let chat_cd = get_cached_chat_cooldowns(state, chat_id.0).await?;
+            if let Err(rej) = state.command_cooldowns.check_and_record(
+                &state.cfg.cooldowns,
+                Some(&chat_cd),
+                chat_id.0,
+                uid,
+                BotCommand::Gif,
+            ) {
+                let secs = match rej.hit {
+                    CooldownHit::User { remaining_secs }
+                    | CooldownHit::Global { remaining_secs } => remaining_secs,
+                };
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text(format!("Подождите {secs} сек."))
+                    .await;
+                return Ok(());
+            }
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let approved_only = data == "md:g:a";
+            let bot_c = bot.clone();
+            let state_c = state.clone();
+            state.command_tasks.spawn(async move {
+                let _ = dispatch_gif_fetch(
+                    &bot_c,
+                    &state_c,
+                    chat_id,
+                    thread_id,
+                    None,
+                    approved_only,
+                    1,
+                )
+                .await;
+            });
+            return Ok(());
+        }
+        "md:s:r" | "md:s:f" => {
+            if !is_group {
+                let _ = bot.answer_callback_query(q.id.clone()).await;
+                return Ok(());
+            }
+            let uid = q.from.id.0 as i64;
+            let chat_cd = get_cached_chat_cooldowns(state, chat_id.0).await?;
+            if let Err(rej) = state.command_cooldowns.check_and_record(
+                &state.cfg.cooldowns,
+                Some(&chat_cd),
+                chat_id.0,
+                uid,
+                BotCommand::Sticker,
+            ) {
+                let secs = match rej.hit {
+                    CooldownHit::User { remaining_secs }
+                    | CooldownHit::Global { remaining_secs } => remaining_secs,
+                };
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text(format!("Подождите {secs} сек."))
+                    .await;
+                return Ok(());
+            }
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let frequent = data == "md:s:f";
+            let bot_c = bot.clone();
+            let state_c = state.clone();
+            state.command_tasks.spawn(async move {
+                let _ =
+                    dispatch_sticker_fetch(&bot_c, &state_c, chat_id, thread_id, None, frequent, 1)
+                        .await;
+            });
+            return Ok(());
+        }
+        "md:a:r" => {
+            let uid = q.from.id.0 as i64;
+            let chat_cd = if is_group {
+                Some(get_cached_chat_cooldowns(state, chat_id.0).await?)
+            } else {
+                None
+            };
+            if let Err(rej) = state.command_cooldowns.check_and_record(
+                &state.cfg.cooldowns,
+                chat_cd.as_deref(),
+                chat_id.0,
+                uid,
+                BotCommand::Anek,
+            ) {
+                let secs = match rej.hit {
+                    CooldownHit::User { remaining_secs }
+                    | CooldownHit::Global { remaining_secs } => remaining_secs,
+                };
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text(format!("Подождите {secs} сек."))
+                    .await;
+                return Ok(());
+            }
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            let bot_c = bot.clone();
+            let state_c = state.clone();
+            state.command_tasks.spawn(async move {
+                let result = jokes::get_anekdot(
+                    state_c.db.pool(),
+                    &state_c.http,
+                    &state_c.metrics,
+                    &state_c.tasks,
+                    &state_c.anek_searches,
+                    &state_c.anekdot_base_url,
+                    AnekRequest::Category(jokes::AnekCategory::Random),
+                )
+                .await;
+                match result {
+                    Ok(Some(joke)) => {
+                        state_c.outbound.enqueue_collapsible_markup_html(
+                            &bot_c,
+                            &state_c,
+                            chat_id,
+                            thread_id,
+                            None,
+                            jokes::format_anekdot_html(&joke),
+                            anek_more_keyboard(),
+                            Some("Анекдот:"),
+                            collapse_thresholds(&state_c),
+                        );
+                    }
+                    _ => {
+                        state_c.outbound.enqueue_ephemeral_markup_html(
+                            &bot_c,
+                            &state_c,
+                            chat_id,
+                            thread_id,
+                            None,
+                            "Не удалось загрузить анекдот. Попробуйте чуть позже.",
+                            InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+                                "🔄 Повторить",
+                                "md:a:r",
+                            )]]),
+                        );
+                    }
+                }
+            });
+            return Ok(());
+        }
+        _ => {}
+    }
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    Ok(())
+}
+
+#[cfg(feature = "challenges")]
+fn nomat_keyboard() -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![
+        InlineKeyboardButton::callback("🟢 Начать серию", "nm:start"),
+        InlineKeyboardButton::callback("🛑 Выйти", "nm:stop"),
+    ]])
+}
+
+#[cfg(feature = "challenges")]
+fn render_nomat_board(
+    header: Option<&str>,
+    board: &[nofuck::NofuckLeaderboardEntry],
+    now: chrono::DateTime<Utc>,
+) -> String {
+    let mut text = String::new();
+    if let Some(h) = header {
+        text.push_str(h);
+    }
+    let active: Vec<_> = board.iter().filter(|e| e.active).collect();
+    if !active.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("<b>🟢 Сейчас держатся</b>");
+        for (i, entry) in active.iter().enumerate() {
+            let current = entry
+                .started_at
+                .map(|s| (now - s).num_seconds().max(0))
+                .unwrap_or(0);
+            text.push_str(&format!(
+                "\n{}. {} · {}",
+                i + 1,
+                escape_html(&entry.display_name()),
+                format_ru_duration(current),
+            ));
+        }
+    }
+    if !board.is_empty() {
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str("<b>🏆 Рекорды чата</b>");
+        for (i, entry) in board.iter().enumerate() {
+            let dur = format_ru_duration(entry.effective_best_secs(now));
+            let marker = if entry.active { "🟢" } else { "⚪" };
+            text.push_str(&format!(
+                "\n{}. {marker} {} · {} (попыток: {})",
+                i + 1,
+                escape_html(&entry.display_name()),
+                dur,
+                entry.attempts
+            ));
+        }
+    } else if text.is_empty() {
+        text.push_str(
+            "В вызове «Без мата» пока никто не участвует. Нажмите кнопку ниже, чтобы начать первую серию.",
+        );
+    }
+    text
+}
+
+#[cfg(feature = "challenges")]
+pub(super) async fn handle_nomat_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let data = q.data.as_deref().unwrap_or("");
+    let Some(msg) = q.regular_message() else {
+        bot.answer_callback_query(q.id.clone()).await?;
+        return Ok(());
+    };
+    if !is_group_chat(&msg.chat) {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+    let chat_id = msg.chat.id;
+    if !state
+        .chat_settings()
+        .chat_modules(chat_id.0)
+        .await?
+        .is_enabled(modules::FeatureModule::Challenges)
+    {
+        let _ = bot
+            .answer_callback_query(q.id.clone())
+            .text("Модуль «Челленджи» отключен в этом чате.")
+            .show_alert(true)
+            .await;
+        return Ok(());
+    }
+    let uid = q.from.id.0 as i64;
+    let now = Utc::now();
+    let toast = match data {
+        "nm:start" => {
+            let outcome = nofuck::start_or_status(state.db.pool(), chat_id.0, uid, now).await?;
+            state.active_nofuck.insert((chat_id.0, uid));
+            match outcome {
+                ChallengeStartOutcome::Started { .. } => {
+                    "Вы начали серию «Без мата»! Удачи.".to_owned()
+                }
+                ChallengeStartOutcome::AlreadyActive { current_secs, .. } => {
+                    format!("Серия уже идет: {}", format_ru_duration(current_secs))
+                }
+            }
+        }
+        "nm:stop" => match nofuck::stop_challenge(state.db.pool(), chat_id.0, uid, now).await? {
+            nofuck::StopChallengeOutcome::Stopped { streak_secs, .. } => {
+                state.active_nofuck.remove(&(chat_id.0, uid));
+                format!(
+                    "Вы вышли из челленджа (серия: {}).",
+                    format_ru_duration(streak_secs)
+                )
+            }
+            nofuck::StopChallengeOutcome::NotActive => {
+                "Вы сейчас не участвуете в челлендже.".to_owned()
+            }
+        },
+        _ => {
+            let _ = bot.answer_callback_query(q.id.clone()).await;
+            return Ok(());
+        }
+    };
+    let board = nofuck::get_leaderboard(state.db.pool(), chat_id.0, 15).await?;
+    let text = render_nomat_board(Some("<b>Без мата 👮‍♂️</b>"), &board, now);
+    let _ = bot
+        .edit_message_text(chat_id, msg.id, text)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(nomat_keyboard())
+        .await
+        .inspect_err(|err| {
+            if !matches!(
+                err,
+                teloxide::RequestError::Api(teloxide::ApiError::MessageNotModified)
+            ) {
+                state.metrics.record_telegram_error(err);
+            }
+        });
+    let _ = bot.answer_callback_query(q.id.clone()).text(toast).await;
+    Ok(())
+}
+
+/// Обрабатывает кнопки быстрого запуска команд из карточек `/help` (`hrun:<cmd>`).
+pub(super) async fn handle_help_launcher_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let Some(cmd_name) = q.data.as_deref().and_then(|d| d.strip_prefix("hrun:")) else {
+        bot.answer_callback_query(q.id.clone()).await?;
+        return Ok(());
+    };
+    let Some(cmd) = BotCommand::parse_name(cmd_name) else {
+        bot.answer_callback_query(q.id.clone()).await?;
+        return Ok(());
+    };
+    let Some(msg) = q.regular_message() else {
+        bot.answer_callback_query(q.id.clone()).await?;
+        return Ok(());
+    };
+    let mut synthetic = msg.clone();
+    synthetic.from = Some(q.from.clone());
+    let modules = if is_group_chat(&msg.chat) {
+        state.chat_settings().chat_modules(msg.chat.id.0).await?
+    } else {
+        ChatModules::all_compiled()
+    };
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    dispatch_command(bot, state, &synthetic, cmd, "", modules).await
+}
+
+#[cfg(feature = "stats")]
+fn stat_keyboard(active: StatsPeriod, members_view: bool) -> InlineKeyboardMarkup {
+    let view_code = if members_view { "mb" } else { "ov" };
+    let periods = [
+        StatsPeriod::Today,
+        StatsPeriod::Days7,
+        StatsPeriod::Days30,
+        StatsPeriod::All,
+    ];
+    let period_row = periods
+        .into_iter()
+        .map(|p| {
+            let label = if p == active {
+                format!("• {}", p.tab_label())
+            } else {
+                p.tab_label().to_owned()
+            };
+            InlineKeyboardButton::callback(label, format!("st:{}:{view_code}", p.as_code()))
+        })
+        .collect();
+    let toggle_btn = if members_view {
+        InlineKeyboardButton::callback("📊 Обзор чата", format!("st:{}:ov", active.as_code()))
+    } else {
+        InlineKeyboardButton::callback("👥 Топ участников", format!("st:{}:mb", active.as_code()))
+    };
+    InlineKeyboardMarkup::new(vec![period_row, vec![toggle_btn]])
+}
+
+#[cfg(feature = "stats")]
+fn top_words_keyboard(active: StatsPeriod) -> InlineKeyboardMarkup {
+    let periods = [
+        StatsPeriod::Today,
+        StatsPeriod::Days7,
+        StatsPeriod::Days30,
+        StatsPeriod::All,
+    ];
+    let row: Vec<InlineKeyboardButton> = periods
+        .into_iter()
+        .map(|p| {
+            let label = if p == active {
+                format!("• {}", p.tab_label())
+            } else {
+                p.tab_label().to_owned()
+            };
+            InlineKeyboardButton::callback(label, format!("tp:{}", p.as_code()))
+        })
+        .collect();
+    InlineKeyboardMarkup::new(vec![row])
+}
+
+#[cfg(all(feature = "stats", feature = "renderer"))]
+fn me_card_keyboard(scope_chat_id: i64, user_id: i64) -> InlineKeyboardMarkup {
+    InlineKeyboardMarkup::new(vec![vec![InlineKeyboardButton::callback(
+        "🖼 Карточка",
+        format!("me_card:{scope_chat_id}:{user_id}"),
+    )]])
+}
+
+#[cfg(feature = "stats")]
+pub(super) async fn handle_stat_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let Some(msg) = q.regular_message() else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    if !is_group_chat(&msg.chat) {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+    let parts: Vec<&str> = q.data.as_deref().unwrap_or("").split(':').collect();
+    let Some(period) = parts.get(1).and_then(|c| StatsPeriod::from_code(c)) else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    let members_view = parts.get(2).copied() == Some("mb");
+    let chat_id = msg.chat.id;
+    let html = if members_view {
+        let title = msg.chat.title().unwrap_or("Этот чат");
+        let members =
+            db_stats::get_chat_top_members(state.db.pool(), chat_id.0, period, 10).await?;
+        format_chat_top_members(title, period, &members)
+    } else {
+        let rank = if period == StatsPeriod::All {
+            Some(resolve_chat_activity_rank(state, chat_id.0).await?)
+        } else {
+            None
+        };
+        let summary =
+            db_stats::get_chat_stats_for_period(state.db.pool(), chat_id.0, period, rank).await?;
+        format_chat_stat_for_period(&summary, period)
+    };
+    let _ = bot
+        .edit_message_text(chat_id, msg.id, html)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(stat_keyboard(period, members_view))
+        .await
+        .inspect_err(|err| {
+            if !matches!(
+                err,
+                teloxide::RequestError::Api(teloxide::ApiError::MessageNotModified)
+            ) {
+                state.metrics.record_telegram_error(err);
+            }
+        });
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    Ok(())
+}
+
+#[cfg(feature = "stats")]
+pub(super) async fn handle_top_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let Some(msg) = q.regular_message() else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    if !is_group_chat(&msg.chat) {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+    let Some(period) = q
+        .data
+        .as_deref()
+        .and_then(|d| d.strip_prefix("tp:"))
+        .and_then(StatsPeriod::from_code)
+    else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    let chat_id = msg.chat.id;
+    let archive_texts = state
+        .chat_settings()
+        .archive_texts_enabled(chat_id.0)
+        .await
+        .unwrap_or(true);
+    let words = db_stats::get_chat_top_words_for_period(
+        state.db.pool(),
+        chat_id.0,
+        period,
+        state.cfg.analytics.min_word_len,
+        20,
+    )
+    .await?;
+    let title = format!("Топ-20 слов чата {}", msg.chat.title().unwrap_or(""));
+    let html = format_top_words_for_period(&title, period, &words, archive_texts);
+    let _ = bot
+        .edit_message_text(chat_id, msg.id, html)
+        .parse_mode(ParseMode::Html)
+        .reply_markup(top_words_keyboard(period))
+        .await
+        .inspect_err(|err| {
+            if !matches!(
+                err,
+                teloxide::RequestError::Api(teloxide::ApiError::MessageNotModified)
+            ) {
+                state.metrics.record_telegram_error(err);
+            }
+        });
+    let _ = bot.answer_callback_query(q.id.clone()).await;
+    Ok(())
+}
+
+#[cfg(all(feature = "stats", feature = "renderer"))]
+pub(super) async fn handle_me_card_callback(
+    bot: &AppBot,
+    state: &AppState,
+    q: &CallbackQuery,
+) -> AppResult<()> {
+    let Some(msg) = q.regular_message() else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+    let parts: Vec<&str> = q.data.as_deref().unwrap_or("").split(':').collect();
+    let (Some(scope_chat_id), Some(target_user_id)) = (
+        parts.get(1).and_then(|v| v.parse::<i64>().ok()),
+        parts.get(2).and_then(|v| v.parse::<i64>().ok()),
+    ) else {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    };
+
+    let is_group = is_group_chat(&msg.chat);
+    if is_group && scope_chat_id != msg.chat.id.0 {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+    if !is_group && (scope_chat_id != 0 || target_user_id != q.from.id.0 as i64) {
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        return Ok(());
+    }
+
+    let display_name = if target_user_id == q.from.id.0 as i64 {
+        user_display_name(&q.from)
+    } else {
+        let users = archive::get_users_map(state.db.pool(), &[target_user_id])
+            .await
+            .unwrap_or_default();
+        users
+            .get(&target_user_id)
+            .map(|u| u.display_name().replace('@', "＠"))
+            .unwrap_or_else(|| format!("id:{target_user_id}"))
+    };
+
+    let card_input = if is_group {
+        let Some(stat) =
+            db_stats::get_user_chat_stats(state.db.pool(), scope_chat_id, target_user_id).await?
+        else {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("Недостаточно данных для карточки статистики.")
+                .show_alert(true)
+                .await;
+            return Ok(());
+        };
+        let avatar_rgba = crate::bot::avatar::fetch_user_avatar(bot, state, target_user_id).await;
+        let share_pct = if stat.chat_messages > 0 {
+            ((stat.user_messages as f64 / stat.chat_messages as f64) * 100.0).round() as i64
+        } else {
+            0
+        };
+        let top_word = stat
+            .top_words
+            .first()
+            .map(|w| {
+                format!(
+                    "{} ({})",
+                    crate::features::text::capitalize_first(&w.word),
+                    crate::features::text::format_number(w.cnt)
+                )
+            })
+            .unwrap_or_else(|| "Пока нет".to_owned());
+        let fav_clean = crate::features::stats::favorite_media_label(&stat)
+            .trim_end_matches(|c: char| !c.is_alphabetic() && !c.is_ascii_alphanumeric())
+            .trim()
+            .to_owned();
+        crate::render::StatCardInput {
+            user_id: target_user_id,
+            display_name,
+            subtitle: msg.chat.title().unwrap_or("Статистика в чате").to_owned(),
+            avatar_rgba,
+            metric_1_label: "Сообщений в чате".to_owned(),
+            metric_1_value: format!(
+                "{} ({share_pct}%)",
+                crate::features::text::format_number(stat.user_messages)
+            ),
+            metric_2_label: "Словарный запас".to_owned(),
+            metric_2_value: format!(
+                "{} {}",
+                crate::features::text::format_number(stat.lexicon_size),
+                crate::features::text::plural_ru(stat.lexicon_size, "слово", "слова", "слов")
+            ),
+            metric_3_label: "Любимый формат".to_owned(),
+            metric_3_value: if fav_clean.is_empty() {
+                "Текст".to_owned()
+            } else {
+                fav_clean
+            },
+            metric_4_label: "Главное слово".to_owned(),
+            metric_4_value: top_word,
+            top_words: stat
+                .top_words
+                .iter()
+                .map(|w| crate::features::text::capitalize_first(&w.word))
+                .collect(),
+        }
+    } else {
+        let stat = db_stats::get_user_global_stats(state.db.pool(), target_user_id).await?;
+        let avatar_rgba = crate::bot::avatar::fetch_user_avatar(bot, state, target_user_id).await;
+        let avg_words = if stat.total_messages > 0 {
+            stat.total_words / stat.total_messages
+        } else {
+            0
+        };
+        let top_word = stat
+            .top_words
+            .first()
+            .map(|w| {
+                format!(
+                    "{} ({})",
+                    crate::features::text::capitalize_first(&w.word),
+                    crate::features::text::format_number(w.cnt)
+                )
+            })
+            .unwrap_or_else(|| "Пока нет".to_owned());
+        crate::render::StatCardInput {
+            user_id: target_user_id,
+            display_name,
+            subtitle: format!(
+                "Общая статистика ({} {})",
+                stat.common_chats,
+                crate::features::text::plural_ru(stat.common_chats, "чат", "чата", "чатов")
+            ),
+            avatar_rgba,
+            metric_1_label: "Всего сообщений".to_owned(),
+            metric_1_value: crate::features::text::format_number(stat.total_messages),
+            metric_2_label: "Словарный запас".to_owned(),
+            metric_2_value: format!(
+                "{} {}",
+                crate::features::text::format_number(stat.lexicon_size),
+                crate::features::text::plural_ru(stat.lexicon_size, "слово", "слова", "слов")
+            ),
+            metric_3_label: "Средняя длина".to_owned(),
+            metric_3_value: format!("{avg_words} слов/сообщ."),
+            metric_4_label: "Главное слово".to_owned(),
+            metric_4_value: top_word,
+            top_words: stat
+                .top_words
+                .iter()
+                .map(|w| crate::features::text::capitalize_first(&w.word))
+                .collect(),
+        }
+    };
+
+    let png = {
+        let Ok(_permit) = state.renderer.try_admit() else {
+            let _ = bot
+                .answer_callback_query(q.id.clone())
+                .text("Рендерер занят, попробуйте через пару секунд.")
+                .await;
+            return Ok(());
+        };
+        let _ = bot.answer_callback_query(q.id.clone()).await;
+        state.renderer.render_stat_card(card_input).await?
+    };
+    crate::bot::telegram::send_png_photo(
+        bot,
+        &state.metrics,
+        msg.chat.id,
+        msg.thread_id,
+        Some(msg.id),
+        png,
+    )
+    .await?;
     Ok(())
 }

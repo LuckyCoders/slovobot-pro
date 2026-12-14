@@ -1,4 +1,5 @@
 pub mod daily_games;
+#[cfg(feature = "fun")]
 pub mod jokes;
 pub mod profanity;
 pub mod reputation;
