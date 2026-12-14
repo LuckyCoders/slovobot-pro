@@ -18,7 +18,7 @@ CARGO_PATH = ROOT / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 MODULES_PATH = SITE_DIR / "modules.json"
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 RELEASE_DATE = "2026-12-14"
 FIRST_PUBLISHED = "2026-12-06"
 
@@ -138,7 +138,7 @@ MODULE_DETAILS = {
             "items": [
                 "`/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search.",
                 "`/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works with zero external AI keys.",
-                "`/gif`, `/gfi`, `/sfi`, and `/sif` pull from the group's own isolated GIF and sticker pool with `+` and `-` rating.",
+                "`/gif` and `/gfi` share a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sfi` and `/sif` keep sticker pools isolated per chat.",
             ],
             "admin_note": "Admins can turn group GIF commands off or back on at any time with `/gif_off`.",
         },
@@ -233,7 +233,7 @@ MODULE_DETAILS = {
             "items": [
                 "`/anek` понимает категории `fresh`, `best`, `old`, `month`, `year`, конкретный год вроде `2004` и поиск по теме.",
                 "`/ia` придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальные функции работают без внешних нейросетей.",
-                "`/gif`, `/gfi`, `/sfi` и `/sif` берут гифки и стикеры из изолированного пула вашей группы с оценкой `+` и `-`.",
+                "`/gif` и `/gfi` работают из общего пула гифок на весь сервер (`GIF_POOL_SCOPE=global`), а стикеры `/sfi` и `/sif` остаются отдельными для каждого чата.",
             ],
             "admin_note": "Админы отключают и возвращают гифки в группе командой `/gif_off`.",
         },
@@ -478,7 +478,7 @@ CONTENT = {
         "nongoals_h3": "Honest boundaries",
         "nongoals_items": [
             "No web dashboard or paid tiers. Configuration lives in `config.toml`, env vars, and Telegram admin commands.",
-            "No cross-chat tracking. Pools, streaks, auto-cleanup timers, and privacy settings stay scoped per chat.",
+            "No cross-chat user tracking. Daily pools, profanity streaks, sticker pools, auto-cleanup timers, and privacy settings stay scoped per chat (GIFs share a server-wide pool unless `GIF_POOL_SCOPE=chat`).",
             "Media files aren't bulk-copied to disk. The archive keeps Telegram file IDs and fetches assets on demand for quotes.",
         ],
         "support_h2": "Open source and contributing",
@@ -661,7 +661,7 @@ CONTENT = {
         "nongoals_h3": "Честные ограничения",
         "nongoals_items": [
             "Веб-панели и платных подписок нет. Настройки живут в `config.toml`, переменных окружения и командах админов в Telegram.",
-            "Данные между чатами не смешиваются. Пулы игр, серии, автоочистка и приватность привязаны к конкретной группе.",
+            "Сквозного трекинга пользователей нет. Игры дня, серии, стикерпул, автоочистка и приватность привязаны к конкретной группе (общий по умолчанию только пул гифок, его можно переключить на `GIF_POOL_SCOPE=chat`).",
             "Медиафайлы целиком на диск не копируются. Архив хранит Telegram `file_id` и подтягивает картинки по запросу.",
         ],
         "support_h2": "Открытый код и участие",

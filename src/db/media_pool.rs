@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rand::RngExt;
 use sqlx::{FromRow, PgPool};
 
@@ -131,7 +133,8 @@ pub async fn fetch_gifs(
         .fetch_all(pool)
         .await?
     } else {
-        sqlx::query_as::<_, MediaPoolItem>(
+        let fetch_limit = (limit.saturating_mul(3)).clamp(limit, 36);
+        let raw = sqlx::query_as::<_, MediaPoolItem>(
             r#"
             SELECT id, pool_kind, file_unique_id, file_id, status, usage_count, score
             FROM (
@@ -157,9 +160,14 @@ pub async fn fetch_gifs(
         )
         .bind(status)
         .bind(pivot)
-        .bind(limit)
+        .bind(fetch_limit)
         .fetch_all(pool)
-        .await?
+        .await?;
+        let mut seen = HashSet::with_capacity(limit.max(0) as usize);
+        raw.into_iter()
+            .filter(|item| seen.insert(item.file_unique_id.clone()))
+            .take(limit.max(0) as usize)
+            .collect()
     };
     Ok(rows)
 }

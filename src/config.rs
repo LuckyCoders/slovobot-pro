@@ -149,6 +149,8 @@ pub struct StorageConfig {
     pub twemoji_base_url: String,
     #[serde(default)]
     pub anekdot_base_url: Option<String>,
+    #[serde(default = "default_gif_pool_scope")]
+    pub gif_pool_scope: String,
     #[serde(default = "default_media_pool_scope")]
     pub media_pool_scope: String,
     #[serde(default = "default_gif_approval_score")]
@@ -170,6 +172,7 @@ impl fmt::Debug for StorageConfig {
                 "anekdot_base_url",
                 &self.anekdot_base_url.as_ref().map(|_| "[CONFIGURED]"),
             )
+            .field("gif_pool_scope", &self.gif_pool_scope)
             .field("media_pool_scope", &self.media_pool_scope)
             .field("gif_approval_score", &self.gif_approval_score)
             .field("synchronous_commit", &self.synchronous_commit)
@@ -187,6 +190,7 @@ impl Default for StorageConfig {
             cache_dir: default_cache_dir(),
             twemoji_base_url: default_twemoji_base_url(),
             anekdot_base_url: None,
+            gif_pool_scope: default_gif_pool_scope(),
             media_pool_scope: default_media_pool_scope(),
             gif_approval_score: default_gif_approval_score(),
             synchronous_commit: true,
@@ -196,8 +200,16 @@ impl Default for StorageConfig {
 }
 
 impl StorageConfig {
-    pub fn is_global_media_pool(&self) -> bool {
+    pub fn is_global_gif_pool(&self) -> bool {
+        self.gif_pool_scope.eq_ignore_ascii_case("global")
+    }
+
+    pub fn is_global_sticker_pool(&self) -> bool {
         self.media_pool_scope.eq_ignore_ascii_case("global")
+    }
+
+    pub fn is_global_media_pool(&self) -> bool {
+        self.is_global_sticker_pool()
     }
 }
 
@@ -597,6 +609,9 @@ impl AppConfig {
         if let Some(v) = non_empty_env("ANEKDOT_BASE_URL") {
             self.storage.anekdot_base_url = Some(v);
         }
+        if let Some(v) = non_empty_env("GIF_POOL_SCOPE") {
+            self.storage.gif_pool_scope = v;
+        }
         if let Some(v) = non_empty_env("MEDIA_POOL_SCOPE") {
             self.storage.media_pool_scope = v;
         }
@@ -667,6 +682,16 @@ impl AppConfig {
         anyhow::ensure!(
             !self.database.url.trim().is_empty(),
             "DATABASE_URL (or database.url) must be set"
+        );
+        anyhow::ensure!(
+            self.storage.gif_pool_scope.eq_ignore_ascii_case("global")
+                || self.storage.gif_pool_scope.eq_ignore_ascii_case("chat"),
+            "storage.gif_pool_scope must be 'global' or 'chat'"
+        );
+        anyhow::ensure!(
+            self.storage.media_pool_scope.eq_ignore_ascii_case("global")
+                || self.storage.media_pool_scope.eq_ignore_ascii_case("chat"),
+            "storage.media_pool_scope must be 'global' or 'chat'"
         );
         anyhow::ensure!(
             self.storage.gif_approval_score > 0,
@@ -811,6 +836,10 @@ fn default_collapse_max_chars() -> usize {
 fn default_collapse_max_lines() -> usize {
     6
 }
+fn default_gif_pool_scope() -> String {
+    "global".to_owned()
+}
+
 fn default_media_pool_scope() -> String {
     "chat".to_owned()
 }

@@ -44,6 +44,9 @@ twemoji_base_url = "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72
 # Optional anekdot.ru base URL override for local testing or load testing (env: ANEKDOT_BASE_URL)
 # anekdot_base_url = "https://www.anekdot.ru"
 # Media pool isolation: "chat" (per-group, default) or "global" (shared across chats)
+# Пул гифок для /gif и /gfi: "global" (общий на сервер, по умолчанию) или "chat"
+gif_pool_scope = "global"
+# Пул стикеров для /sfi и /sif: "chat" (по чатам, по умолчанию) или "global"
 media_pool_scope = "chat"
 # Minimum net score for /gif. Set to 3 to keep scores 0, 1 and 2 in /gfi.
 gif_approval_score = 1

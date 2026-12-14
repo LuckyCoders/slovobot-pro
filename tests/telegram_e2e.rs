@@ -70,6 +70,7 @@ impl TestContext {
         let mut cfg = AppConfig::default();
         cfg.quotes.dm_forward_debounce_ms = 60_000;
         cfg.telegram.auto_cleanup_secs = 0;
+        cfg.storage.gif_pool_scope = "chat".to_owned();
         cfg.storage.cache_dir = std::env::temp_dir().join(format!(
             "slovobot-test-{}-{}",
             std::process::id(),
@@ -3969,4 +3970,64 @@ async fn configured_message_overrides_are_used() {
             expected
         );
     }
+}
+
+#[tokio::test]
+async fn gif_pool_is_global_while_sticker_pool_stays_per_chat() {
+    let default_cfg = AppConfig::default();
+    assert!(default_cfg.storage.is_global_gif_pool());
+    assert!(!default_cfg.storage.is_global_sticker_pool());
+
+    const CHAT_A: i64 = -1008880291;
+    const CHAT_B: i64 = -1008880292;
+    const USER: i64 = 880291;
+    let Some(mut ctx) = TestContext::new(&[CHAT_A, CHAT_B], &[USER]).await else {
+        return;
+    };
+    Arc::make_mut(&mut ctx.state.cfg).storage.gif_pool_scope = "global".to_owned();
+
+    // Seed one unique GIF and one unique sticker strictly in CHAT_A.
+    let gif_uid = "global_gif_uid_880291";
+    let gif_fid = "global_gif_fid_880291";
+    let stk_uid = "local_stk_uid_880291";
+    let stk_fid = "local_stk_fid_880291";
+    slovobot_pro::db::media_pool::index_media(
+        ctx.pool(),
+        "gif",
+        gif_uid,
+        gif_fid,
+        CHAT_A,
+        Some(USER),
+    )
+    .await
+    .unwrap();
+    slovobot_pro::db::media_pool::index_media(
+        ctx.pool(),
+        "sticker",
+        stk_uid,
+        stk_fid,
+        CHAT_A,
+        Some(USER),
+    )
+    .await
+    .unwrap();
+
+    // CHAT_B sees CHAT_A's GIF via /gfi (global GIF pool).
+    ctx.mock.take_requests();
+    ctx.mock
+        .enqueue_ok("sendAnimation", bot_animation(CHAT_B, 701));
+    ctx.send(message(CHAT_B, 1, USER, "/gfi")).await;
+    ctx.drain().await;
+    assert_eq!(ctx.mock.requests("sendAnimation").len(), 1);
+
+    // CHAT_B does NOT see CHAT_A's sticker via /sfi (chat-scoped sticker pool).
+    ctx.mock.take_requests();
+    ctx.send(message(CHAT_B, 2, USER, "/sfi")).await;
+    ctx.drain().await;
+    assert!(ctx.mock.requests("sendSticker").is_empty());
+    let notice = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(notice.contains("Подходящих стикеров пока нет"));
 }

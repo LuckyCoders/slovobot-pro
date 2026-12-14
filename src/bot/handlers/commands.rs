@@ -904,7 +904,7 @@ async fn run_command(
             let state_c = state.clone();
             let msg_id = msg.id;
             spawn_heavy_command(state, cmd, chat_id.0, msg_id.0, started, async move {
-                let pool_scope = (!state_c.cfg.storage.is_global_media_pool()).then_some(chat_id.0);
+                let pool_scope = (!state_c.cfg.storage.is_global_gif_pool()).then_some(chat_id.0);
                 let items =
                     media_pool::fetch_gifs(state_c.db.pool(), pool_scope, approved_only, count)
                         .await?;
@@ -981,7 +981,8 @@ async fn run_command(
             let state_c = state.clone();
             let msg_id = msg.id;
             spawn_heavy_command(state, cmd, chat_id.0, msg_id.0, started, async move {
-                let pool_scope = (!state_c.cfg.storage.is_global_media_pool()).then_some(chat_id.0);
+                let pool_scope =
+                    (!state_c.cfg.storage.is_global_sticker_pool()).then_some(chat_id.0);
                 let items =
                     media_pool::fetch_stickers(state_c.db.pool(), pool_scope, frequent, count)
                         .await?;

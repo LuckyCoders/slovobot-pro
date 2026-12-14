@@ -82,7 +82,7 @@ Try it · Fetch a Russian joke with `/anek` (or `/anek best`), or pull a rated c
 
 - `/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search.
 - `/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works with zero external AI keys.
-- `/gif`, `/gfi`, `/sfi`, and `/sif` pull from the group's own isolated GIF and sticker pool with `+` and `-` rating.
+- `/gif` and `/gfi` share a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sfi` and `/sif` keep sticker pools isolated per chat.
 - Admins can turn group GIF commands off or back on at any time with `/gif_off`.
 
 ### Bot & Privacy (`#core`)
@@ -171,7 +171,7 @@ docker compose up -d --build
 ### Honest boundaries
 
 - No web dashboard or paid tiers. Configuration lives in `config.toml`, env vars, and Telegram admin commands.
-- No cross-chat tracking. Pools, streaks, auto-cleanup timers, and privacy settings stay scoped per chat.
+- No cross-chat user tracking. Daily pools, profanity streaks, sticker pools, auto-cleanup timers, and privacy settings stay scoped per chat (GIFs share a server-wide pool unless `GIF_POOL_SCOPE=chat`).
 - Media files aren't bulk-copied to disk. The archive keeps Telegram file IDs and fetches assets on demand for quotes.
 
 ## Open source and contributing
