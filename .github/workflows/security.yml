@@ -142,7 +142,7 @@ jobs:
             --config p/rust \
             --config p/javascript \
             --config p/python \
-            --config p/html \
+            --config p/xss \
             --config p/dockerfile \
             --config p/security-audit \
             --sarif --output /src/semgrep.sarif \

@@ -54,7 +54,8 @@ jobs:
             --offline --include-fragments --no-progress
             --root-dir "${{ github.workspace }}/site"
             --remap "https://websanya.github.io/slovobot-pro/ file://${{ github.workspace }}/site/"
-            --remap "^/slovobot-pro/ file://${{ github.workspace }}/site/"
+            --remap "file://${{ github.workspace }}/site/slovobot-pro/ file://${{ github.workspace }}/site/"
+            --remap "file://${{ github.workspace }}/site/slovobot-pro$ file://${{ github.workspace }}/site/index.html"
             site/index.html site/ru/index.html
             site/privacy-policy/index.html site/ru/privacy-policy/index.html
             site/404.html site/index.md site/ru/index.md
