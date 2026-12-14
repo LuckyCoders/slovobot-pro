@@ -183,6 +183,12 @@
 | `LLM_API_KEY` | `llm.api_key` | пусто | Bearer-ключ для `/ia`. При подключении по loopback ключ можно опустить |
 | `LLM_MODEL` | `llm.model` | `gpt-4o-mini` | Имя модели (`timeout_secs = 25`, `user_cooldown_secs = 30`) |
 | `LLM_DAILY_CHAT_LIMIT` | `llm.daily_chat_limit` | `50` | Суточный лимит запросов `/ia` на один чат (`0` снимает лимит) |
+| `WEBAPP_ENABLED` | `webapp.enabled` | `false` | Включает встроенный HTTP-сервер Telegram Mini App (`/app`, `/quiz_off`) |
+| `WEBAPP_BIND` | `webapp.bind` | `0.0.0.0:8080` | Адрес прослушивания HTTP-сервера Mini App внутри контейнера |
+| `WEBAPP_HOST_PORT` | (только Compose) | `18088` | Локальный loopback-порт на хосте (`127.0.0.1:${WEBAPP_HOST_PORT}:8080`) за Nginx/Caddy |
+| `WEBAPP_PUBLIC_URL` | `webapp.public_url` | пусто | Публичный HTTPS-домен Mini App (например `https://slovobot.example.com`) |
+| `WEBAPP_SHORT_NAME` | `webapp.short_name` | `app` | Короткое имя Mini App из `@BotFather` (`/newapp`) для Direct Link `t.me/<bot>/<short_name>` |
+| `WEBAPP_SECRET` | `webapp.secret` | из `TELOXIDE_TOKEN` | Опциональный HMAC-секрет для подписи `startapp`-токенов (рекомендуется 32 случайных байта в hex) |
 
 Дополнительные игровые и рендер-параметры настраиваются через `config.toml` (валидируются при старте):
 - В `[reputation]` задаются `max_delta = 10` (`1..=100`) и `base_cooldown_secs = 15`. Оценка `N/10` меняет репутацию не больше чем на 10 очков, поэтому `max_delta` выше 10 ничего не меняет. При `allow_negative_self_balance = true` оценка от двух очков может увести баланс отправителя в минус. Баланс получателя оценки в минус не уводят.
@@ -195,8 +201,9 @@
 ### Контракт совместимости v1.0
 
 - Имена переменных из `.env` и ключей из `config.toml` сохраняются в серии v1.x. Переменные окружения имеют приоритет над файлом. Ключи перечислены в таблице выше, шаблонах [.env.example](../.env.example) и [config.example.toml](../config.example.toml), параметры контейнеров в [compose.prod.yml](../compose.prod.yml).
-- Имена команд из руководств и их псевдонимы сохраняются. В том числе `/start`, `/help`, `/commands`, `/q`, `/nofuck_challenge` и команды администрирования. [Руководство пользователя](USER_GUIDE.md).
-- При запуске PostgreSQL 19 получает миграции `0001..0016` по порядку. Начиная с `v1.3.0`, мигратор работает с `ignore_missing = true`, поэтому откат на более ранний образ серии `1.3+` при аддитивной миграции не ломает старт. При автоматическом откате в `deploy.yml` на образ старше `v1.3.0` записи новых аддитивных миграций удаляются из `_sqlx_migrations`, чтобы старый бинарник без `ignore_missing` запустился без ошибки. Если требуется ручной откат с `v1.3.0` на `v1.2.1` уже после боевого трафика, выполните `DELETE FROM _sqlx_migrations WHERE version = 16;` и пересинхронизируйте `user_word_stats` из `word_stats`: `TRUNCATE user_word_stats; INSERT INTO user_word_stats (user_id, word, cnt) SELECT user_id, word, SUM(cnt) FROM word_stats GROUP BY user_id, word;`. Миграция `0016` добавляет поля амнистии `nofuck_challenges`, индекс `idx_word_stats_user_word` (index-only scan для ЛС `/me` и `/top` без синхронной записи в `user_word_stats`), staging-таблицы пересчета, флаги приватности чатов и одноразово очищает исторические телефоны и координаты из `messages.special_payload`. [Миграции](../migrations).
+- Канонические имена команд из [Руководства пользователя](USER_GUIDE.md) (включая `/start`, `/help`, `/settings`, `/q`, `/nomat`, `/app`, `/quiz_off`) стабильны в серии v1.x; устаревшие псевдонимы серий 1.0–1.4 подсказывают актуальную каноническую команду.
+- При запуске PostgreSQL 19 получает миграции `0001..0021` по порядку. Начиная с `v1.3.0`, мигратор работает с `ignore_missing = true`, поэтому откат на более ранний образ серии `1.3+` при аддитивной миграции не ломает старт. При автоматическом откате в `deploy.yml` на образ старше `v1.3.0` записи новых аддитивных миграций удаляются из `_sqlx_migrations`, чтобы старый бинарник без `ignore_missing` запустился без ошибки. Если требуется ручной откат с `v1.3.0` на `v1.2.1` уже после боевого трафика, выполните `DELETE FROM _sqlx_migrations WHERE version >= 16;` и пересинхронизируйте `user_word_stats` из `word_stats`. [Миграции](../migrations).
+- Для публикации Mini App (`WEBAPP_ENABLED=true`) проксируйте публичный HTTPS-домен через Nginx или Caddy на `http://127.0.0.1:${WEBAPP_HOST_PORT}` с перезаписью `X-Forwarded-For $remote_addr` и без добавления дублирующих `Content-Security-Policy` или `X-Frame-Options` (заголовки безопасности, включая `frame-ancestors https://web.telegram.org https://*.telegram.org` и `Cache-Control: no-store` для `/api/`, выставляет сам сервис).
 
 ### Первичная подготовка VPS
 
