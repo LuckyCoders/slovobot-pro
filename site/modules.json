@@ -1,5 +1,5 @@
 {
-  "version": "1.6.0",
+  "version": "1.7.0",
   "modules": [
     {
       "id": "stats",
@@ -46,6 +46,14 @@
         {
           "name": "rating_switch",
           "admin_only": true
+        },
+        {
+          "name": "tag",
+          "admin_only": false
+        },
+        {
+          "name": "untag",
+          "admin_only": false
         }
       ]
     },
@@ -150,6 +158,18 @@
         {
           "name": "pardon",
           "admin_only": true
+        },
+        {
+          "name": "words_top",
+          "admin_only": false
+        },
+        {
+          "name": "words_dict",
+          "admin_only": false
+        },
+        {
+          "name": "taboo",
+          "admin_only": false
         }
       ]
     },

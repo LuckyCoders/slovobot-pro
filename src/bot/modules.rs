@@ -235,7 +235,7 @@ const MODULES: &[Module] = &[
         title_en: "Reputation",
         short_ru: "Оценки сообщений, реакции и рейтинг участников.",
         short_en: "Message votes, reactions and member rankings.",
-        help: "/rating покажет рейтинг.\n/rating_commands покажет слова и реакции для оценок.\n/rating_switch переключает уведомления (для админов).\n\nОтветьте на сообщение «+», «-», «+3» или реакцией 👍 / 👎.",
+        help: "/rating покажет рейтинг.\n/rating_commands покажет слова и реакции для оценок.\n/rating_switch переключает уведомления (для админов).\n/tag <тег> в ответ на сообщение запустит голосование за тег участника, /untag снимет тег.\n\nОтветьте на сообщение «+», «-», «+3» или реакцией 👍 / 👎.",
     },
     Module {
         feature: FeatureModule::Quotes,
@@ -268,7 +268,7 @@ const MODULES: &[Module] = &[
         title_en: "Challenges",
         short_ru: "Корона токсика и серии «Без мата».",
         short_en: "The toxic crown and swear-free streaks.",
-        help: "/toxic покажет корону и Зал славы.\n/nomat запустит серию «Без мата» или покажет таблицу.\n/nofuck_hardcore и /pardon доступны админам.\n\nОтветьте «Токсик» на сообщение, чтобы передать корону.",
+        help: "/toxic покажет корону и Зал славы.\n/nomat запустит серию «Без мата» или покажет таблицу.\n/words_top покажет рейтинги по категориям слов (мат, сленг, токсик, топ), /words_dict редактирует словари (для админов).\n/taboo запустит игру на время «продержись без слов».\n/nofuck_hardcore и /pardon доступны админам.\n\nОтветьте «Токсик» на сообщение, чтобы передать корону.",
     },
     Module {
         feature: FeatureModule::Fun,

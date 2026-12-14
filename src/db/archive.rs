@@ -1524,6 +1524,50 @@ pub async fn migrate_chat_id(
         .execute(&mut *tx)
         .await?;
 
+    // 7e. Migrate v1.7 tag votes, word dictionaries, category stats, and taboo rounds.
+    sqlx::query(
+        "INSERT INTO chat_word_dictionaries (chat_id, category, word, added_by, created_at)
+         SELECT $2, category, word, added_by, created_at FROM chat_word_dictionaries WHERE chat_id = $1
+         ON CONFLICT (chat_id, category, word) DO NOTHING",
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO word_category_stats (chat_id, user_id, category, day, cnt)
+         SELECT $2, user_id, category, day, cnt FROM word_category_stats WHERE chat_id = $1
+         ON CONFLICT (chat_id, user_id, category, day)
+         DO UPDATE SET cnt = word_category_stats.cnt + EXCLUDED.cnt",
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE tag_votes SET chat_id = $2 WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .bind(new_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE taboo_rounds SET chat_id = $2 WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .bind(new_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE taboo_events SET chat_id = $2 WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .bind(new_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM chat_word_dictionaries WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM word_category_stats WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+
     // 8. Record idempotency row and retire old `chats` row
     sqlx::query(
         "INSERT INTO chat_migrations (old_chat_id, new_chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",

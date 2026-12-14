@@ -57,6 +57,14 @@ pub fn spawn_background_schedulers(bot: AppBot, state: AppState, shutdown: Cance
                     {
                         warn!(error = %err, "daily quiz summary scheduler tick failed");
                     }
+                    #[cfg(feature = "reputation")]
+                    if let Err(err) = crate::bot::tag_votes::run_tag_votes_expiry_tick(&bot, &state, now).await {
+                        warn!(error = %err, "tag votes expiry scheduler tick failed");
+                    }
+                    #[cfg(feature = "challenges")]
+                    if let Err(err) = crate::bot::taboo::run_taboo_rounds_expiry_tick(&bot, &state, now).await {
+                        warn!(error = %err, "taboo rounds expiry scheduler tick failed");
+                    }
                 }
             }
         }

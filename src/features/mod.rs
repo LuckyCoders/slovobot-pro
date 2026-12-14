@@ -6,3 +6,4 @@ pub mod reputation;
 pub mod stats;
 pub mod text;
 pub mod toxic;
+pub mod word_categories;

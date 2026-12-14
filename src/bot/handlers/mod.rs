@@ -100,6 +100,14 @@ pub async fn handle_callback_query(
                 "md" => commands::handle_media_callback(&bot, &state, &q).await,
                 #[cfg(feature = "challenges")]
                 "nm" => commands::handle_nomat_callback(&bot, &state, &q).await,
+                #[cfg(feature = "reputation")]
+                "tagv" => {
+                    crate::bot::tag_votes::handle_tag_vote_callback(&bot, &state, &q, data).await
+                }
+                #[cfg(feature = "challenges")]
+                "wt" => crate::bot::taboo::handle_words_top_callback(&bot, &state, &q, data).await,
+                #[cfg(feature = "challenges")]
+                "taboo" => crate::bot::taboo::handle_taboo_callback(&bot, &state, &q, data).await,
                 #[cfg(feature = "stats")]
                 "st" | "tp" | "me_card" => {
                     if callback_module_enabled(&state, &q, modules::FeatureModule::Stats).await? {

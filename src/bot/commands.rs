@@ -45,10 +45,15 @@ pub enum BotCommand {
     Cleanup,
     App,
     QuizOff,
+    Tag,
+    Untag,
+    WordsTop,
+    WordsDict,
+    Taboo,
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 45] = [
         Self::Start,
         Self::Help,
         Self::Stat,
@@ -89,12 +94,19 @@ impl BotCommand {
         Self::Cleanup,
         Self::App,
         Self::QuizOff,
+        Self::Tag,
+        Self::Untag,
+        Self::WordsTop,
+        Self::WordsDict,
+        Self::Taboo,
     ];
 
     pub const fn feature_module(self) -> FeatureModule {
         match self {
             Self::Stat | Self::Me | Self::Top => FeatureModule::Stats,
-            Self::Rating | Self::RatingCommands | Self::RatingSwitch => FeatureModule::Reputation,
+            Self::Rating | Self::RatingCommands | Self::RatingSwitch | Self::Tag | Self::Untag => {
+                FeatureModule::Reputation
+            }
             Self::Quote
             | Self::QuoteTop
             | Self::QuoteSettings
@@ -108,9 +120,13 @@ impl BotCommand {
             | Self::Unreg
             | Self::DayStats
             | Self::DaySettings => FeatureModule::Daily,
-            Self::Toxic | Self::Nomat | Self::NofuckHardcore | Self::Pardon => {
-                FeatureModule::Challenges
-            }
+            Self::Toxic
+            | Self::Nomat
+            | Self::NofuckHardcore
+            | Self::Pardon
+            | Self::WordsTop
+            | Self::WordsDict
+            | Self::Taboo => FeatureModule::Challenges,
             Self::Anek | Self::AiAnek | Self::Gif | Self::Sticker | Self::GifOff => {
                 FeatureModule::Fun
             }
@@ -188,6 +204,11 @@ impl BotCommand {
             Self::DaySettings => "day_settings",
             Self::App => "app",
             Self::QuizOff => "quiz_off",
+            Self::Tag => "tag",
+            Self::Untag => "untag",
+            Self::WordsTop => "words_top",
+            Self::WordsDict => "words_dict",
+            Self::Taboo => "taboo",
         }
     }
 
@@ -235,6 +256,11 @@ impl BotCommand {
             "day_settings" => Self::DaySettings,
             "app" => Self::App,
             "quiz_off" => Self::QuizOff,
+            "tag" => Self::Tag,
+            "untag" => Self::Untag,
+            "words_top" => Self::WordsTop,
+            "words_dict" => Self::WordsDict,
+            "taboo" => Self::Taboo,
             _ => return None,
         };
         Some(kind)
@@ -272,6 +298,11 @@ impl BotCommand {
                 | Self::DayStats
                 | Self::DaySettings
                 | Self::App
+                | Self::Tag
+                | Self::Untag
+                | Self::WordsTop
+                | Self::WordsDict
+                | Self::Taboo
         )
     }
 

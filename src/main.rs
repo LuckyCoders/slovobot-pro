@@ -21,6 +21,7 @@ use slovobot_pro::bot::handlers::{
     handle_callback_query, handle_edited_message, handle_message, handle_message_reaction,
     handle_message_reaction_count, handle_my_chat_member,
 };
+use slovobot_pro::bot::inline::handle_inline_query;
 use slovobot_pro::bot::outbound::OutboundSender;
 #[cfg(feature = "quotes")]
 use slovobot_pro::bot::quote_handler::flush_all_dm_batches;
@@ -487,42 +488,44 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     );
 
     #[cfg(feature = "miniapp")]
-    let webapp_server_task = if cfg.webapp.enabled {
-        let bot_w = bot.clone();
-        let state_w = state.clone();
-        Some(tokio::spawn(async move {
-            if let Err(err) = slovobot_pro::webapp::run_webapp_server(bot_w, state_w).await {
-                warn!(error = %err, "webapp HTTP server exited");
-            }
-        }))
-    } else {
-        None
+    let (webhook_rx, webapp_server_task) = {
+        let webhook_cfg = match (
+            cfg.telegram.webhook_url.as_deref(),
+            cfg.telegram.webhook_secret.as_deref(),
+        ) {
+            (Some(url), Some(secret)) => Some((url.to_owned(), secret.to_owned())),
+            _ => None,
+        };
+        let (wh_tx, wh_rx) = if let Some((url, secret)) = webhook_cfg {
+            let (tx, rx) = tokio::sync::mpsc::channel(256);
+            (Some((secret.clone(), tx)), Some((url, secret, rx)))
+        } else {
+            (None, None)
+        };
+        let task = if cfg.webapp.enabled || wh_tx.is_some() {
+            let bot_w = bot.clone();
+            let state_w = state.clone();
+            Some(tokio::spawn(async move {
+                if let Err(err) =
+                    slovobot_pro::webapp::run_webapp_server_with_webhook(bot_w, state_w, wh_tx)
+                        .await
+                {
+                    warn!(error = %err, "webapp/webhook HTTP server exited");
+                }
+            }))
+        } else {
+            None
+        };
+        (wh_rx, task)
     };
-
-    match bot.get_webhook_info().await {
-        Ok(webhook) if webhook.url.is_some() => {
-            if let Err(err) = bot.delete_webhook().await {
-                metrics.record_telegram_error(&err);
-                warn!(error = %err, "failed to delete Telegram webhook");
-            }
-        }
-        Ok(_) => {}
-        Err(err) => {
-            metrics.record_telegram_error(&err);
-            warn!(error = %err, "failed to get Telegram webhook info");
-        }
-    }
-    let mut listener = Polling::builder(bot.clone())
-        .timeout(Duration::from_secs(10))
-        .build();
-    let stop_polling = listener.stop_token();
 
     let handler = dptree::entry()
         .branch(Update::filter_message().endpoint(handle_message))
         .branch(Update::filter_edited_message().endpoint(handle_edited_message))
         .branch(Update::filter_message_reaction_updated().endpoint(handle_message_reaction))
         .branch(Update::filter_my_chat_member().endpoint(handle_my_chat_member))
-        .branch(Update::filter_callback_query().endpoint(handle_callback_query));
+        .branch(Update::filter_callback_query().endpoint(handle_callback_query))
+        .branch(Update::filter_inline_query().endpoint(handle_inline_query));
     let handler = if cfg.telegram.gif_batch_cleanup_secs > 0 {
         handler.branch(
             Update::filter_message_reaction_count_updated().endpoint(handle_message_reaction_count),
@@ -531,8 +534,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         handler
     };
 
-    info!("starting slovobot-pro long-polling dispatcher");
-    let mut dispatcher = Dispatcher::builder(bot, handler)
+    let mut dispatcher = Dispatcher::builder(bot.clone(), handler)
         .dependencies(dptree::deps![state])
         .build();
     let shutdown_metrics = Arc::clone(&metrics);
@@ -553,38 +555,188 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         }
     });
     let shutdown_for_drain = shutdown.clone();
-    let shutdown_task = tokio::spawn(async move {
-        wait_for_shutdown_signal().await;
-        shutdown_metrics.mark_shutting_down();
-        info!(
-            "shutdown signal received; draining Telegram dispatcher, outbound queue, tasks, and HTTP server"
-        );
-        stop_polling.stop();
-    });
-
     let polling_metrics = Arc::clone(&metrics);
     let gif_cleanup = state_for_shutdown.gif_cleanup.clone();
-    let dispatch_result = dispatcher
-        .try_dispatch_with_listener(
-            listener,
-            Arc::new(move |err: teloxide::RequestError| {
-                polling_metrics.record_telegram_error(&err);
-                if matches!(
-                    err,
-                    teloxide::RequestError::Api(teloxide::ApiError::TerminatedByOtherGetUpdates)
-                ) {
-                    polling_metrics.record_poll_conflict();
-                } else {
-                    polling_metrics.record_poll_error();
+
+    #[cfg(feature = "miniapp")]
+    let dispatch_result: Result<(), teloxide::RequestError> = if let Some((
+        webhook_url,
+        webhook_secret,
+        rx,
+    )) = webhook_rx
+    {
+        use teloxide::payloads::SetWebhookSetters;
+        use teloxide::types::AllowedUpdate;
+        let parsed_url = url::Url::parse(&webhook_url).context("invalid TELEGRAM_WEBHOOK_URL")?;
+        let allowed = vec![
+            AllowedUpdate::Message,
+            AllowedUpdate::EditedMessage,
+            AllowedUpdate::CallbackQuery,
+            AllowedUpdate::InlineQuery,
+            AllowedUpdate::MyChatMember,
+            AllowedUpdate::MessageReaction,
+            AllowedUpdate::MessageReactionCount,
+        ];
+        bot.set_webhook(parsed_url)
+            .secret_token(webhook_secret)
+            .allowed_updates(allowed)
+            .await
+            .context("failed to register Telegram webhook")?;
+        info!(webhook_url = %webhook_url, "starting slovobot-pro webhook dispatcher");
+
+        let (stop_token, stop_flag) = teloxide::stop::mk_stop_token();
+        let stop_token_for_sig = stop_token.clone();
+        let shutdown_task = tokio::spawn(async move {
+            wait_for_shutdown_signal().await;
+            shutdown_metrics.mark_shutting_down();
+            info!(
+                "shutdown signal received; draining Telegram webhook dispatcher, outbound queue, tasks, and HTTP server"
+            );
+            stop_token_for_sig.stop();
+        });
+        type WebhookStream = std::pin::Pin<
+            Box<
+                dyn futures_util::Stream<
+                        Item = Result<teloxide::types::Update, std::convert::Infallible>,
+                    > + Send,
+            >,
+        >;
+        let stream: WebhookStream = Box::pin(futures_util::stream::unfold(
+            (rx, stop_flag),
+            |(mut rx, mut stop_flag)| async move {
+                tokio::select! {
+                    _ = &mut stop_flag => None,
+                    item = rx.recv() => item.map(|u| (u, (rx, stop_flag))),
                 }
-                gif_cleanup.cancel_all();
-                async move { warn!(error = %err, "Telegram polling error") }
-            }),
-        )
-        .await;
+            },
+        ));
+        fn stream_ref(
+            state: &mut (WebhookStream, teloxide::stop::StopToken),
+        ) -> &mut WebhookStream {
+            &mut state.0
+        }
+        fn stop_ref(
+            state: &mut (WebhookStream, teloxide::stop::StopToken),
+        ) -> teloxide::stop::StopToken {
+            state.1.clone()
+        }
+        let listener = teloxide::update_listeners::StatefulListener::new(
+            (stream, stop_token),
+            stream_ref,
+            stop_ref,
+        );
+        let res = dispatcher
+            .try_dispatch_with_listener(
+                listener,
+                Arc::new(|err: std::convert::Infallible| async move { match err {} }),
+            )
+            .await;
+        shutdown_task.abort();
+        res
+    } else {
+        match bot.get_webhook_info().await {
+            Ok(webhook) if webhook.url.is_some() => {
+                if let Err(err) = bot.delete_webhook().await {
+                    metrics.record_telegram_error(&err);
+                    warn!(error = %err, "failed to delete Telegram webhook");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                metrics.record_telegram_error(&err);
+                warn!(error = %err, "failed to get Telegram webhook info");
+            }
+        }
+        let mut listener = Polling::builder(bot)
+            .timeout(Duration::from_secs(10))
+            .build();
+        let stop_polling = listener.stop_token();
+        let shutdown_task = tokio::spawn(async move {
+            wait_for_shutdown_signal().await;
+            shutdown_metrics.mark_shutting_down();
+            info!(
+                "shutdown signal received; draining Telegram dispatcher, outbound queue, tasks, and HTTP server"
+            );
+            stop_polling.stop();
+        });
+        info!("starting slovobot-pro long-polling dispatcher");
+        let res = dispatcher
+            .try_dispatch_with_listener(
+                listener,
+                Arc::new(move |err: teloxide::RequestError| {
+                    polling_metrics.record_telegram_error(&err);
+                    if matches!(
+                        err,
+                        teloxide::RequestError::Api(
+                            teloxide::ApiError::TerminatedByOtherGetUpdates
+                        )
+                    ) {
+                        polling_metrics.record_poll_conflict();
+                    } else {
+                        polling_metrics.record_poll_error();
+                    }
+                    gif_cleanup.cancel_all();
+                    async move { warn!(error = %err, "Telegram polling error") }
+                }),
+            )
+            .await;
+        shutdown_task.abort();
+        res
+    };
+
+    #[cfg(not(feature = "miniapp"))]
+    let dispatch_result = {
+        match bot.get_webhook_info().await {
+            Ok(webhook) if webhook.url.is_some() => {
+                if let Err(err) = bot.delete_webhook().await {
+                    metrics.record_telegram_error(&err);
+                    warn!(error = %err, "failed to delete Telegram webhook");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                metrics.record_telegram_error(&err);
+                warn!(error = %err, "failed to get Telegram webhook info");
+            }
+        }
+        let mut listener = Polling::builder(bot)
+            .timeout(Duration::from_secs(10))
+            .build();
+        let stop_polling = listener.stop_token();
+        let shutdown_task = tokio::spawn(async move {
+            wait_for_shutdown_signal().await;
+            shutdown_metrics.mark_shutting_down();
+            info!(
+                "shutdown signal received; draining Telegram dispatcher, outbound queue, tasks, and HTTP server"
+            );
+            stop_polling.stop();
+        });
+        info!("starting slovobot-pro long-polling dispatcher");
+        let res = dispatcher
+            .try_dispatch_with_listener(
+                listener,
+                Arc::new(move |err: teloxide::RequestError| {
+                    polling_metrics.record_telegram_error(&err);
+                    if matches!(
+                        err,
+                        teloxide::RequestError::Api(
+                            teloxide::ApiError::TerminatedByOtherGetUpdates
+                        )
+                    ) {
+                        polling_metrics.record_poll_conflict();
+                    } else {
+                        polling_metrics.record_poll_error();
+                    }
+                    gif_cleanup.cancel_all();
+                    async move { warn!(error = %err, "Telegram polling error") }
+                }),
+            )
+            .await;
+        shutdown_task.abort();
+        res
+    };
     metrics.mark_shutting_down();
     state_for_shutdown.gif_cleanup.cancel_all();
-    shutdown_task.abort();
     if let Err(err) = &dispatch_result {
         metrics.record_telegram_error(err);
     }

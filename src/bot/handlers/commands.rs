@@ -360,6 +360,26 @@ async fn run_command(
         BotCommand::QuizOff => {
             handle_quiz_off_command(bot, state, msg).await?;
         }
+        BotCommand::Tag => {
+            #[cfg(feature = "reputation")]
+            crate::bot::tag_votes::handle_tag_command(bot, state, msg, args).await?;
+        }
+        BotCommand::Untag => {
+            #[cfg(feature = "reputation")]
+            crate::bot::tag_votes::handle_untag_command(bot, state, msg).await?;
+        }
+        BotCommand::WordsTop => {
+            #[cfg(feature = "challenges")]
+            crate::bot::taboo::handle_words_top_command(bot, state, msg, args).await?;
+        }
+        BotCommand::WordsDict => {
+            #[cfg(feature = "challenges")]
+            crate::bot::taboo::handle_words_dict_command(bot, state, msg, args).await?;
+        }
+        BotCommand::Taboo => {
+            #[cfg(feature = "challenges")]
+            crate::bot::taboo::handle_taboo_command(bot, state, msg, args).await?;
+        }
         BotCommand::ChangelogPost | BotCommand::ChangelogStatus => {
             let text = if !is_group {
                 state.cfg.messages.release_group_only.as_str()

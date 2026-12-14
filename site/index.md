@@ -122,6 +122,8 @@ Try it · Open `/help` for the module menu with quick-launch buttons, `/settings
 | `/rating` | Reputation | Everyone | Group reputation leaderboard. |
 | `/rating_commands` | Reputation | Everyone | View or configure custom reputation words and emoji reactions. |
 | `/rating_switch` | Reputation | Admin | Toggle reputation reply notifications in the chat. |
+| `/tag` | Reputation | Everyone | Start a chat vote to set a member tag (up to 16 chars, no emoji). |
+| `/untag` | Reputation | Everyone | Remove a member tag (instant for admins, or vote for members). |
 | `/q` | Quotes & Stickers | Everyone | Render a quote WebP sticker with Story, PNG, and Save-to-Pack voting buttons. |
 | `/qs` | Quotes & Stickers | Admin | Save a sticker, photo, or quote into the group sticker pack. |
 | `/qd` | Quotes & Stickers | Admin | Remove a sticker from the group sticker pack. |
@@ -138,6 +140,9 @@ Try it · Open `/help` for the module menu with quick-launch buttons, `/settings
 | `/nomat` | Challenges | Everyone | Start or check your profanity-free streak, active list, and chat records. |
 | `/nofuck_hardcore` | Challenges | Admin | Toggle hardcore checking for edits of older messages. |
 | `/pardon` | Challenges | Admin | Undo a false profanity reset within 48 hours. |
+| `/words_top` | Challenges | Everyone | View chat rankings by word category (slang, profanity, toxic, top words). |
+| `/words_dict` | Challenges | Everyone | View or edit custom slang and toxic word lists for the chat. |
+| `/taboo` | Challenges | Everyone | Start a timed no-banned-words challenge round for the chat. |
 | `/anek` | Jokes & Memes | Everyone | Fetch a Russian joke from anekdot.ru by category, year, or search. |
 | `/ia` | Jokes & Memes | Everyone | Generate a joke with an optional OpenAI-compatible API. |
 | `/gif` | Jokes & Memes | Everyone | Send an approved GIF from the shared server pool (`/gif new` for unrated voting). |

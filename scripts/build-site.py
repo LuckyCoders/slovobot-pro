@@ -18,8 +18,8 @@ CARGO_PATH = ROOT / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 MODULES_PATH = SITE_DIR / "modules.json"
 
-VERSION = "1.6.0"
-RELEASE_DATE = "2026-12-14"
+VERSION = "1.7.0"
+RELEASE_DATE = "2026-12-15"
 PRIVACY_UPDATED = "2026-12-14"
 FIRST_PUBLISHED = "2026-12-06"
 
@@ -290,6 +290,8 @@ COMMAND_DESCRIPTIONS = {
         "rating": "Group reputation leaderboard.",
         "rating_commands": "View or configure custom reputation words and emoji reactions.",
         "rating_switch": "Toggle reputation reply notifications in the chat.",
+        "tag": "Start a chat vote to set a member tag (up to 16 chars, no emoji).",
+        "untag": "Remove a member tag (instant for admins, or vote for members).",
         "q": "Render a quote WebP sticker with Story, PNG, and Save-to-Pack voting buttons.",
         "qtop": "Most-sent stickers and packs in the chat over 7 days, 30 days, or all time.",
         "qsettings": "Configure quote bubble style, backdrop, partial quote, reply, and media options.",
@@ -307,6 +309,9 @@ COMMAND_DESCRIPTIONS = {
         "nomat": "Start or check your profanity-free streak, active list, and chat records.",
         "nofuck_hardcore": "Toggle hardcore checking for edits of older messages.",
         "pardon": "Undo a false profanity reset within 48 hours.",
+        "words_top": "View chat rankings by word category (slang, profanity, toxic, top words).",
+        "words_dict": "View or edit custom slang and toxic word lists for the chat.",
+        "taboo": "Start a timed no-banned-words challenge round for the chat.",
         "anek": "Fetch a Russian joke from anekdot.ru by category, year, or search.",
         "ia": "Generate a joke with an optional OpenAI-compatible API.",
         "gif": "Send an approved GIF from the shared server pool (`/gif new` for unrated voting).",
@@ -332,6 +337,8 @@ COMMAND_DESCRIPTIONS = {
         "rating": "Таблица лидеров репутации группы.",
         "rating_commands": "Показать или настроить свои слова и эмодзи-реакции для оценок.",
         "rating_switch": "Включить или выключить уведомления о репутации в чате.",
+        "tag": "Запустить голосование за тег участника (до 16 символов, без эмодзи).",
+        "untag": "Снять тег участника (сразу для админа или голосованием для участников).",
         "q": "Стикер из цитаты с кнопками Story, PNG и голосованием «В пак».",
         "qtop": "Самые частые стикеры и паки группы за 7 дней, 30 дней или все время.",
         "qsettings": "Настройки стиля цитат, фона, частичной цитаты, ответа и медиа.",
@@ -349,6 +356,9 @@ COMMAND_DESCRIPTIONS = {
         "nomat": "Запустить или проверить серию «Без мата», активных участников и рекорды.",
         "nofuck_hardcore": "Переключить хардкор-проверку правок старых сообщений.",
         "pardon": "Отменить ошибочный сброс серии «Без мата» в течение 48 часов.",
+        "words_top": "Рейтинги участников по категориям слов (сленг, мат, токсик, топ чата).",
+        "words_dict": "Просмотр и редактирование словарей сленга и токсика для чата.",
+        "taboo": "Запустить игру на время «Табу» (продержаться без выбранных слов).",
         "anek": "Случайный анекдот с anekdot.ru по категории, году или поиску.",
         "ia": "Анекдот от нейросети (если настроен OpenAI-совместимый API).",
         "gif": "Отправить гифку из общего пула сервера (`/gif new` для оценки новых).",

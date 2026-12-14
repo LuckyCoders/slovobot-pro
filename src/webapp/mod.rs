@@ -6,9 +6,9 @@ pub mod stats;
 use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::json;
@@ -60,8 +60,25 @@ pub fn build_direct_link(
 }
 
 /// Builds the full Mini App router with security headers and strict body limits.
+pub type WebhookSender =
+    tokio::sync::mpsc::Sender<Result<teloxide::types::Update, std::convert::Infallible>>;
+
+#[derive(Clone)]
+struct WebhookEndpointState {
+    secret: Arc<Vec<u8>>,
+    tx: WebhookSender,
+    seen_updates: moka::sync::Cache<u32, ()>,
+}
+
 pub fn build_router(rt: Arc<WebAppRuntime>) -> Router {
-    Router::new()
+    build_router_with_webhook(rt, None)
+}
+
+pub fn build_router_with_webhook(
+    rt: Arc<WebAppRuntime>,
+    webhook: Option<(String, WebhookSender)>,
+) -> Router {
+    let app = Router::new()
         .route("/", get(index_handler))
         .route("/style.css", get(style_handler))
         .route("/app.js", get(app_js_handler))
@@ -71,7 +88,50 @@ pub fn build_router(rt: Arc<WebAppRuntime>) -> Router {
         .merge(stats::stats_routes())
         .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
         .layer(axum::middleware::from_fn(security_headers_middleware))
-        .with_state(rt)
+        .with_state(rt);
+
+    if let Some((secret, tx)) = webhook {
+        let wh_state = WebhookEndpointState {
+            secret: Arc::new(secret.into_bytes()),
+            tx,
+            seen_updates: moka::sync::Cache::builder()
+                .max_capacity(4096)
+                .time_to_live(std::time::Duration::from_secs(600))
+                .build(),
+        };
+        let wh_router = Router::new()
+            .route("/telegram/webhook", post(telegram_webhook_handler))
+            .layer(DefaultBodyLimit::max(512 * 1024))
+            .with_state(wh_state);
+        app.merge(wh_router)
+    } else {
+        app
+    }
+}
+
+async fn telegram_webhook_handler(
+    headers: HeaderMap,
+    State(wh): State<WebhookEndpointState>,
+    Json(update): Json<teloxide::types::Update>,
+) -> StatusCode {
+    let provided = headers
+        .get("x-telegram-bot-api-secret-token")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if !auth::ct_eq(provided.as_bytes(), &wh.secret) {
+        return StatusCode::FORBIDDEN;
+    }
+    if wh.seen_updates.contains_key(&update.id.0) {
+        return StatusCode::OK;
+    }
+    match wh.tx.try_send(Ok(update.clone())) {
+        Ok(()) => {
+            wh.seen_updates.insert(update.id.0, ());
+            StatusCode::OK
+        }
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => StatusCode::SERVICE_UNAVAILABLE,
+    }
 }
 
 async fn index_handler() -> Html<&'static str> {
@@ -221,13 +281,21 @@ async fn bootstrap_handler(
 }
 
 pub async fn run_webapp_server(bot: AppBot, state: AppState) -> anyhow::Result<()> {
+    run_webapp_server_with_webhook(bot, state, None).await
+}
+
+pub async fn run_webapp_server_with_webhook(
+    bot: AppBot,
+    state: AppState,
+    webhook: Option<(String, WebhookSender)>,
+) -> anyhow::Result<()> {
     let bind = state.cfg.webapp.bind.clone();
     let shutdown = state.shutdown.clone();
     let bot_token = state.cfg.telegram.token.clone();
     let signing_secret = state.cfg.webapp.effective_secret(&bot_token);
 
     let rt = Arc::new(WebAppRuntime::new(bot, state, bot_token, signing_secret));
-    let app = build_router(rt);
+    let app = build_router_with_webhook(rt, webhook);
 
     let listener = TcpListener::bind(&bind).await?;
     let addr = listener.local_addr()?;

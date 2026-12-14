@@ -12,7 +12,8 @@ use teloxide::payloads::SavePreparedInlineMessageSetters;
 use teloxide::prelude::*;
 use teloxide::types::{
     InlineKeyboardButton, InlineKeyboardMarkup, InlineQueryResult, InlineQueryResultArticle,
-    InputMessageContent, InputMessageContentText, ParseMode, UserId,
+    InlineQueryResultCachedSticker, InputMessageContent, InputMessageContentText, ParseMode,
+    UserId,
 };
 use tracing::warn;
 
@@ -63,6 +64,9 @@ pub fn stats_routes() -> axum::Router<Arc<WebAppRuntime>> {
         .route("/api/v1/stats/me", get(me_handler))
         .route("/api/v1/stats/me/card", get(me_card_handler))
         .route("/api/v1/stats/me/share", post(me_share_handler))
+        .route("/api/v1/stats/categories", get(categories_handler))
+        .route("/api/v1/quotes/search", get(quotes_search_handler))
+        .route("/api/v1/quotes/share", post(quotes_share_handler))
 }
 
 async fn overview_handler(
@@ -484,6 +488,262 @@ async fn me_share_handler(
                 StatusCode::BAD_GATEWAY,
                 "telegram_error",
                 "Telegram не смог подготовить карточку для отправки.",
+            )
+        })?;
+
+    Ok(Json(json!({
+        "prepared_message_id": prepared.id,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct CategoriesQuery {
+    chat_id: i64,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    period: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct CategoryLeaderRow {
+    first_name: String,
+    last_name: Option<String>,
+    total: i64,
+}
+
+async fn categories_handler(
+    user: VerifiedWebAppUser,
+    Query(query): Query<CategoriesQuery>,
+    State(rt): State<Arc<WebAppRuntime>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    verify_chat_member(&rt, query.chat_id, user.user.id).await?;
+    let cat = match query.category.as_deref().unwrap_or("slang") {
+        "mat" => "mat",
+        "toxic" => "toxic",
+        _ => "slang",
+    };
+    let days: Option<i64> = match query.period.as_deref().unwrap_or("7d") {
+        "7d" => Some(6),
+        "30d" => Some(29),
+        _ => None,
+    };
+    let pool = rt.state.db.pool();
+    let rows: Vec<CategoryLeaderRow> = if let Some(d) = days {
+        let since = chrono::Utc::now().date_naive() - chrono::Duration::days(d);
+        sqlx::query_as(
+            r#"
+            SELECT u.first_name, u.last_name, SUM(s.cnt)::BIGINT AS total
+            FROM word_category_stats s
+            JOIN users u ON u.user_id = s.user_id
+            WHERE s.chat_id = $1 AND s.category = $2 AND s.day >= $3
+            GROUP BY s.user_id, u.first_name, u.last_name
+            HAVING SUM(s.cnt) > 0
+            ORDER BY total DESC, s.user_id ASC
+            LIMIT 10
+            "#,
+        )
+        .bind(query.chat_id)
+        .bind(cat)
+        .bind(since)
+        .fetch_all(pool)
+        .await
+    } else {
+        sqlx::query_as(
+            r#"
+            SELECT u.first_name, u.last_name, SUM(s.cnt)::BIGINT AS total
+            FROM word_category_stats s
+            JOIN users u ON u.user_id = s.user_id
+            WHERE s.chat_id = $1 AND s.category = $2
+            GROUP BY s.user_id, u.first_name, u.last_name
+            HAVING SUM(s.cnt) > 0
+            ORDER BY total DESC, s.user_id ASC
+            LIMIT 10
+            "#,
+        )
+        .bind(query.chat_id)
+        .bind(cat)
+        .fetch_all(pool)
+        .await
+    }
+    .map_err(|err| {
+        warn!(chat_id = query.chat_id, error = %err, "webapp category stats failed");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Не удалось загрузить рейтинг категорий.",
+        )
+    })?;
+
+    let leaders: Vec<serde_json::Value> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let name = match r
+                .last_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(l) => format!("{} {l}", r.first_name.trim()),
+                None => r.first_name.trim().to_owned(),
+            };
+            json!({ "rank": i + 1, "name": name, "count": r.total })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "category": cat,
+        "leaders": leaders,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct QuoteSearchQuery {
+    chat_id: i64,
+    #[serde(default)]
+    q: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct GoldPoolQuoteRow {
+    sticker_file_id: String,
+    emoji: String,
+    author_name: String,
+    text: String,
+}
+
+async fn quotes_search_handler(
+    user: VerifiedWebAppUser,
+    Query(query): Query<QuoteSearchQuery>,
+    State(rt): State<Arc<WebAppRuntime>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    verify_chat_member(&rt, query.chat_id, user.user.id).await?;
+    let term = query.q.as_deref().unwrap_or("").trim();
+    if term.chars().count() > 80 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "query_too_long",
+            "Поисковый запрос не должен превышать 80 символов.",
+        ));
+    }
+    let pattern = format!(
+        "%{}%",
+        term.replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let rows: Vec<GoldPoolQuoteRow> = sqlx::query_as(
+        r#"
+        SELECT
+            spi.sticker_file_id,
+            spi.emoji,
+            COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), 'Участник') AS author_name,
+            COALESCE(m.text, '') AS text
+        FROM sticker_pack_items spi
+        JOIN sticker_packs sp ON sp.id = spi.pack_id
+        LEFT JOIN messages m ON m.chat_id = sp.chat_id AND m.message_id = spi.source_message_id
+        LEFT JOIN users u ON u.user_id = m.user_id
+        WHERE sp.chat_id = $1
+          AND ($2 = '' OR COALESCE(m.text, '') ILIKE $3 ESCAPE '\' OR COALESCE(u.first_name, '') ILIKE $3 ESCAPE '\')
+        ORDER BY spi.created_at DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(query.chat_id)
+    .bind(term)
+    .bind(&pattern)
+    .fetch_all(rt.state.db.pool())
+    .await
+    .map_err(|err| {
+        warn!(chat_id = query.chat_id, error = %err, "webapp gold pool search failed");
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Не удалось выполнить поиск по Золотому фонду.",
+        )
+    })?;
+
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            let preview: String = r.text.chars().take(140).collect();
+            json!({
+                "sticker_file_id": r.sticker_file_id,
+                "emoji": r.emoji,
+                "author": r.author_name,
+                "text": preview,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({ "items": items })))
+}
+
+#[derive(Debug, Deserialize)]
+struct QuoteShareRequest {
+    chat_id: i64,
+    sticker_file_id: String,
+}
+
+async fn quotes_share_handler(
+    user: VerifiedWebAppUser,
+    State(rt): State<Arc<WebAppRuntime>>,
+    Json(req): Json<QuoteShareRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    verify_chat_member(&rt, req.chat_id, user.user.id).await?;
+    let belongs: Option<(i64,)> = sqlx::query_as(
+        r#"
+        SELECT spi.id
+        FROM sticker_pack_items spi
+        JOIN sticker_packs sp ON sp.id = spi.pack_id
+        WHERE sp.chat_id = $1 AND spi.sticker_file_id = $2
+        LIMIT 1
+        "#,
+    )
+    .bind(req.chat_id)
+    .bind(&req.sticker_file_id)
+    .fetch_optional(rt.state.db.pool())
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Не удалось проверить стикер.",
+        )
+    })?;
+    if belongs.is_none() {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "sticker_not_found",
+            "Этот стикер не принадлежит стикерпакам текущего чата.",
+        ));
+    }
+
+    let uid = u64::try_from(user.user.id).map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "bad_user",
+            "Некорректный ID пользователя.",
+        )
+    })?;
+    let sticker = InlineQueryResultCachedSticker::new(
+        format!("gold_{}_{}", req.chat_id, belongs.map(|b| b.0).unwrap_or(0)),
+        teloxide::types::FileId(req.sticker_file_id),
+    );
+    let prepared = rt
+        .bot
+        .save_prepared_inline_message(UserId(uid), InlineQueryResult::CachedSticker(sticker))
+        .allow_group_chats(true)
+        .allow_user_chats(true)
+        .await
+        .map_err(|err| {
+            rt.state.metrics.record_telegram_error(&err);
+            warn!(error = %err, "savePreparedInlineMessage failed for gold pool share");
+            api_error(
+                StatusCode::BAD_GATEWAY,
+                "telegram_error",
+                "Telegram не смог подготовить стикер для отправки.",
             )
         })?;
 

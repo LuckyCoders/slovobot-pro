@@ -830,6 +830,131 @@ async function renderStatsTab() {
       }
       body.appendChild(rCard);
     }
+
+    // 7. Category Word Rankings (#14)
+    const catCard = el('div', { class: 'card' });
+    const catList = el('div', { class: 'muted', text: 'Загрузка...' });
+    let activeCat = 'slang';
+    const loadCat = async (cat) => {
+      activeCat = cat;
+      clear(catList);
+      catList.appendChild(el('div', { class: 'muted', text: 'Загрузка...' }));
+      try {
+        const res = await apiJson(
+          `/api/v1/stats/categories?chat_id=${state.chatId}&category=${encodeURIComponent(cat)}&period=${encodeURIComponent(state.statsPeriod === 'today' ? '7d' : state.statsPeriod)}`
+        );
+        clear(catList);
+        if (!res.leaders?.length) {
+          catList.appendChild(el('div', { class: 'muted', text: 'Пока нет совпадений за период.' }));
+        } else {
+          for (const row of res.leaders) {
+            catList.appendChild(
+              el('div', { class: 'list-row' }, [
+                el('span', { text: `${row.rank}. ${row.name}` }),
+                el('span', { class: 'muted', text: String(row.count) }),
+              ])
+            );
+          }
+        }
+      } catch (e) {
+        clear(catList);
+        catList.appendChild(el('div', { class: 'muted', text: e.message }));
+      }
+    };
+    const catBtns = [
+      ['slang', '⚡ Сленг'],
+      ['mat', '🤬 Мат'],
+      ['toxic', '☣️ Токсик'],
+    ].map(([id, label]) =>
+      el('button', {
+        class: id === activeCat ? 'pill active' : 'pill',
+        type: 'button',
+        text: label,
+        onClick: (ev) => {
+          haptic('impact', 'light');
+          for (const b of ev.currentTarget.parentElement.children) b.classList.remove('active');
+          ev.currentTarget.classList.add('active');
+          loadCat(id);
+        },
+      })
+    );
+    catCard.appendChild(el('div', { class: 'card-title', text: '🏷 Рейтинги категорий' }));
+    catCard.appendChild(el('div', { class: 'pills' }, catBtns));
+    catCard.appendChild(catList);
+    body.appendChild(catCard);
+    loadCat(activeCat);
+
+    // 8. Gold Pool Search & Share (per-chat stickerpack quotes)
+    const goldCard = el('div', { class: 'card' });
+    const goldInput = el('input', {
+      type: 'search',
+      placeholder: 'Поиск по цитатам чата...',
+      maxlength: '80',
+      style: 'width:100%;padding:8px 10px;border-radius:10px;border:1px solid rgba(148,163,184,0.3);background:transparent;color:inherit;margin-bottom:8px;',
+    });
+    const goldList = el('div');
+    const runGoldSearch = async () => {
+      clear(goldList);
+      goldList.appendChild(el('div', { class: 'muted', text: 'Поиск...' }));
+      try {
+        const res = await apiJson(
+          `/api/v1/quotes/search?chat_id=${state.chatId}&q=${encodeURIComponent(goldInput.value.trim())}`
+        );
+        clear(goldList);
+        if (!res.items?.length) {
+          goldList.appendChild(el('div', { class: 'muted', text: 'В Золотом фонде чата ничего не найдено.' }));
+          return;
+        }
+        for (const item of res.items) {
+          const shareBtn = el('button', {
+            class: 'pill',
+            type: 'button',
+            text: '📤 В чат',
+            onClick: async () => {
+              haptic('impact', 'light');
+              try {
+                const sh = await apiJson('/api/v1/quotes/share', {
+                  method: 'POST',
+                  body: { chat_id: state.chatId, sticker_file_id: item.sticker_file_id },
+                });
+                if (tg?.shareMessage && sh.prepared_message_id) {
+                  tg.shareMessage(sh.prepared_message_id, (ok) => {
+                    if (ok) showToast('Стикер отправлен!');
+                  });
+                } else {
+                  showToast('Откройте приложение в Telegram, чтобы отправить стикер.');
+                }
+              } catch (e) {
+                showToast(e.message);
+              }
+            },
+          });
+          goldList.appendChild(
+            el('div', { class: 'list-row' }, [
+              el('span', { text: `${item.emoji || '💬'} ${item.author}: ${item.text || '(стикер)'}` }),
+              shareBtn,
+            ])
+          );
+        }
+      } catch (e) {
+        clear(goldList);
+        goldList.appendChild(el('div', { class: 'muted', text: e.message }));
+      }
+    };
+    const searchBtn = el('button', {
+      class: 'btn',
+      type: 'button',
+      text: '🔍 Найти в Золотом фонде',
+      onClick: () => {
+        haptic('impact', 'light');
+        runGoldSearch();
+      },
+    });
+    goldCard.appendChild(el('div', { class: 'card-title', text: '🏆 Золотой фонд чата' }));
+    goldCard.appendChild(goldInput);
+    goldCard.appendChild(searchBtn);
+    goldCard.appendChild(goldList);
+    body.appendChild(goldCard);
   } catch (err) {
     clear(body);
     body.appendChild(el('div', { class: 'card muted', text: err.message }));

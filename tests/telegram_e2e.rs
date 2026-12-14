@@ -5485,3 +5485,250 @@ async fn v1_6_miniapp_quiz_stats_auth_and_summary() {
 
     server_handle.abort();
 }
+
+#[tokio::test]
+#[cfg(all(
+    feature = "miniapp",
+    feature = "reputation",
+    feature = "challenges",
+    feature = "fun"
+))]
+async fn v1_7_tag_votes_taboo_inline_and_webhook() {
+    use slovobot_pro::bot::inline::handle_inline_query;
+    use slovobot_pro::bot::taboo::run_taboo_rounds_expiry_tick;
+    use slovobot_pro::bot::tag_votes::run_tag_votes_expiry_tick;
+    use slovobot_pro::webapp::auth::hmac_sha256;
+    use slovobot_pro::webapp::build_router_with_webhook;
+    use slovobot_pro::webapp::middleware::WebAppRuntime;
+
+    const GROUP: i64 = -100_971_700_001;
+    const ADMIN: i64 = 71_701;
+    const BOB: i64 = 71_702;
+    const CHARLIE: i64 = 71_703;
+    const DAVE: i64 = 71_704;
+
+    let Some(mut ctx) = TestContext::new(&[GROUP], &[ADMIN, BOB, CHARLIE, DAVE]).await else {
+        return;
+    };
+    ctx.enable_all_modules(&[GROUP]).await;
+    Arc::make_mut(&mut ctx.state.cfg).telegram.token = "123456:E2E_V17_TOKEN".to_owned();
+    Arc::make_mut(&mut ctx.state.cfg).webapp.enabled = true;
+    Arc::make_mut(&mut ctx.state.cfg).webapp.public_url =
+        Some("https://slovobot.example.test".to_owned());
+
+    // Seed group chat & users.
+    ctx.send(message(GROUP, 1, ADMIN, "привет чат")).await;
+    ctx.send(message(GROUP, 2, BOB, "кринж и дебил")).await;
+    ctx.send(message(GROUP, 3, CHARLIE, "имба")).await;
+    ctx.send(message(GROUP, 4, DAVE, "база")).await;
+
+    // 1. #40 Tag vote lifecycle: /tag -> ballots -> expiry -> setChatMemberTag.
+    ctx.mock.set_response(
+        "getChatMember",
+        json!({
+            "status": "administrator",
+            "user": user(BOT_ID),
+            "can_manage_tags": true
+        }),
+    );
+    ctx.mock.set_response("setChatMemberTag", json!(true));
+    // Note: telegram_mock returns the same getChatMember stub unless overridden per user,
+    // so verify validate_tag_text + DB vote lifecycle + expiry tick with a regular member response.
+    ctx.mock.set_response(
+        "getChatMember",
+        json!({
+            "status": "member",
+            "user": user(BOB),
+            "can_manage_tags": true
+        }),
+    );
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 50, BOT_ID, "poll"));
+    ctx.send(reply(
+        message(GROUP, 10, ADMIN, "/tag Хранитель мемов"),
+        message(GROUP, 2, BOB, "кринж и дебил"),
+    ))
+    .await;
+    let poll_req = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        poll_req.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Хранитель мемов")
+    );
+
+    let vote_id: i64 =
+        sqlx::query_scalar("SELECT id FROM tag_votes WHERE chat_id = $1 AND status = 'open'")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+
+    // 3 Yes votes (meeting default quorum = 3).
+    for (idx, uid) in [ADMIN, CHARLIE, DAVE].into_iter().enumerate() {
+        ctx.callback(
+            &format!("tag_yes_{idx}"),
+            uid,
+            &format!("tagv:{vote_id}:yes"),
+            message(GROUP, 50, BOT_ID, "poll"),
+        )
+        .await;
+    }
+
+    // Expire vote and run tick -> must call setChatMemberTag once and mark 'applied'.
+    ctx.mock.take_requests();
+    let future = chrono::Utc::now() + chrono::Duration::minutes(30);
+    let resolved = run_tag_votes_expiry_tick(&ctx.bot, &ctx.state, future)
+        .await
+        .unwrap();
+    assert_eq!(resolved, 1);
+    let set_reqs = ctx.mock.requests("setChatMemberTag");
+    assert_eq!(set_reqs.len(), 1);
+    assert_eq!(set_reqs[0].fields["tag"], "Хранитель мемов");
+
+    // Re-running tick is idempotent (0 calls).
+    ctx.mock.take_requests();
+    let resolved_again = run_tag_votes_expiry_tick(&ctx.bot, &ctx.state, future)
+        .await
+        .unwrap();
+    assert_eq!(resolved_again, 0);
+    assert!(ctx.mock.requests("setChatMemberTag").is_empty());
+
+    // 2. #14 /words_top + /taboo custom words (including Russian stopwords!).
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 20, ADMIN, "/words_top slang 7d"))
+        .await;
+    let wt_req = only_request(&ctx.mock, "sendMessage");
+    assert!(wt_req.fields["text"].as_str().unwrap().contains("Сленг"));
+
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 60, BOT_ID, "taboo"));
+    ctx.send(message(
+        GROUP,
+        21,
+        ADMIN,
+        "/taboo 1h спасибо, ладно, короче",
+    ))
+    .await;
+    let round_id: i64 =
+        sqlx::query_scalar("SELECT id FROM taboo_rounds WHERE chat_id = $1 AND status = 'active'")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+
+    // BOB joins; ADMIN says «короче» -> breaks ADMIN's streak, BOB stays clean.
+    ctx.callback(
+        "taboo_join",
+        BOB,
+        &format!("taboo:{round_id}:join"),
+        message(GROUP, 60, BOT_ID, "taboo"),
+    )
+    .await;
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 22, ADMIN, "короче, всем пока"))
+        .await;
+    let break_msgs = ctx.mock.requests("sendMessage");
+    assert!(break_msgs.iter().any(|r| {
+        r.fields["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Табу нарушено")
+    }));
+
+    // Expire round -> BOB wins, ADMIN is in fallen list.
+    ctx.mock.take_requests();
+    let done = run_taboo_rounds_expiry_tick(
+        &ctx.bot,
+        &ctx.state,
+        chrono::Utc::now() + chrono::Duration::hours(2),
+    )
+    .await
+    .unwrap();
+    assert_eq!(done, 1);
+
+    // 3. Inline query handler (`q <text>`).
+    ctx.mock.take_requests();
+    ctx.mock.set_response("answerInlineQuery", json!(true));
+    let iq: teloxide::types::InlineQuery = serde_json::from_value(json!({
+        "id": "iq_1",
+        "from": user(ADMIN),
+        "query": "q Привет из инлайна",
+        "offset": ""
+    }))
+    .unwrap();
+    handle_inline_query(ctx.bot.clone(), iq, ctx.state.clone())
+        .await
+        .unwrap();
+    let iq_reqs = ctx.mock.requests("answerInlineQuery");
+    assert_eq!(iq_reqs.len(), 1);
+
+    // 4. Webhook secret validation (403 on wrong secret, 200 on valid secret) + Mini App categories API.
+    let (wh_tx, mut wh_rx) = tokio::sync::mpsc::channel(8);
+    let rt = Arc::new(WebAppRuntime::new(
+        ctx.bot.clone(),
+        ctx.state.clone(),
+        ctx.state.cfg.telegram.token.clone(),
+        ctx.state
+            .cfg
+            .webapp
+            .effective_secret(&ctx.state.cfg.telegram.token),
+    ));
+    let app = build_router_with_webhook(rt, Some(("super_secret_v17".to_owned(), wh_tx)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let client = reqwest::Client::new();
+    let sample_update = json!({
+        "update_id": 999_001,
+        "message": message(GROUP, 77, ADMIN, "webhook ping")
+    });
+    let r_bad = client
+        .post(format!("http://{addr}/telegram/webhook"))
+        .header("X-Telegram-Bot-Api-Secret-Token", "wrong_token")
+        .json(&sample_update)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_bad.status(), 403);
+
+    let r_ok = client
+        .post(format!("http://{addr}/telegram/webhook"))
+        .header("X-Telegram-Bot-Api-Secret-Token", "super_secret_v17")
+        .json(&sample_update)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_ok.status(), 200);
+    assert!(wh_rx.try_recv().is_ok());
+
+    let bot_token = ctx.state.cfg.telegram.token.clone();
+    let now_s = chrono::Utc::now().timestamp().to_string();
+    let user_json = format!(r#"{{"id":{ADMIN},"first_name":"Admin"}}"#);
+    let dcs = format!("auth_date={now_s}\nuser={user_json}");
+    let sk = hmac_sha256(b"WebAppData", bot_token.as_bytes());
+    let hash = hex::encode(hmac_sha256(&sk, dcs.as_bytes()));
+    let mut ser = url::form_urlencoded::Serializer::new(String::new());
+    ser.append_pair("auth_date", &now_s);
+    ser.append_pair("user", &user_json);
+    ser.append_pair("hash", &hash);
+    let init_data = ser.finish();
+    let r_cat = client
+        .get(format!(
+            "http://{addr}/api/v1/stats/categories?chat_id={GROUP}&category=slang&period=7d"
+        ))
+        .header("Authorization", format!("tma {init_data}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_cat.status(), 200);
+    let cat_json: Value = r_cat.json().await.unwrap();
+    assert_eq!(cat_json["category"], "slang");
+
+    srv.abort();
+}

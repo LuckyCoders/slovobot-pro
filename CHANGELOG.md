@@ -2,6 +2,24 @@
 
 Изменения разложены по версиям. Формат опирается на [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), номера версий следуют [SemVer](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-15
+
+### Для пользователей
+
+- Голосование за теги участников (/tag и /untag): ответьте на сообщение с подписью до 16 символов без эмодзи, чат голосует «За / Против», админ может отменить или снять тег.
+- Рейтинги по категориям слов (/words_top): сленг, мат, токсик и топ чата с просмотром списка слов; админы дополняют словари через /words_dict.
+- Игра на время «Табу» (/taboo): продержитесь без выбранных слов (slang, toxic, mat, top или свой список через запятую); серия /nomat не затрагивается.
+- Inline-режим (@slovobot_pro_bot): из строки ввода любого чата можно отправить гифку, анекдот (anek) или мгновенную цитату (q текст).
+- В Mini App (/app -> «Статистика») появились рейтинги категорий и поиск по Золотому фонду цитат чата с отправкой стикера в чат.
+
+### Технические изменения
+
+- Миграция `0022` (`migrations/0022_v1_7_tags_and_taboo.sql`): настройки голосований за теги и `/taboo` в `chats`, таблицы `tag_votes`, `tag_vote_ballots`, `chat_word_dictionaries`, `word_category_stats`, `taboo_rounds`, `taboo_participants`, `taboo_events` и перенос при `migrate_chat_id`.
+- Реализованы `src/bot/tag_votes.rs` (raw Bot API `getChatMember` + `setChatMemberTag` с проверкой `can_manage_tags` и защитой от перезаписи существующего тега), `src/features/word_categories.rs`, `src/bot/taboo.rs`, `src/bot/inline.rs` и планировщики истечения в `src/bot/schedulers.rs`.
+- Добавлен опциональный режим Telegram Webhook (`TELEGRAM_WEBHOOK_URL` + `TELEGRAM_WEBHOOK_SECRET`, маршрут `POST /telegram/webhook` с constant-time проверкой заголовка `X-Telegram-Bot-Api-Secret-Token` и fail-closed `403`, по умолчанию остается long polling).
+- В Mini App добавлены эндпоинты `/api/v1/stats/categories`, `/api/v1/quotes/search` и `/api/v1/quotes/share` (`savePreparedInlineMessage` с проверкой принадлежности стикера текущему чату).
+- Зафиксирован боевой замер таблицы `messages` (`5 067` строк / `2.9 МБ`) и порог партиционирования (`> 2 млн` строк или `> 2 ГБ`) в `docs/LOADTEST_REPORT.md`.
+
 ## [1.6.0] - 2026-12-14
 
 ### Для пользователей

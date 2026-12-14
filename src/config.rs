@@ -107,6 +107,10 @@ pub struct TelegramConfig {
     #[serde(default)]
     pub proxy_url: Option<String>,
     #[serde(default)]
+    pub webhook_url: Option<String>,
+    #[serde(default)]
+    pub webhook_secret: Option<String>,
+    #[serde(default)]
     pub owner_user_id: Option<i64>,
     #[serde(default)]
     pub gif_batch_cleanup_secs: u64,
@@ -128,6 +132,8 @@ impl Default for TelegramConfig {
             token: String::new(),
             api_url: None,
             proxy_url: None,
+            webhook_url: None,
+            webhook_secret: None,
             owner_user_id: None,
             gif_batch_cleanup_secs: 0,
             auto_cleanup_secs: default_auto_cleanup_secs(),
@@ -143,6 +149,14 @@ impl fmt::Debug for TelegramConfig {
             .field("token", &"[REDACTED]")
             .field("api_url", &self.api_url.as_ref().map(|_| "[CONFIGURED]"))
             .field("proxy_url", &self.proxy_url.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "webhook_url",
+                &self.webhook_url.as_ref().map(|_| "[CONFIGURED]"),
+            )
+            .field(
+                "webhook_secret",
+                &self.webhook_secret.as_ref().map(|_| "[REDACTED]"),
+            )
             .field("owner_user_id", &self.owner_user_id)
             .field("gif_batch_cleanup_secs", &self.gif_batch_cleanup_secs)
             .field("auto_cleanup_secs", &self.auto_cleanup_secs)
@@ -646,6 +660,12 @@ impl AppConfig {
         if let Some(v) = non_empty_env("TELEGRAM_PROXY") {
             self.telegram.proxy_url = Some(v);
         }
+        if let Some(v) = non_empty_env("TELEGRAM_WEBHOOK_URL") {
+            self.telegram.webhook_url = Some(v);
+        }
+        if let Some(v) = non_empty_env("TELEGRAM_WEBHOOK_SECRET") {
+            self.telegram.webhook_secret = Some(v);
+        }
         if let Some(v) = parse_env::<i64>("BOT_OWNER_USER_ID")? {
             self.telegram.owner_user_id = Some(v);
         }
@@ -730,6 +750,27 @@ impl AppConfig {
     pub fn validate_for_runtime(&self) -> Result<()> {
         if let Some(api_url) = self.telegram.api_url.as_deref() {
             validate_http_url("telegram.api_url", api_url)?;
+        }
+        if let Some(webhook_url) = self.telegram.webhook_url.as_deref() {
+            let parsed = url::Url::parse(webhook_url)
+                .map_err(|err| anyhow::anyhow!("invalid telegram.webhook_url: {err}"))?;
+            anyhow::ensure!(
+                parsed.scheme() == "https",
+                "telegram.webhook_url must use https://"
+            );
+            let secret = self
+                .telegram
+                .webhook_secret
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("");
+            anyhow::ensure!(
+                (1..=256).contains(&secret.len())
+                    && secret
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "TELEGRAM_WEBHOOK_SECRET must be 1..=256 ASCII [A-Za-z0-9_-] chars when TELEGRAM_WEBHOOK_URL is set"
+            );
         }
         if let Some(anek_url) = self.storage.anekdot_base_url.as_deref() {
             validate_http_url("storage.anekdot_base_url", anek_url)?;
@@ -844,6 +885,11 @@ pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
         "day_stats" | "pidor_stats" | "human_stats" => Some("day_stats"),
         "day_settings" => Some("day_settings"),
         "app" => Some("app"),
+        "tag" => Some("tag"),
+        "untag" => Some("untag"),
+        "words_top" => Some("words_top"),
+        "words_dict" => Some("words_dict"),
+        "taboo" => Some("taboo"),
         _ => None,
     }
 }

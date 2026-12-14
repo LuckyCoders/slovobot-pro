@@ -8,6 +8,7 @@ pub mod cooldowns;
 pub mod dm_settings;
 mod gif_cleanup;
 pub mod handlers;
+pub mod inline;
 pub mod modules;
 pub mod outbound;
 #[cfg(feature = "quotes")]
@@ -15,6 +16,10 @@ pub mod quote_handler;
 pub mod releases;
 pub mod schedulers;
 pub mod services;
+#[cfg(feature = "challenges")]
+pub mod taboo;
+#[cfg(feature = "reputation")]
+pub mod tag_votes;
 pub mod telegram;
 
 use std::collections::HashMap;

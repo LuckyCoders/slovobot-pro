@@ -161,6 +161,7 @@ async fn process_message(bot: &AppBot, msg: &Message, state: &AppState) -> AppRe
         && let Some(text) = text_opt
     {
         check_nofuck_violation(bot, msg, text, &entities, state).await?;
+        crate::bot::taboo::record_word_categories_and_taboo(bot, state, msg, text, false).await?;
     }
 
     // 3. DM forwarded messages -> debounced multi-bubble quote sticker!
@@ -754,6 +755,7 @@ async fn process_edited_message(bot: &AppBot, msg: &Message, state: &AppState) -
         && let Some(text) = text_opt
     {
         check_nofuck_violation(bot, msg, text, &entities, state).await?;
+        crate::bot::taboo::record_word_categories_and_taboo(bot, state, msg, text, true).await?;
     }
     #[cfg(not(feature = "challenges"))]
     let _ = (bot, modules);
