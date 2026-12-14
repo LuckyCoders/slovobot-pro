@@ -211,6 +211,7 @@
             <ul class="plain-list">
               <li>Single <code>+</code> and <code>-</code> votes are free. Multi-point votes (<code>+3</code> or <code>5/10</code>) spend the same points from the giver and scale their cooldown.</li>
               <li>A member&#x27;s balance never drops below zero, and trying to push someone negative returns a short explanation instead of silence.</li>
+              <li>Reply <code>/tag &lt;label&gt;</code> (up to 16 chars, no emoji) to start a chat vote that sets a Telegram member tag via <code>setChatMemberTag</code> with quorum, member veto, and admin <code>/untag</code>.</li>
               <li>Admins can silence reputation reply notices with <code>/rating_switch</code> while keeping scores counted.</li>
             </ul>
             <details class="module-admin-note">
@@ -261,6 +262,7 @@
             <ul class="plain-list">
               <li><code>/toxic</code> displays how long the current holder has worn the crown alongside the group&#x27;s Hall of Fame.</li>
               <li><code>/nomat</code> separates active streaks from chat records and includes one-tap Start and Leave buttons.</li>
+              <li><code>/words_top</code> ranks slang, profanity, toxic, and chat top-word usage (with admin-editable <code>/words_dict</code>), while <code>/taboo</code> runs timed no-banned-words rounds without resetting <code>/nomat</code>.</li>
               <li>The profanity filter checks new messages and edits against Russian morphology, transliteration, masks, and split words; admins can undo false resets within 48 hours via <code>/pardon</code>.</li>
             </ul>
             <details class="module-admin-note">
@@ -278,6 +280,7 @@
               <li><code>/anek</code> supports <code>fresh</code>, <code>best</code>, <code>old</code>, <code>month</code>, <code>year</code>, specific years like <code>2004</code>, and keyword search, with a Next button on every post.</li>
               <li><code>/ia</code> generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works without external AI keys.</li>
               <li><code>/gif</code> (and <code>/gif new</code> for rating) shares a server-wide GIF pool by default (<code>GIF_POOL_SCOPE=global</code>), while <code>/sticker</code> and <code>/sticker top</code> stay isolated per chat.</li>
+              <li>Inline mode (<code>@slovobot_pro_bot gif</code>, <code>anek</code>, or <code>q &lt;text&gt;</code>) lets you drop approved GIFs, jokes, or instant formatted quotes from any chat input box.</li>
             </ul>
             <details class="module-admin-note">
               <summary><span>Admin controls for this module</span></summary>
@@ -293,6 +296,7 @@
             <ul class="plain-list">
               <li>Daily 5-quote rounds use the same deterministic seed for every member, with speed bonus, streaks, 50/50 hints, and anti-copy QuotLy glass cards.</li>
               <li>Party mode adds unlimited 3-life runs with Gold Pool (stickerpack quotes, available even with <code>archive_texts = FALSE</code>), Fresh, and Archaeology filters.</li>
+              <li>Wrapped stats include word category leaderboards and a per-chat Gold Pool quote search with one-tap sticker sharing back to the chat.</li>
               <li>Privacy stays fail-closed: <code>initData</code> HMAC verification, live <code>getChatMember</code> checks, <code>/quiz_off</code> personal opt-out, and instant <code>/forget_me</code> scrubbing.</li>
             </ul>
             <details class="module-admin-note">

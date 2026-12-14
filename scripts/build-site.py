@@ -87,6 +87,7 @@ MODULE_DETAILS = {
             "items": [
                 "Single `+` and `-` votes are free. Multi-point votes (`+3` or `5/10`) spend the same points from the giver and scale their cooldown.",
                 "A member's balance never drops below zero, and trying to push someone negative returns a short explanation instead of silence.",
+                "Reply `/tag <label>` (up to 16 chars, no emoji) to start a chat vote that sets a Telegram member tag via `setChatMemberTag` with quorum, member veto, and admin `/untag`.",
                 "Admins can silence reputation reply notices with `/rating_switch` while keeping scores counted.",
             ],
             "admin_note": "Admins manage custom words and emoji reactions with `/rating_commands` or toggle notices in private `/settings`.",
@@ -127,6 +128,7 @@ MODULE_DETAILS = {
             "items": [
                 "`/toxic` displays how long the current holder has worn the crown alongside the group's Hall of Fame.",
                 "`/nomat` separates active streaks from chat records and includes one-tap Start and Leave buttons.",
+                "`/words_top` ranks slang, profanity, toxic, and chat top-word usage (with admin-editable `/words_dict`), while `/taboo` runs timed no-banned-words rounds without resetting `/nomat`.",
                 "The profanity filter checks new messages and edits against Russian morphology, transliteration, masks, and split words; admins can undo false resets within 48 hours via `/pardon`.",
             ],
             "admin_note": "Admins toggle hardcore checking with `/nofuck_hardcore` and pardon false hits with `/pardon`.",
@@ -140,6 +142,7 @@ MODULE_DETAILS = {
                 "`/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search, with a Next button on every post.",
                 "`/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works without external AI keys.",
                 "`/gif` (and `/gif new` for rating) shares a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sticker` and `/sticker top` stay isolated per chat.",
+                "Inline mode (`@slovobot_pro_bot gif`, `anek`, or `q <text>`) lets you drop approved GIFs, jokes, or instant formatted quotes from any chat input box.",
             ],
             "admin_note": "Admins can turn group GIF commands off or back on with `/gif_off`, or disable the whole module in private `/settings`.",
         },
@@ -152,6 +155,7 @@ MODULE_DETAILS = {
             "items": [
                 "Daily 5-quote rounds use the same deterministic seed for every member, with speed bonus, streaks, 50/50 hints, and anti-copy QuotLy glass cards.",
                 "Party mode adds unlimited 3-life runs with Gold Pool (stickerpack quotes, available even with `archive_texts = FALSE`), Fresh, and Archaeology filters.",
+                "Wrapped stats include word category leaderboards and a per-chat Gold Pool quote search with one-tap sticker sharing back to the chat.",
                 "Privacy stays fail-closed: `initData` HMAC verification, live `getChatMember` checks, `/quiz_off` personal opt-out, and instant `/forget_me` scrubbing.",
             ],
             "admin_note": "Enabled as the 7th independent module in `/settings` (off by default in brand-new groups); admins can also toggle the quiz profanity filter.",
@@ -195,6 +199,7 @@ MODULE_DETAILS = {
             "items": [
                 "Обычные `+` и `-` бесплатны. Оценки вроде `+3` или `5/10` списывают столько же очков у отправителя и увеличивают паузу.",
                 "Баланс участника не уходит ниже нуля, а при попытке увести кого-то в минус бот коротко объясняет причину вместо молчания.",
+                "Команда `/tag <текст>` в ответ на сообщение запускает голосование чата за Telegram-тег участника (до 16 символов, без эмодзи) с кворумом, вето участника и снятием через `/untag`.",
                 "Админы могут отключить уведомления о плюсах командой `/rating_switch`, сохранив сам подсчет.",
             ],
             "admin_note": "Админы задают свои слова и реакции через `/rating_commands` и управляют уведомлениями в приватной панели `/settings`.",
@@ -236,6 +241,7 @@ MODULE_DETAILS = {
             "items": [
                 "`/toxic` показывает, сколько держится текущий обладатель короны, и выводит «Зал славы токсиков».",
                 "`/nomat` разделяет текущие активные серии и рекорды чата и дает кнопки «Начать серию» и «Выйти».",
+                "`/words_top` строит рейтинги по сленгу, мату, токсику и топ-словам (словари дополняются через `/words_dict`), а `/taboo` запускает раунд на время без запрещенных слов.",
                 "Антимат проверяет новые посты и правки по русской морфологии, транслиту, маскам и словам через пробел, а ошибочный сброс админ снимает через `/pardon` за 48 часов.",
             ],
             "admin_note": "Админы включают хардкор-режим через `/nofuck_hardcore` и отменяют ложный сброс через `/pardon`.",
@@ -249,6 +255,7 @@ MODULE_DETAILS = {
                 "`/anek` понимает категории `fresh`, `best`, `old`, `month`, `year`, конкретный год вроде `2004` и поиск по теме.",
                 "`/ia` придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальное работает без внешних нейросетей.",
                 "`/gif` и `/gif new` берут гифки из общего пула сервера (`GIF_POOL_SCOPE=global`), а `/sticker` и `/sticker top` остаются отдельными для каждого чата.",
+                "Inline-режим (`@slovobot_pro_bot gif`, `anek` или `q <текст>`) позволяет отправлять одобренные гифки, анекдоты и мгновенные цитаты из любого чата.",
             ],
             "admin_note": "Админы отключают гифки командой `/gif_off` или выключают весь модуль целиком в приватной панели `/settings`.",
         },
@@ -261,6 +268,7 @@ MODULE_DETAILS = {
             "items": [
                 "«Цитата дня» дает 5 общих вопросов на весь чат, бонусы за скорость и серии, подсказку 50/50 и карточки QuotLy без имени автора.",
                 "Режим Пати работает на 3 жизни с фильтрами «Золотой фонд» (стикерпаки работают даже при выключенном архиве текстов), «Свежак» и «Археология».",
+                "Во вкладке «Статистика» доступны рейтинги по категориям слов и поиск по Золотому фонду цитат чата с отправкой стикера в один клик.",
                 "Доступ fail-closed: проверка `initData` по HMAC-SHA256, живой `getChatMember`, личный отказ `/quiz_off` и мгновенная очистка по `/forget_me`.",
             ],
             "admin_note": "Отдельный 7-й модуль в `/settings` (в новых чатах выключен по умолчанию); админ может включить фильтр мата для вопросов.",

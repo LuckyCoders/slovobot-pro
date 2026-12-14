@@ -40,6 +40,7 @@ Try it · Reply to any message with `+`, `-`, `+3`, or `5/10`, react with 👍 o
 
 - Single `+` and `-` votes are free. Multi-point votes (`+3` or `5/10`) spend the same points from the giver and scale their cooldown.
 - A member's balance never drops below zero, and trying to push someone negative returns a short explanation instead of silence.
+- Reply `/tag <label>` (up to 16 chars, no emoji) to start a chat vote that sets a Telegram member tag via `setChatMemberTag` with quorum, member veto, and admin `/untag`.
 - Admins can silence reputation reply notices with `/rating_switch` while keeping scores counted.
 - Admins manage custom words and emoji reactions with `/rating_commands` or toggle notices in private `/settings`.
 
@@ -75,6 +76,7 @@ Try it · Check who holds the crown with `/toxic`, or start a profanity-free str
 
 - `/toxic` displays how long the current holder has worn the crown alongside the group's Hall of Fame.
 - `/nomat` separates active streaks from chat records and includes one-tap Start and Leave buttons.
+- `/words_top` ranks slang, profanity, toxic, and chat top-word usage (with admin-editable `/words_dict`), while `/taboo` runs timed no-banned-words rounds without resetting `/nomat`.
 - The profanity filter checks new messages and edits against Russian morphology, transliteration, masks, and split words; admins can undo false resets within 48 hours via `/pardon`.
 - Admins toggle hardcore checking with `/nofuck_hardcore` and pardon false hits with `/pardon`.
 
@@ -87,6 +89,7 @@ Try it · Fetch a Russian joke with `/anek` (or `/anek best`), pull a GIF with `
 - `/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search, with a Next button on every post.
 - `/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works without external AI keys.
 - `/gif` (and `/gif new` for rating) shares a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sticker` and `/sticker top` stay isolated per chat.
+- Inline mode (`@slovobot_pro_bot gif`, `anek`, or `q <text>`) lets you drop approved GIFs, jokes, or instant formatted quotes from any chat input box.
 - Admins can turn group GIF commands off or back on with `/gif_off`, or disable the whole module in private `/settings`.
 
 ### Mini App & Quiz (`#miniapp`)
@@ -97,6 +100,7 @@ Try it · Run `/app` in any group where Mini App is enabled to open Guess the Qu
 
 - Daily 5-quote rounds use the same deterministic seed for every member, with speed bonus, streaks, 50/50 hints, and anti-copy QuotLy glass cards.
 - Party mode adds unlimited 3-life runs with Gold Pool (stickerpack quotes, available even with `archive_texts = FALSE`), Fresh, and Archaeology filters.
+- Wrapped stats include word category leaderboards and a per-chat Gold Pool quote search with one-tap sticker sharing back to the chat.
 - Privacy stays fail-closed: `initData` HMAC verification, live `getChatMember` checks, `/quiz_off` personal opt-out, and instant `/forget_me` scrubbing.
 - Enabled as the 7th independent module in `/settings` (off by default in brand-new groups); admins can also toggle the quiz profanity filter.
 
