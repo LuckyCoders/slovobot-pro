@@ -120,7 +120,7 @@ services:
       WEBAPP_SECRET: ${WEBAPP_SECRET:-}
     ports:
       - "127.0.0.1:9095:9095"
-      - "127.0.0.1:18080:8080"
+      - "127.0.0.1:${WEBAPP_HOST_PORT:-18088}:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
