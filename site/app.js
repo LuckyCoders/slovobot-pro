@@ -13,22 +13,19 @@
     if (lang === docLang) {
       return;
     }
-    var alt = document.querySelector('link[rel="alternate"][hreflang="' + lang + '"]');
-    if (!alt) {
-      return;
-    }
-    var targetHref = alt.getAttribute("href");
-    if (!targetHref) {
-      return;
-    }
-    try {
-      var targetUrl = new URL(targetHref, window.location.href);
-      if (targetUrl.origin !== window.location.origin) {
-        return;
+    var isPrivacyPage = /\/privacy-policy\/(?:index\.html)?$/.test(window.location.pathname);
+    if (isPrivacyPage) {
+      if (lang === "ru") {
+        window.location.replace("../ru/privacy-policy/");
+      } else {
+        window.location.replace("../../privacy-policy/");
       }
-      window.location.replace(targetUrl.pathname + (window.location.hash || ""));
-    } catch (_err) {
-      // Ignore malformed alternate URL.
+      return;
+    }
+    if (lang === "ru") {
+      window.location.replace("./ru/");
+    } else {
+      window.location.replace("../");
     }
   }
 
