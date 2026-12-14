@@ -394,13 +394,14 @@ async fn open_tag_vote(
     let expires_at = Utc::now() + chrono::Duration::minutes(i64::from(duration_mins));
     let thread_i32 = msg.thread_id.map(|t| t.0.0);
 
-    let (vote_id,): (i64,) = sqlx::query_as(
+    let inserted: Option<(i64,)> = sqlx::query_as(
         r#"
         INSERT INTO tag_votes (
             chat_id, message_thread_id, target_user_id, proposer_user_id,
             proposed_tag, previous_tag, quorum, expires_at
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        ON CONFLICT DO NOTHING
         RETURNING id
         "#,
     )
@@ -412,8 +413,20 @@ async fn open_tag_vote(
     .bind(&previous_tag)
     .bind(quorum)
     .bind(expires_at)
-    .fetch_one(state.db.pool())
+    .fetch_optional(state.db.pool())
     .await?;
+    let Some((vote_id,)) = inserted else {
+        send_html(
+            bot,
+            &state.metrics,
+            msg.chat.id,
+            msg.thread_id,
+            Some(msg.id),
+            "По этому участнику уже идет активное голосование за тег.",
+        )
+        .await?;
+        return Ok(());
+    };
 
     let target_name = target_user.full_name();
     let proposer_name = msg
@@ -486,7 +499,10 @@ pub async fn handle_tag_command(
     let Some(proposer) = msg.from.as_ref() else {
         return Ok(());
     };
-    let Some(reply) = msg.reply_to_message() else {
+    let Some(reply) = msg
+        .reply_to_message()
+        .filter(|r| r.forum_topic_created().is_none() && msg.thread_id.map(|t| t.0) != Some(r.id))
+    else {
         send_html(
             bot,
             &state.metrics,
@@ -613,7 +629,10 @@ pub async fn handle_untag_command(bot: &AppBot, state: &AppState, msg: &Message)
     let Some(caller) = msg.from.as_ref() else {
         return Ok(());
     };
-    let Some(reply) = msg.reply_to_message() else {
+    let Some(reply) = msg
+        .reply_to_message()
+        .filter(|r| r.forum_topic_created().is_none() && msg.thread_id.map(|t| t.0) != Some(r.id))
+    else {
         send_html(
             bot,
             &state.metrics,
@@ -670,7 +689,11 @@ pub async fn handle_untag_command(bot: &AppBot, state: &AppState, msg: &Message)
         return Ok(());
     }
 
-    if is_chat_admin(bot, &state.metrics, msg.chat.id, caller.id).await {
+    let caller_can_manage_tags = get_chat_member_raw(bot, state, msg.chat.id.0, caller.id.0)
+        .await
+        .map(|m| m.can_manage_tags)
+        .unwrap_or(false);
+    if caller_can_manage_tags && is_chat_admin(bot, &state.metrics, msg.chat.id, caller.id).await {
         match set_chat_member_tag(bot, state, msg.chat.id.0, target.id.0, "").await {
             Ok(()) => {
                 send_html(
@@ -808,6 +831,18 @@ pub async fn handle_tag_vote_callback(
     let caller_id = q.from.id.0 as i64;
     match action {
         "yes" | "no" => {
+            let voter_member = get_chat_member_raw(bot, state, vote.chat_id, q.from.id.0).await;
+            let is_member = voter_member
+                .map(|m| !matches!(m.status.as_str(), "left" | "kicked"))
+                .unwrap_or(false);
+            if !is_member {
+                let _ = bot
+                    .answer_callback_query(q.id.clone())
+                    .text("Голосовать могут только участники этой группы.")
+                    .show_alert(true)
+                    .await;
+                return Ok(());
+            }
             let val: i16 = if action == "yes" { 1 } else { -1 };
             let mut tx = state.db.pool().begin().await?;
             let locked: Option<(String, DateTime<Utc>)> =
@@ -944,7 +979,8 @@ pub async fn run_tag_votes_expiry_tick(
         SELECT id, chat_id, message_thread_id, poll_message_id, target_user_id,
                proposed_tag, previous_tag, quorum, status, expires_at
         FROM tag_votes
-        WHERE status = 'open' AND expires_at <= $1
+        WHERE (status = 'open' AND expires_at <= $1)
+           OR (status = 'applying' AND resolved_at <= $1 - INTERVAL '2 minutes')
         ORDER BY expires_at ASC
         LIMIT $2
         "#,
@@ -958,7 +994,13 @@ pub async fn run_tag_votes_expiry_tick(
     for vote in due {
         let mut tx = state.db.pool().begin().await?;
         let locked_status: Option<String> = sqlx::query_scalar(
-            "SELECT status FROM tag_votes WHERE id = $1 AND status = 'open' AND expires_at <= $2 FOR UPDATE",
+            r#"
+            SELECT status FROM tag_votes
+            WHERE id = $1
+              AND ((status = 'open' AND expires_at <= $2)
+                OR (status = 'applying' AND resolved_at <= $2 - INTERVAL '2 minutes'))
+            FOR UPDATE
+            "#,
         )
         .bind(vote.id)
         .bind(now)

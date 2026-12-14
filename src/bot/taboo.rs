@@ -851,12 +851,13 @@ pub async fn handle_taboo_command(
 
     let ends_at = Utc::now() + chrono::Duration::seconds(i64::from(duration_secs));
     let thread_i32 = msg.thread_id.map(|t| t.0.0);
-    let (round_id,): (i64,) = sqlx::query_as(
+    let inserted_round: Option<(i64,)> = sqlx::query_as(
         r#"
         INSERT INTO taboo_rounds (
             chat_id, message_thread_id, creator_user_id, category, words, duration_secs, ends_at
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT DO NOTHING
         RETURNING id
         "#,
     )
@@ -867,8 +868,20 @@ pub async fn handle_taboo_command(
     .bind(&words)
     .bind(duration_secs)
     .bind(ends_at)
-    .fetch_one(state.db.pool())
+    .fetch_optional(state.db.pool())
     .await?;
+    let Some((round_id,)) = inserted_round else {
+        send_html(
+            bot,
+            &state.metrics,
+            msg.chat.id,
+            msg.thread_id,
+            Some(msg.id),
+            "В этом чате уже запущен активный раунд «Табу».",
+        )
+        .await?;
+        return Ok(());
+    };
 
     sqlx::query(
         "INSERT INTO taboo_participants (round_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
