@@ -2,118 +2,208 @@
 
 You chat, I count.
 
-An open-source Telegram bot for group chats written in Rust. It counts chat activity and top words, tracks plus and minus reputation, renders quote stickers natively without headless browsers, and runs daily group awards.
+One open-source Telegram bot replaces five separate chat bots. It groups everything into six clear modules, cleans up its own noisy replies automatically, and stays free under MIT.
 
-- Add to Telegram group (https://t.me/slovobot_pro_bot?startgroup=true)
-- Source code on GitHub (https://github.com/websanya/slovobot-pro)
+- [Add to Telegram group](https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages)
+- [Source code on GitHub](https://github.com/websanya/slovobot-pro)
+- [Read the privacy policy](https://websanya.github.io/slovobot-pro/privacy-policy/)
 
-## What the bot does inside a group
+## Up and running in 30 seconds
 
-One container replaces three or four separate bots. Everything runs in a single static Rust binary (~40 MB distroless image) backed by PostgreSQL 19.
+1. **Add to your group.** Use the button above. Telegram prompts you for admin rights right away so the bot can count messages and clean up noisy notices.
+2. **Try one command.** Reply `/q` to any funny message for an instant sticker, reply `+` to rate someone, or check `/stat`.
+3. **Explore on demand.** The `/` menu stays short (7 commands). Tap `/commands` whenever you want to browse a module, or `/about` to replay the overview.
 
-### Daily games
+## Six modules plus built-in privacy
 
-Members join once with /reg and can opt out permanently with /unreg (admins can also switch the pool to recent active writers via /day_settings). Both games roll independently once per chat day in the group's own IANA timezone.
+Commands stay out of your way until you need them. Pick a module below to see what it does, or expand the full command list at the bottom.
 
-- Three suspense lines followed by a real Telegram ping on the initial draw (repeat calls remind quietly without pinging).
-- On-the-fly 512x512 transparent WebP badge sticker composited with the winner's avatar, display name, win count, and streak badge.
-- Consecutive streak tracking (double, hat-trick, 4+ runs) and a dedicated combo badge when one person takes both titles on the same day.
-- Inline stats panels (/pidor_stats, /human_stats) switching between month, year, all time, and group records.
+### Stats (`#stats`)
 
-### Quote stickers
+Slovobot indexes group messages in PostgreSQL 19 so chat summaries load fast. Forwards and DMs stay out of group word counts. Edits update counts cleanly without duplicates.
 
-Reply with /q to turn one message or a range (/q 3, /q -3) into a WebP sticker, transparent PNG, backdrop photo, or 9:16 Stories card. Rendering uses tiny-skia and cosmic-text directly on CPU with no Chrome or Node.js sidecar.
+Try it · Send `/stat` for the group summary, `/me` for your own contribution, or `/top` for the 20 most frequent chat words.
 
-- Glass and classic bubble styles, Telegram partial quotes in an accent frame, admin role badges, and Forum topic pills.
-- Visual cards for polls, voice waveforms, video notes, documents, audio tracks, albums, and custom emoji plus Twemoji.
-- Group sticker pack management (/qs, /qd, /qpos, /qpack) matching QuotLy behavior, including 1-click import of existing static packs.
-- Usage leaderboard (/qtop) ranked strictly by actual sends in the chat over 7 days, 30 days, or all time.
+- Tracks total messages, photos, stickers, GIFs, videos, voice notes, and files per group.
+- In a DM with the bot, `/me` aggregates your stats across shared groups.
+- Word counts skip commands, links, and short filler words so `/top` stays readable.
 
-### Stats and karma
+### Reputation (`#reputation`)
 
-The bot indexes group messages in PostgreSQL 19 so /stat, /me, and /top answer in milliseconds. Forwards and private chats stay out of word counts, and edits replace previous word counts cleanly.
+Reputation rewards helpful replies without turning into score inflation. Admins can add custom words or emojis via `/rating_commands`, and emoji triggers also work as native Telegram reactions.
 
-- Reputation works through +, -, custom admin triggers, native Telegram reactions, and explicit scores from -10/10 to 10/10.
-- Multi-point votes spend the same amount from the giver's balance and multiply the personal cooldown, preventing score inflation.
-- Toxic crown game (/toxic) with configurable backfire, passive contagion on reputation drops, and knockoff odds.
-- Anti-profanity streak challenge (/nofuck_challenge) with Russian morphology and obfuscation rules, hardcore mode, and 48-hour admin /nofuck_pardon.
+Try it · Reply to any message with `+`, `-`, or a score like `5/10`, then check `/rating`.
 
-### Privacy and control
+- Single `+` and `-` votes are free. Multi-point votes (`2/10` to `10/10`) spend the same points from the giver and multiply their cooldown.
+- A member's balance never drops below zero.
+- Admins can silence reputation reply notices with `/rating_switch` while keeping scores counted.
+- Admins manage custom words and emoji reactions with `/rating_commands` and toggle notices with `/rating_switch`.
 
-Group chats hold real conversations, so data handling is explicit. Phone numbers from shared contacts and exact GPS coordinates from locations are never stored in the archive.
+### Quotes & Stickers (`#quotes`)
 
-- Any member can wipe their own stored message texts in a chat with /forget_me while keeping aggregate counters intact.
-- Admins can switch a group to stats-only mode, wipe archived texts on demand, or auto-redact on bot removal via /privacy.
-- Per-chat, per-command, and per-user cooldowns (/cooldown) stop media and command floods without silencing other chats.
-- All outbound sends pass through bounded per-chat queues with priority isolation so one busy group cannot stall another.
+Quote stickers render directly on CPU with tiny-skia and cosmic-text. There's no Chrome or Node.js sidecar, so memory stays low and rendering stays fast.
 
-## Core commands
+Try it · Reply `/q` to any message (or `/q 3` to chain three messages) to get a crisp WebP sticker.
 
-Commands work in groups (and /me, /top, /q work in private chats too). Admin controls are separated under /service.
+- Supports glass and classic bubbles, Telegram partial quotes in an accent frame, admin badges, and Forum topic pills.
+- Renders polls, voice waveforms, video notes, documents, audio tracks, albums, custom emoji, and Twemoji.
+- Switch output with `/q p` (transparent PNG), `/q i` (backdrop image), `/q s` (9:16 Stories), `/q t` (text only), or `/q nr` (no reply header).
+- Check the chat's most-sent stickers with `/qtop` over 7 days, 30 days, or all time. No voting required.
+- Admins customize style and backdrop in `/qsettings` and manage group sticker packs with `/qs`, `/qd`, `/qpos`, and `/qpack` (including 1-click import of static packs).
 
-| Command | What it does |
-| --- | --- |
-| `/stat, /me, /top` | Group activity overview, personal contribution, and top 20 group words. |
-| `+ / - / 5/10` | Reply to a message (or react with a configured emoji) to adjust reputation; /rating shows the table. |
-| `/q [N|-N|t|nr|p|i|s]` | Render a quote sticker, PNG, backdrop image, or 9:16 Stories card; /qs and /qpack manage group sticker packs. |
-| `/pidor, /human, /reg` | Run daily chat awards with suspense, winner ping, and a 512x512 WebP badge sticker; /pidor_stats and /human_stats show history. |
-| `/toxic, /nofuck_challenge` | Pass the Toxic crown or track personal and group profanity-free streaks (admins can pardon false hits with /nofuck_pardon). |
-| `/anek, /ia, /gif, /sfi` | Fetch Russian jokes by category or search, optional OpenAI-compatible AI jokes, and per-chat rated GIF and sticker pools. |
-| `/privacy, /forget_me` | Control message text archiving, enable wipe-on-leave, or erase your own archived texts in the current chat. |
-| `/cooldown, /day_settings` | Admin controls for per-chat rate limits, daily game timezone, pool mode, and sticker toggle. |
+### Daily Games (`#daily`)
 
-## Self-hosting and boundaries
+Two independent daily rolls share one chat pool and respect the group's own IANA timezone. Anyone can opt out permanently with `/unreg`.
 
-Run the public bot in two clicks, or deploy your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.
+Try it · Join the chat pool once with `/reg`, then roll `/pidor` or `/human` once a day.
+
+- The first draw plays three suspense lines and pings the winner. Repeat calls on the same day answer quietly without a ping.
+- Generates a 512x512 die-cut WebP badge sticker on the fly with the winner's avatar, win count, and streak banner.
+- Tracks doubles, hat-tricks, and longer streaks. Win both titles on the same day and the bot awards a dedicated Combo sticker.
+- Browse group history and records in `/pidor_stats` and `/human_stats` by month, year, or all time.
+- Admins configure timezone, active-writer vs opt-in pool mode, stickers, and enabled games in `/day_settings`.
+
+### Challenges (`#challenges`)
+
+Two lightweight social games add friendly pressure without spamming the chat. Every streak and crown stays strictly scoped to that group.
+
+Try it · Check who holds the crown with `/toxic`, or start a profanity-free streak with `/nofuck_challenge`.
+
+- Reply with the Toxic trigger to pass the crown. Backfire, contagion on downvoting the current Toxic, and crown-drop odds are configurable.
+- The profanity-free challenge checks both new messages and edits against Russian morphology, transliteration, masks, and split words.
+- Hardcore mode catches edits to older messages too, and admins can undo a false reset within 48 hours via `/nofuck_pardon`.
+- Admins toggle hardcore checking with `/nofuck_hardcore` and pardon false hits with `/nofuck_pardon`.
+
+### Jokes & Memes (`#fun`)
+
+When chat slows down, grab a fresh joke from anekdot.ru, an optional AI joke, or a community-rated GIF or sticker from your own group.
+
+Try it · Fetch a Russian joke with `/anek` (or `/anek best`), or pull a rated chat GIF with `/gif`.
+
+- `/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search.
+- `/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works with zero external AI keys.
+- `/gif`, `/gfi`, `/sfi`, and `/sif` pull from the group's own isolated GIF and sticker pool with `+` and `-` rating.
+- Admins can turn group GIF commands off or back on at any time with `/gif_off`.
+
+### Bot & Privacy (`#core`)
+
+Built-in controls keep chats clean and data handling explicit. Phone numbers from contacts and exact GPS coordinates from shared locations are never written to the database.
+
+Try it · Open `/commands` for the interactive module hub, `/about` for the welcome card, or `/privacy` to inspect data rules.
+
+- Any member can wipe all of their archived message texts in a chat with `/forget_me` while keeping aggregate counters intact.
+- Admins can switch a chat to stats-only mode, wipe archived texts, or enable auto-redaction when the bot leaves via `/privacy`.
+- Noisy bot replies (reputation notices, hints, idle menus) auto-delete after 45 seconds by default. Change or disable the timer per chat with `/cleanup`.
+- Per-chat, per-command, and per-user rate limits live in `/cooldown`, and release notes are available via `/changelog`.
+- Admins open all control panels from `/service`, configure `/cooldown`, `/cleanup`, `/privacy`, and toggle release announcements with `/changelog_post`.
+
+## Complete command reference grouped by module
+
+| Command | Module | Who | What it does |
+| --- | --- | --- | --- |
+| `/stat` | Stats | Everyone | Group activity summary (messages, media counts, active authors). |
+| `/me` | Stats | Everyone | Your personal stats in this group, or across shared groups in DM. |
+| `/top` | Stats | Everyone | Top 20 frequent words in the group (or your lexicon in DM). |
+| `/rating` | Reputation | Everyone | Group reputation leaderboard. |
+| `/rating_commands` | Reputation | Everyone | View or configure custom reputation words and emoji reactions. |
+| `/rating_switch` | Reputation | Admin | Toggle reputation reply notifications in the chat. |
+| `/q` | Quotes & Stickers | Everyone | Render a quote WebP sticker, PNG (`/q p`), backdrop photo (`/q i`), or 9:16 Story (`/q s`). |
+| `/qs` | Quotes & Stickers | Admin | Save a sticker, photo, or quote into the group sticker pack. |
+| `/qd` | Quotes & Stickers | Admin | Remove a sticker from the group sticker pack. |
+| `/qpack` | Quotes & Stickers | Admin | List, create, rename, switch, link, or import group sticker packs. |
+| `/qpos` | Quotes & Stickers | Admin | Move a sticker to a specific position inside the pack. |
+| `/qtop` | Quotes & Stickers | Everyone | Most-sent stickers and packs in the chat over 7 days, 30 days, or all time. |
+| `/qsettings` | Quotes & Stickers | Admin | Configure quote bubble style, backdrop, partial quote, reply, and media options. |
+| `/pidor` | Daily Games | Everyone | Run the daily Pidor of the Day roll (once per chat calendar day). |
+| `/human` | Daily Games | Everyone | Run the daily Human of the Day roll (once per chat calendar day). |
+| `/reg` | Daily Games | Everyone | Join the chat's daily games participant pool. |
+| `/unreg` | Daily Games | Everyone | Opt out permanently from the chat's daily games pool. |
+| `/pidor_stats` | Daily Games | Everyone | Leaderboard and records for `/pidor` (month, year, all time). |
+| `/human_stats` | Daily Games | Everyone | Leaderboard and records for `/human` (month, year, all time). |
+| `/day_settings` | Daily Games | Everyone | View or configure daily games timezone, pool mode, and stickers. |
+| `/toxic` | Challenges | Everyone | Show who holds the Toxic crown in the chat. |
+| `/nofuck_challenge` | Challenges | Everyone | Start or check your profanity-free streak and group records. |
+| `/nofuck_hardcore` | Challenges | Admin | Toggle hardcore checking for edits of older messages. |
+| `/nofuck_pardon` | Challenges | Admin | Undo a false profanity reset within 48 hours. |
+| `/anek` | Jokes & Memes | Everyone | Fetch a Russian joke from anekdot.ru by category, year, or search. |
+| `/ia` | Jokes & Memes | Everyone | Generate a joke with an optional OpenAI-compatible API. |
+| `/gif` | Jokes & Memes | Everyone | Send an approved GIF from the chat's rated pool. |
+| `/gfi` | Jokes & Memes | Everyone | Send an unrated chat GIF for `+`/`-` voting. |
+| `/gif_off` | Jokes & Memes | Admin | Disable or re-enable GIF commands in the group. |
+| `/sfi` | Jokes & Memes | Everyone | Send an unrated sticker from the chat pool. |
+| `/sif` | Jokes & Memes | Everyone | Send a frequently used sticker from the chat pool. |
+| `/start` | Bot & Privacy | Everyone | Show the welcome card in a group or quick guide in DM. |
+| `/help` | Bot & Privacy | Everyone | Open the interactive module menu (alias for `/commands`). |
+| `/commands` | Bot & Privacy | Everyone | Open the interactive module hub or jump directly to a module (`/commands quotes`). |
+| `/service` | Bot & Privacy | Admin | Open the compact admin control hub. |
+| `/changelog` | Bot & Privacy | Everyone | Show recent release notes inside Telegram. |
+| `/changelog_post` | Bot & Privacy | Admin | Enable or disable automatic release posts in the chat. |
+| `/changelog_status` | Bot & Privacy | Everyone | Check whether release announcements are enabled for this chat. |
+| `/cooldown` | Bot & Privacy | Everyone | Inspect or configure per-chat, per-command, and per-user rate limits. |
+| `/privacy` | Bot & Privacy | Everyone | Inspect or change text archiving, stats-only mode, and wipe-on-leave. |
+| `/forget_me` | Bot & Privacy | Everyone | Immediately erase all of your archived message texts in the current chat. |
+| `/about` | Bot & Privacy | Everyone | Replay the current release overview card with module buttons. |
+| `/cleanup` | Bot & Privacy | Everyone | Inspect or configure the auto-delete timer for noisy bot replies. |
+
+## Self-hosting and technical stack
+
+You don't have to rely on the public instance. Run your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.
+
+- **Single Rust binary.** Static musl binary in a ~40 MB distroless Debian 13 image. Runs as non-root UID 10001 with a read-only root filesystem.
+- **PostgreSQL 19 core.** Atomic advisory-locked daily draws, idempotent ingest, durable restart-safe cleanup queue, and streaming `pg_dump` backups.
+- **Observable in production.** Structured JSON logs without secrets, Prometheus `/metrics`, `/livez` and `/readyz` probes, and optional OTLP/HTTP traces.
+- **Verified supply chain.** Multi-arch amd64 and arm64 GHCR images gated by Trivy, CycloneDX SBOM artifacts, and SLSA build provenance attestations.
 
 ```sh
 git clone https://github.com/websanya/slovobot-pro.git
 cd slovobot-pro
 cp .env.example .env
-# Fill in POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env
+# Set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env
 docker compose up -d --build
 ```
 
-### What it needs to run
+### Requirements
 
-- PostgreSQL 18 or newer (the default stack pins PostgreSQL 19 Alpine).
-- Group Privacy disabled in BotFather (or admin rights in the group) so Telegram delivers regular messages for /stat and multi-message /q N.
-- Optional OpenAI-compatible API key only if you want /ia enabled; everything else works without external AI keys.
-- Multi-arch signed GHCR images (amd64 and arm64) with Trivy gates, CycloneDX SBOM, and SLSA build provenance.
+- PostgreSQL 18 or newer (the default Compose stack pins PostgreSQL 19 Alpine).
+- Group Privacy disabled in BotFather (or admin rights in the group) so Telegram delivers ordinary messages for `/stat` and `/q N`.
+- Optional OpenAI-compatible API key only if you want `/ia`. Every other module works offline from external AI providers.
 
-### Honest limits and non-goals
+### Honest boundaries
 
-- No web admin dashboard or multi-tenant SaaS billing. Configuration lives in config.toml, environment variables, and Telegram admin commands.
-- No cross-chat user tracking. Daily pools, profanity streaks, media pools, and privacy rules stay strictly scoped to each chat.
-- Media files are not bulk-mirrored to disk; the archive keeps Telegram file IDs and metadata while quote rendering fetches assets on demand.
-- Built and copy-tuned primarily for Russian-speaking Telegram groups (UI messages and profanity morphology are in Russian).
+- No web dashboard or paid tiers. Configuration lives in `config.toml`, env vars, and Telegram admin commands.
+- No cross-chat tracking. Pools, streaks, auto-cleanup timers, and privacy settings stay scoped per chat.
+- Media files aren't bulk-copied to disk. The archive keeps Telegram file IDs and fetches assets on demand for quotes.
 
-## Open source and supporting the author
+## Open source and contributing
 
-Found a bug, a false positive in the profanity rules, or an idea for a new command? Open an issue or send a pull request in the repository. Stars also help other chat admins discover the project.
+### Contribute on GitHub
 
-I am Alexander Goncharov (websanya). I write and maintain Slovobot in my own time, and every feature stays free under MIT.
+Spotted a bug, a false positive in the profanity rules, or have an idea for a new command? Open an issue or send a pull request. Stars also help other group admins find the bot.
 
-Boosty and Patreon pages for voluntary support (helping cover server bills and evening coding time, with zero feature paywalls) are being set up and will appear here and in GitHub Sponsors once live.
+### Maintained by websanya
+
+I'm Alexander Goncharov (websanya). I build and maintain Slovobot in my own time under the MIT license.
+
+Every module stays free and open. Check the changelog on GitHub or open `/changelog` inside Telegram to follow releases.
 
 ## Frequently asked questions
 
-### Why does the bot ask for administrator rights in a group?
+### Why does the bot ask for admin rights when added?
 
-Telegram restricts regular bots from receiving ordinary group messages unless Group Privacy is disabled or the bot is an admin. Admin status is also required for native message reaction updates and auto-deleting short cooldown notices.
+Telegram hides ordinary group messages from regular bots unless Group Privacy is off or the bot is an admin. Admin status also enables reaction tracking and automatic cleanup of noisy bot replies.
 
-### Can a chat member delete their stored messages?
+### Does the bot spam the chat with reputation and menu messages?
 
-Yes. Running /forget_me inside a group immediately redacts all archived message texts for that member in that chat while keeping aggregate message counters intact. Admins can also switch the entire group to stats-only mode via /privacy.
+No. Noisy replies like reputation confirmations, hints, cooldown notices, and idle menus auto-delete after 45 seconds by default. Admins can tune or disable the timer with `/cleanup`.
 
-### Is Slovobot really free, or are some commands paid?
+### Can a member erase their own archived messages?
 
-Every command is free, and the entire codebase is open source under the MIT license. Future Boosty or Patreon support tiers will never lock bot features behind a subscription.
+Yes. Running `/forget_me` inside a group immediately wipes that member's archived message texts in that chat while keeping overall counters intact. Admins can also enable stats-only mode in `/privacy`.
 
-### How do the daily /pidor and /human games avoid spam and spoilers?
+### How do `/pidor` and `/human` avoid spam and spoilers?
 
-Each game rolls at most once per local calendar day in the chat's configured timezone. Repeat calls on the same day reply quietly without pinging the winner, stats hide unrevealed rolls mid-suspense, and an explicit /unreg opt-out is never overwritten.
+Each game rolls at most once per calendar day in the group's timezone. Repeat calls on the same day reply quietly without pinging, stats hide unrevealed rolls, and `/unreg` opt-outs stick.
 
-### Can I self-host Slovobot on my own server?
+### Can I run Slovobot on my own server?
 
-Yes. Clone the repository, set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env, and run docker compose up -d. Prebuilt amd64 and arm64 images are also published on GHCR for every SemVer tag.
+Yes. Clone the repo, set `POSTGRES_PASSWORD` and `TELOXIDE_TOKEN` in `.env`, and run `docker compose up -d`. Multi-arch GHCR images are published on every tagged release.

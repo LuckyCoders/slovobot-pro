@@ -23,7 +23,6 @@
     : Boolean(window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
 
   document.documentElement.dataset.theme = isDark ? "dark" : "light";
-  document.documentElement.style.colorScheme = schemeValue;
   if (metaTheme) {
     metaTheme.setAttribute("content", isDark ? "#0b1120" : "#f8fafc");
   }

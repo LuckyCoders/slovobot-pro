@@ -18,7 +18,7 @@ concurrency:
 jobs:
   verify-release:
     name: Verify Release Digest, Provenance & Trivy Gate
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read
@@ -82,7 +82,7 @@ jobs:
 
   deploy:
     name: Deploy to Production VPS (manual gated)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [verify-release]
     environment: production
     permissions:

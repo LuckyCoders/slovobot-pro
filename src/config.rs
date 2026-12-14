@@ -49,10 +49,16 @@ pub struct TelegramConfig {
     pub owner_user_id: Option<i64>,
     #[serde(default)]
     pub gif_batch_cleanup_secs: u64,
+    #[serde(default = "default_auto_cleanup_secs")]
+    pub auto_cleanup_secs: u64,
     #[serde(default = "default_collapse_max_chars")]
     pub collapse_max_chars: usize,
     #[serde(default = "default_collapse_max_lines")]
     pub collapse_max_lines: usize,
+}
+
+const fn default_auto_cleanup_secs() -> u64 {
+    45
 }
 
 impl Default for TelegramConfig {
@@ -63,6 +69,7 @@ impl Default for TelegramConfig {
             proxy_url: None,
             owner_user_id: None,
             gif_batch_cleanup_secs: 0,
+            auto_cleanup_secs: default_auto_cleanup_secs(),
             collapse_max_chars: default_collapse_max_chars(),
             collapse_max_lines: default_collapse_max_lines(),
         }
@@ -77,6 +84,7 @@ impl fmt::Debug for TelegramConfig {
             .field("proxy_url", &self.proxy_url.as_ref().map(|_| "[REDACTED]"))
             .field("owner_user_id", &self.owner_user_id)
             .field("gif_batch_cleanup_secs", &self.gif_batch_cleanup_secs)
+            .field("auto_cleanup_secs", &self.auto_cleanup_secs)
             .field("collapse_max_chars", &self.collapse_max_chars)
             .field("collapse_max_lines", &self.collapse_max_lines)
             .finish()
@@ -640,6 +648,11 @@ impl AppConfig {
             "telegram.gif_batch_cleanup_secs must be less than 48 hours"
         );
         anyhow::ensure!(
+            self.telegram.auto_cleanup_secs == 0
+                || (10..=3600).contains(&self.telegram.auto_cleanup_secs),
+            "telegram.auto_cleanup_secs must be 0 or in 10..=3600"
+        );
+        anyhow::ensure!(
             self.telegram.collapse_max_chars <= 10_000,
             "telegram.collapse_max_chars must be <= 10000"
         );
@@ -695,6 +708,7 @@ pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
     let lower = raw.trim().trim_start_matches('/').to_lowercase();
     match lower.as_str() {
         "help" | "commands" => Some("help"),
+        "about" | "welcome" | "о_боте" => Some("about"),
         "service" => Some("service"),
         "changelog" => Some("changelog"),
         "stat" => Some("stat"),
@@ -881,6 +895,24 @@ pub struct MessageConfig {
     pub release_admin_only: String,
     pub release_usage: String,
     pub release_subscribed: String,
+}
+
+impl MessageConfig {
+    pub fn uses_default_group_welcome(&self) -> bool {
+        self.group_welcome == include_str!("message_defaults/group_welcome.html")
+    }
+
+    pub fn uses_default_group_help(&self) -> bool {
+        self.group_help == include_str!("message_defaults/group_help.html")
+    }
+
+    pub fn uses_default_group_service(&self) -> bool {
+        self.group_service == include_str!("message_defaults/group_service.html")
+    }
+
+    pub fn uses_default_private_help(&self) -> bool {
+        self.private_help == include_str!("message_defaults/private_help.html")
+    }
 }
 
 impl Default for MessageConfig {

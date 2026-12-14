@@ -384,7 +384,8 @@ fn default_response(request: &CapturedRequest) -> Option<Value> {
         "sendmessage" | "editmessagetext" | "sendsticker" | "sendphoto" | "senddocument" => {
             Some(message())
         }
-        "answercallbackquery"
+        "setmycommands"
+        | "answercallbackquery"
         | "sendchataction"
         | "createnewstickerset"
         | "addstickertoset"

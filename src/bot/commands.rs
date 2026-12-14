@@ -1,3 +1,4 @@
+use crate::bot::modules::FeatureModule;
 use crate::db::quotes::QuoteSettings;
 use crate::render::{QuoteBackdrop, QuoteBubbleStyle};
 
@@ -45,10 +46,12 @@ pub enum BotCommand {
     PidorStats,
     HumanStats,
     DaySettings,
+    About,
+    Cleanup,
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 43] = [
         Self::Start,
         Self::Help,
         Self::Commands,
@@ -90,11 +93,76 @@ impl BotCommand {
         Self::PidorStats,
         Self::HumanStats,
         Self::DaySettings,
+        Self::About,
+        Self::Cleanup,
     ];
 
-    pub fn metric_name(&self) -> &'static str {
+    pub const fn feature_module(self) -> FeatureModule {
+        match self {
+            Self::Stat | Self::Me | Self::Top => FeatureModule::Stats,
+            Self::Rating | Self::RatingCommands | Self::RatingSwitch => FeatureModule::Reputation,
+            Self::Quote
+            | Self::QuoteTop
+            | Self::QuoteSettings
+            | Self::QuoteSave
+            | Self::QuoteDelete
+            | Self::QuotePosition
+            | Self::QuotePack => FeatureModule::Quotes,
+            Self::Pidor
+            | Self::Human
+            | Self::Reg
+            | Self::Unreg
+            | Self::PidorStats
+            | Self::HumanStats
+            | Self::DaySettings => FeatureModule::Daily,
+            Self::Toxic | Self::NofuckChallenge | Self::NofuckHardcore | Self::NofuckPardon => {
+                FeatureModule::Challenges
+            }
+            Self::Anek
+            | Self::AiAnek
+            | Self::Gif
+            | Self::Gfi
+            | Self::Sfi
+            | Self::Sif
+            | Self::GifOff => FeatureModule::Fun,
+            Self::Start
+            | Self::About
+            | Self::Help
+            | Self::Commands
+            | Self::Service
+            | Self::Privacy
+            | Self::ForgetMe
+            | Self::Cooldown
+            | Self::Cleanup
+            | Self::Changelog
+            | Self::ChangelogStatus
+            | Self::ChangelogPost => FeatureModule::Core,
+        }
+    }
+
+    /// Commands whose default group entry point requires a chat administrator.
+    pub const fn is_admin_only(self) -> bool {
+        matches!(
+            self,
+            Self::Service
+                | Self::ChangelogPost
+                | Self::RatingSwitch
+                | Self::NofuckHardcore
+                | Self::NofuckPardon
+                | Self::GifOff
+                | Self::QuoteSave
+                | Self::QuoteDelete
+                | Self::QuotePosition
+                | Self::QuotePack
+                | Self::QuoteSettings
+        )
+    }
+
+    pub const fn metric_name(&self) -> &'static str {
         match self {
             Self::Start => "start",
+            Self::About => "about",
+            Self::Cleanup => "cleanup",
             Self::Help => "help",
             Self::Service => "service",
             Self::Changelog => "changelog",
@@ -143,6 +211,8 @@ impl BotCommand {
         let lower = raw.trim().trim_start_matches('/').to_lowercase();
         let kind = match lower.as_str() {
             "start" => Self::Start,
+            "about" | "welcome" | "о_боте" => Self::About,
+            "cleanup" | "autodelete" | "очистка" => Self::Cleanup,
             "help" => Self::Help,
             "service" => Self::Service,
             "changelog" => Self::Changelog,
@@ -206,6 +276,7 @@ impl BotCommand {
         matches!(
             self,
             Self::Help
+                | Self::About
                 | Self::Commands
                 | Self::Service
                 | Self::Changelog

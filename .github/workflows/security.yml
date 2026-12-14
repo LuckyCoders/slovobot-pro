@@ -19,7 +19,7 @@ concurrency:
 jobs:
   secrets:
     name: Secret Scanning (BetterLeaks)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       security-events: write
@@ -54,7 +54,7 @@ jobs:
 
   rust-supply-chain:
     name: Rust SCA & Policy (cargo-audit, cargo-deny, OSV)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       security-events: write
@@ -89,7 +89,7 @@ jobs:
 
   codeql:
     name: CodeQL (${{ matrix.language }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       security-events: write
@@ -101,6 +101,10 @@ jobs:
           - language: rust
             build-mode: none
           - language: actions
+            build-mode: none
+          - language: javascript-typescript
+            build-mode: none
+          - language: python
             build-mode: none
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,7 +125,7 @@ jobs:
 
   semgrep:
     name: SAST (Semgrep OSS)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       security-events: write
@@ -136,6 +140,9 @@ jobs:
           docker run --rm -v "${{ github.workspace }}:/src" -w /src "$IMAGE" \
             semgrep scan --oss-only --metrics=off \
             --config p/rust \
+            --config p/javascript \
+            --config p/python \
+            --config p/html \
             --config p/dockerfile \
             --config p/security-audit \
             --sarif --output /src/semgrep.sarif \
@@ -144,14 +151,10 @@ jobs:
       - name: Drop nosemgrep-suppressed findings from SARIF
         if: always() && hashFiles('semgrep.sarif') != ''
         run: |
-          # Semgrep OSS (pinned image, v1.187.0) writes nosemgrep-suppressed findings
-          # into the SARIF (marked suppressions.kind=inSource) even though the console
-          # summary counts them as 0 and --error exits 0. GitHub code scanning does not
-          # honor SARIF suppressions, so leaked results (re)create alerts for findings
-          # the team deliberately suppressed in source. Strip them before upload.
-          before=$(jq '[.runs[].results[]?] | length' semgrep.sarif)
-          jq '.runs[].results |= map(select(.suppressions | not))' semgrep.sarif > semgrep.filtered.sarif
-          after=$(jq '[.runs[].results[]?] | length' semgrep.filtered.sarif)
+          # Strip only genuine inSource suppressions without dropping empty suppressions arrays.
+          before=$(jq '[.runs[]?.results[]?] | length' semgrep.sarif)
+          jq '(.runs[] | select(.results != null) | .results) |= map(select(any(.suppressions[]?; .kind == "inSource") | not))' semgrep.sarif > semgrep.filtered.sarif
+          after=$(jq '[.runs[]?.results[]?] | length' semgrep.filtered.sarif)
           echo "semgrep.sarif: $before result(s) before filter, $after after dropping suppressed"
           mv semgrep.filtered.sarif semgrep.sarif
 
@@ -162,10 +165,54 @@ jobs:
           sarif_file: semgrep.sarif
           category: semgrep-oss
 
+  python-sast:
+    name: Python SAST (Bandit)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Run Bandit SAST (-ll)
+        run: |
+          python3 -m pip install --no-cache-dir 'bandit[sarif]==1.9.4'
+          bandit -ll -f sarif -o bandit.sarif scripts/build-site.py docs/diagrams/build_diagrams.py
+
+      - name: Upload Bandit SARIF (public repos / non-fork PRs)
+        if: always() && hashFiles('bandit.sarif') != '' && github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+
+  workflow-audit:
+    name: GitHub Actions Security Audit (zizmor)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Audit workflows with zizmor
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          online-audits: false
+          min-severity: medium
+
   trivy-rescan:
     name: Continuous Trivy Rescan (IaC + Published Image)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: read

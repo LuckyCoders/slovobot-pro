@@ -8,7 +8,7 @@ use moka::sync::Cache as SyncCache;
 use teloxide::adaptors::throttle::Limits as ThrottleLimits;
 use teloxide::payloads::SetMyCommandsSetters;
 use teloxide::prelude::*;
-use teloxide::types::{BotCommand as TgBotCommand, BotCommandScope};
+use teloxide::types::BotCommandScope;
 use teloxide::update_listeners::{Polling, UpdateListener};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -21,10 +21,10 @@ use slovobot_pro::bot::handlers::{
 };
 use slovobot_pro::bot::outbound::OutboundSender;
 use slovobot_pro::bot::quote_handler::flush_all_dm_batches;
-use slovobot_pro::bot::{AppBot, AppState, releases};
+use slovobot_pro::bot::{AppBot, AppState, modules, releases};
 use slovobot_pro::config::AppConfig;
 use slovobot_pro::db::{Database, archive, media_pool, nofuck, stats as db_stats};
-use slovobot_pro::features::jokes::{ANEKDOT_BASE_URL, anek_search_cache};
+use slovobot_pro::features::jokes::{self, ANEKDOT_BASE_URL, anek_search_cache};
 use slovobot_pro::observability::otel::{OtelConfig, OtelLayer};
 use slovobot_pro::observability::{Metrics, init_tracing, run_healthcheck_probe, run_http_server};
 use slovobot_pro::render::QuoteRenderer;
@@ -192,7 +192,7 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     let bot_user_id = me.id.0 as i64;
     info!(bot_username = %bot_username, bot_user_id, "authenticated with Telegram Bot API");
 
-    register_bot_commands(&bot, &metrics).await;
+    register_bot_commands(&bot, &metrics, jokes::is_llm_configured(&cfg.llm)).await;
 
     let assets = AssetCache::new(
         cfg.storage.cache_dir.clone(),
@@ -397,6 +397,12 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         active_nofuck,
         daily_rolls_in_progress: Arc::new(DashSet::new()),
         daily_suspense_delay: Duration::from_millis(1500),
+        help_debounce: SyncCache::builder()
+            .max_capacity(1_000)
+            .time_to_live(Duration::from_secs(5))
+            .build(),
+        active_help_hubs: Arc::new(DashMap::new()),
+        auto_cleanup_secs: SyncCache::new(1_000),
         daystats_debounce: SyncCache::builder()
             .max_capacity(1_000)
             .time_to_live(Duration::from_secs(5))
@@ -582,77 +588,17 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-async fn register_bot_commands(bot: &AppBot, metrics: &Metrics) {
-    let group_cmds = vec![
-        TgBotCommand::new("commands", "Список команд"),
-        TgBotCommand::new("service", "Служебные команды"),
-        TgBotCommand::new("stat", "Статистика чата"),
-        TgBotCommand::new("me", "Моя активность и лексикон"),
-        TgBotCommand::new("top", "Топ-20 слов чата"),
-        TgBotCommand::new("q", "Сделать цитату-стикер"),
-        TgBotCommand::new("qtop", "Топ стикеров группы по использованию"),
-        TgBotCommand::new("toxic", "Кто токсик чата"),
-        TgBotCommand::new("nofuck_challenge", "Вызов «Без мата»"),
-        TgBotCommand::new("pidor", "Розыгрыш «Пидор дня»"),
-        TgBotCommand::new("human", "Розыгрыш «Человек дня»"),
-        TgBotCommand::new("reg", "Участвовать в ежедневных розыгрышах"),
-        TgBotCommand::new("unreg", "Выйти из ежедневных розыгрышей"),
-        TgBotCommand::new("pidor_stats", "Статистика «Пидор дня»"),
-        TgBotCommand::new("human_stats", "Статистика «Человек дня»"),
-        TgBotCommand::new("rating", "Рейтинг репутации"),
-        TgBotCommand::new("anek", "Анекдот с anekdot.ru"),
-        TgBotCommand::new("ia", "Анекдот от нейросети"),
-        TgBotCommand::new("gif", "Одобренная гифка"),
-        TgBotCommand::new("gfi", "Гифка для голосования"),
-        TgBotCommand::new("sfi", "Неоцененный стикер"),
-        TgBotCommand::new("sif", "Часто используемый стикер"),
-        TgBotCommand::new("privacy", "Настройки приватности чата"),
-        TgBotCommand::new("forget_me", "Удалить свои сохраненные тексты"),
-    ];
-
-    if let Err(err) = bot
-        .set_my_commands(group_cmds.clone())
-        .scope(BotCommandScope::AllGroupChats)
-        .await
-    {
-        metrics.record_telegram_error(&err);
-        warn!(error = %err, "failed registering group bot commands");
-    }
-
-    let mut admin_cmds = group_cmds;
-    admin_cmds.push(TgBotCommand::new(
-        "nofuck_pardon",
-        "Отменить сброс «Без мата»",
-    ));
-    admin_cmds.push(TgBotCommand::new(
-        "day_settings",
-        "Настройки «Пидор дня» и «Человек дня»",
-    ));
-    if let Err(err) = bot
-        .set_my_commands(admin_cmds)
-        .scope(BotCommandScope::AllChatAdministrators)
-        .await
-    {
-        metrics.record_telegram_error(&err);
-        warn!(error = %err, "failed registering group admin bot commands");
-    }
-
-    let dm_cmds = vec![
-        TgBotCommand::new("commands", "Список команд"),
-        TgBotCommand::new("service", "Служебные команды"),
-        TgBotCommand::new("me", "Моя глобальная статистика"),
-        TgBotCommand::new("top", "Мои топ-20 слов"),
-        TgBotCommand::new("anek", "Анекдот с anekdot.ru"),
-        TgBotCommand::new("ia", "Анекдот от нейросети"),
-    ];
-
-    if let Err(err) = bot
-        .set_my_commands(dm_cmds)
-        .scope(BotCommandScope::AllPrivateChats)
-        .await
-    {
-        metrics.record_telegram_error(&err);
-        warn!(error = %err, "failed registering DM bot commands");
+async fn register_bot_commands(bot: &AppBot, metrics: &Metrics, llm_configured: bool) {
+    let (group, admin, private) = modules::scoped_commands(llm_configured);
+    for (scope, commands) in [
+        (BotCommandScope::AllGroupChats, group),
+        (BotCommandScope::AllChatAdministrators, admin),
+        (BotCommandScope::AllPrivateChats, private),
+    ] {
+        if let Err(err) = bot.set_my_commands(commands).scope(scope).await {
+            metrics.record_telegram_error(&err);
+            warn!(error = %err, "failed registering scoped bot commands");
+        }
     }
 }
 

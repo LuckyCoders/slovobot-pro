@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
 use teloxide::net::Download;
@@ -21,7 +23,7 @@ use crate::observability::Metrics;
 use crate::render::{PollOptionCard, QuoteEntity, QuoteEntityKind, QuoteSpecialCard};
 
 /// Safe per-chunk ceiling (Telegram enforces 4096 UTF-16 code units for text messages).
-const MAX_TELEGRAM_HTML_UTF16: usize = 3950;
+pub(super) const MAX_TELEGRAM_HTML_UTF16: usize = 3950;
 /// Default thresholds for collapsing long command replies into `<blockquote expandable>`.
 pub const DEFAULT_EXPANDABLE_HTML_MAX_CHARS: usize = 250;
 pub const DEFAULT_EXPANDABLE_HTML_MAX_LINES: usize = 6;
@@ -223,6 +225,185 @@ pub(super) fn append_rating_context(
     }
 }
 
+pub async fn schedule_message_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    message_id: MessageId,
+    ttl: std::time::Duration,
+) -> AppResult<bool> {
+    if ttl.is_zero() || message_id.0 <= 0 {
+        return Ok(false);
+    }
+    upsert_message_cleanup(bot, state, chat_id, message_id, ttl, None).await
+}
+
+pub(super) async fn refresh_notice_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    message_id: MessageId,
+    kind: &str,
+) -> AppResult<bool> {
+    let ttl = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
+    if ttl != 0 {
+        return upsert_message_cleanup(
+            bot,
+            state,
+            chat_id,
+            message_id,
+            std::time::Duration::from_secs(ttl),
+            Some(kind),
+        )
+        .await;
+    }
+
+    // A chat can turn cleanup off while this panel still has an earlier deadline.
+    let active = sqlx::query_scalar(
+        "WITH active AS (
+             SELECT 1 FROM bot_event_notices
+             WHERE chat_id = $1 AND thread_id = 1 AND kind = $3 AND message_id = $2 FOR UPDATE
+         ), cancelled AS (
+             DELETE FROM bot_event_notice_deletions
+             WHERE chat_id = $1 AND message_id = $2 AND NOT deleting AND EXISTS (SELECT 1 FROM active)
+             RETURNING 1
+         )
+         SELECT EXISTS (SELECT 1 FROM active) AND (
+             EXISTS (SELECT 1 FROM cancelled) OR NOT EXISTS (
+                 SELECT 1 FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = $2
+             )
+         )",
+    )
+    .bind(chat_id.0)
+    .bind(message_id.0)
+    .bind(kind)
+    .fetch_one(state.db.pool())
+    .await?;
+    Ok(active)
+}
+
+async fn upsert_message_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    message_id: MessageId,
+    ttl: std::time::Duration,
+    kind: Option<&str>,
+) -> AppResult<bool> {
+    let scheduled = sqlx::query(
+        "WITH active AS (
+             SELECT 1 FROM bot_event_notices
+             WHERE chat_id = $1 AND thread_id = 1 AND kind = $4 AND message_id = $2 FOR UPDATE
+         )
+         INSERT INTO bot_event_notice_deletions (chat_id, message_id, next_attempt_at, expires_at)
+         SELECT $1, $2, NOW() + make_interval(secs => $3), NOW() + INTERVAL '48 hours'
+         WHERE $4::TEXT IS NULL OR EXISTS (SELECT 1 FROM active)
+         ON CONFLICT (chat_id, message_id) DO UPDATE SET
+             next_attempt_at = EXCLUDED.next_attempt_at, expires_at = EXCLUDED.expires_at
+         WHERE NOT bot_event_notice_deletions.deleting",
+    )
+    .bind(chat_id.0)
+    .bind(message_id.0)
+    .bind(ttl.as_secs_f64())
+    .bind(kind)
+    .execute(state.db.pool())
+    .await?
+    .rows_affected()
+        != 0;
+
+    if scheduled {
+        spawn_message_cleanup(bot, state, chat_id, message_id, ttl);
+    }
+    Ok(scheduled)
+}
+
+pub(super) fn spawn_message_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    message_id: MessageId,
+    ttl: std::time::Duration,
+) {
+    let key = (chat_id, message_id);
+    let timer = Arc::new(state.shutdown.child_token());
+    if let Some(previous) = state
+        .outbound
+        .cleanup_timers
+        .insert(key, Arc::clone(&timer))
+    {
+        previous.cancel();
+    }
+    let bot = bot.clone();
+    let state = state.clone();
+    state.tasks.clone().spawn(async move {
+        tokio::select! {
+            biased;
+            () = timer.cancelled() => {}
+            () = tokio::time::sleep(ttl) => {
+                if let Err(err) = delete_due_event_notices(&bot, &state.metrics, state.db.pool(), Some(chat_id), Some(message_id)).await {
+                    warn!(chat_id = chat_id.0, error_kind = err.kind_str(), "scheduled bot message cleanup failed");
+                }
+            }
+        }
+        state.outbound.cleanup_timers.remove_if(&key, |_, current| Arc::ptr_eq(current, &timer));
+    });
+}
+
+pub async fn schedule_chat_message_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    message: &Message,
+) -> AppResult<()> {
+    if message.chat.is_group() || message.chat.is_supergroup() {
+        let seconds = state
+            .chat_settings()
+            .auto_cleanup_secs(message.chat.id.0)
+            .await?;
+        schedule_message_cleanup(
+            bot,
+            state,
+            message.chat.id,
+            message.id,
+            std::time::Duration::from_secs(seconds),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub async fn send_ephemeral_html(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: Option<MessageId>,
+    html: &str,
+) -> AppResult<()> {
+    for (idx, chunk) in split_telegram_html(html, MAX_TELEGRAM_HTML_UTF16)
+        .iter()
+        .enumerate()
+    {
+        let sent = send_html_single(
+            bot,
+            &state.metrics,
+            chat_id,
+            thread_id,
+            if idx == 0 { reply_to } else { None },
+            chunk,
+            true,
+        )
+        .await?;
+        if let Err(err) = schedule_chat_message_cleanup(bot, state, &sent).await {
+            warn!(
+                chat_id = chat_id.0,
+                error_kind = err.kind_str(),
+                "could not schedule bot message cleanup"
+            );
+        }
+    }
+    Ok(())
+}
+
 pub async fn send_event_notice(
     bot: &AppBot,
     state: &AppState,
@@ -242,13 +423,59 @@ pub async fn send_event_notice(
         false,
     )
     .await?;
+    if matches!(kind, EventNotice::Toxic | EventNotice::NoFuck) {
+        return Ok(());
+    }
+    if matches!(
+        kind,
+        EventNotice::Reputation | EventNotice::ReputationRejected
+    ) && let Err(err) = schedule_chat_message_cleanup(bot, state, &sent).await
+    {
+        warn!(
+            chat_id = chat_id.0,
+            error_kind = err.kind_str(),
+            "could not schedule bot notice cleanup"
+        );
+    }
     let actual_thread = sent.thread_id.map_or(1, |id| id.0.0);
     if sent.id.0 <= 0 || thread_id.is_some_and(|id| id.0.0 > 1 && id.0.0 != actual_thread) {
         return Ok(());
     }
-    let thread_id = actual_thread.max(1);
+    if let Some(previous) = replace_event_notice(
+        state.db.pool(),
+        chat_id,
+        actual_thread.max(1),
+        kind.name(),
+        sent.id,
+    )
+    .await?
+        && let Err(err) = delete_due_event_notices(
+            bot,
+            &state.metrics,
+            state.db.pool(),
+            Some(chat_id),
+            Some(previous),
+        )
+        .await
+    {
+        warn!(
+            chat_id = chat_id.0,
+            error_kind = err.kind_str(),
+            "deferred cleanup of older bot notice failed"
+        );
+    }
+    Ok(())
+}
+
+pub(super) async fn replace_event_notice(
+    pool: &PgPool,
+    chat_id: ChatId,
+    thread_id: i32,
+    kind: &str,
+    message_id: MessageId,
+) -> AppResult<Option<MessageId>> {
     // Keep the newest ID even if two send requests return in reverse order.
-    sqlx::query(
+    let previous = sqlx::query_scalar::<_, i32>(
         "WITH previous AS (
              INSERT INTO bot_event_notices AS n (chat_id, thread_id, kind, message_id)
              VALUES ($1, $2, $3, $4)
@@ -261,24 +488,17 @@ pub async fn send_event_notice(
          SELECT $1, LEAST(id, $4), (CASE WHEN id < $4 THEN sent_at ELSE NOW() END) + INTERVAL '48 hours'
          FROM previous WHERE id <> $4
            AND (id > $4 OR sent_at > NOW() - INTERVAL '48 hours')
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT (chat_id, message_id) DO UPDATE SET next_attempt_at = NOW()
+         WHERE NOT bot_event_notice_deletions.deleting
+         RETURNING message_id",
     )
     .bind(chat_id.0)
     .bind(thread_id)
-    .bind(kind.name())
-    .bind(sent.id.0)
-    .execute(state.db.pool())
+    .bind(kind)
+    .bind(message_id.0)
+    .fetch_optional(pool)
     .await?;
-    if let Err(err) =
-        delete_event_notices(bot, &state.metrics, state.db.pool(), Some(chat_id)).await
-    {
-        warn!(
-            chat_id = chat_id.0,
-            error_kind = err.kind_str(),
-            "deferred cleanup of older bot notice failed"
-        );
-    }
-    Ok(())
+    Ok(previous.map(MessageId))
 }
 
 pub async fn delete_event_notices(
@@ -287,61 +507,90 @@ pub async fn delete_event_notices(
     pool: &PgPool,
     chat: Option<ChatId>,
 ) -> AppResult<()> {
+    delete_due_event_notices(bot, metrics, pool, chat, None).await
+}
+
+async fn delete_due_event_notices(
+    bot: &AppBot,
+    metrics: &Metrics,
+    pool: &PgPool,
+    chat: Option<ChatId>,
+    message: Option<MessageId>,
+) -> AppResult<()> {
     let chat_id = chat.map(|id| id.0);
     if chat_id.is_none() {
         sqlx::query("DELETE FROM bot_event_notice_deletions WHERE expires_at <= NOW()")
             .execute(pool)
             .await?;
     }
-    let pending = sqlx::query_as::<_, (i64, i32)>(
+    let pending = sqlx::query_as::<_, (i64, i32, chrono::DateTime<Utc>)>(
         "WITH due AS (
              SELECT chat_id, message_id FROM bot_event_notice_deletions
              WHERE next_attempt_at <= NOW() AND expires_at > NOW()
                AND ($1::BIGINT IS NULL OR chat_id = $1)
+               AND ($3::INTEGER IS NULL OR message_id = $3)
              ORDER BY next_attempt_at LIMIT $2 FOR UPDATE SKIP LOCKED
          )
-         UPDATE bot_event_notice_deletions d SET next_attempt_at = NOW() + INTERVAL '5 minutes'
+         UPDATE bot_event_notice_deletions d SET next_attempt_at = NOW() + INTERVAL '5 minutes', deleting = TRUE
          FROM due WHERE (d.chat_id, d.message_id) = (due.chat_id, due.message_id)
-         RETURNING d.chat_id, d.message_id",
+         RETURNING d.chat_id, d.message_id, d.next_attempt_at",
     )
     .bind(chat_id)
     .bind(if chat_id.is_some() { 1_i64 } else { 10 })
+    .bind(message.map(|id| id.0))
     .fetch_all(pool)
     .await?;
-    for (chat_id, message_id) in pending {
-        let Ok(deleted) = tokio::time::timeout(
+    for (chat_id, message_id, claimed_until) in pending {
+        let deleted = tokio::time::timeout(
             std::time::Duration::from_secs(2),
             bot.delete_message(ChatId(chat_id), MessageId(message_id)),
         )
-        .await
-        else {
-            continue;
-        };
+        .await;
         match deleted {
-            Ok(_)
-            | Err(teloxide::RequestError::MigrateToChatId(_))
-            | Err(teloxide::RequestError::Api(
-                teloxide::ApiError::MessageToDeleteNotFound
-                | teloxide::ApiError::MessageCantBeDeleted
-                | teloxide::ApiError::BotKicked
-                | teloxide::ApiError::BotKickedFromSupergroup
-                | teloxide::ApiError::BotKickedFromChannel
-                | teloxide::ApiError::BotBlocked
-                | teloxide::ApiError::ChatNotFound
-                | teloxide::ApiError::GroupDeactivated
-                | teloxide::ApiError::UserDeactivated,
-            )) => {
+            Ok(
+                Ok(_)
+                | Err(teloxide::RequestError::MigrateToChatId(_))
+                | Err(teloxide::RequestError::Api(
+                    teloxide::ApiError::MessageToDeleteNotFound
+                    | teloxide::ApiError::MessageCantBeDeleted
+                    | teloxide::ApiError::BotKicked
+                    | teloxide::ApiError::BotKickedFromSupergroup
+                    | teloxide::ApiError::BotKickedFromChannel
+                    | teloxide::ApiError::BotBlocked
+                    | teloxide::ApiError::ChatNotFound
+                    | teloxide::ApiError::GroupDeactivated
+                    | teloxide::ApiError::UserDeactivated,
+                )),
+            ) => {
+                sqlx::query("DELETE FROM bot_event_notices WHERE chat_id = $1 AND message_id = $2")
+                    .bind(chat_id)
+                    .bind(message_id)
+                    .execute(pool)
+                    .await?;
                 sqlx::query(
-                    "DELETE FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = $2",
+                    "DELETE FROM bot_event_notice_deletions
+                     WHERE chat_id = $1 AND message_id = $2 AND next_attempt_at = $3",
                 )
                 .bind(chat_id)
                 .bind(message_id)
+                .bind(claimed_until)
                 .execute(pool)
                 .await?;
             }
-            Err(error) => {
-                metrics.record_telegram_error(&error);
-                warn!(chat_id, message_id, "could not remove older bot notice");
+            error => {
+                if let Ok(Err(err)) = error {
+                    metrics.record_telegram_error(&err);
+                    warn!(chat_id, message_id, "could not remove older bot notice");
+                }
+                sqlx::query(
+                    "UPDATE bot_event_notice_deletions SET deleting = FALSE
+                     WHERE chat_id = $1 AND message_id = $2 AND next_attempt_at = $3",
+                )
+                .bind(chat_id)
+                .bind(message_id)
+                .bind(claimed_until)
+                .execute(pool)
+                .await?;
             }
         }
     }
@@ -756,8 +1005,11 @@ pub async fn is_chat_admin(
 /// membership via `getChatMember` for regular users.
 pub async fn is_message_from_chat_admin(bot: &AppBot, metrics: &Metrics, msg: &Message) -> bool {
     let chat_id = msg.chat.id;
-    if chat_id.0 > 0 {
+    if msg.chat.is_private() {
         return true;
+    }
+    if chat_id.0 >= 0 || !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+        return false;
     }
     let Some(user) = msg.from.as_ref() else {
         return false;

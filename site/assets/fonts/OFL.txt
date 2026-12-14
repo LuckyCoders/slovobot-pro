@@ -1,11 +1,13 @@
 This repository redistributes the following open-source font families under the
 SIL Open Font License, Version 1.1:
 
-- IBM Plex Sans (IBMPlexSans-Bold.ttf, IBMPlexSans-SemiBold.ttf)
+- IBM Plex Sans (ibm-plex-sans-var-latin.woff2, ibm-plex-sans-var-latin-ext.woff2,
+  ibm-plex-sans-var-cyrillic.woff2, ibm-plex-sans-var-cyrillic-ext.woff2)
   Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
   https://github.com/IBM/plex
 
-- JetBrains Mono (JetBrainsMono-Bold.ttf)
+- JetBrains Mono (jetbrains-mono-var-latin.woff2, jetbrains-mono-var-latin-ext.woff2,
+  jetbrains-mono-var-cyrillic.woff2, jetbrains-mono-var-cyrillic-ext.woff2)
   Copyright 2020 The JetBrains Mono Project Authors
   https://github.com/JetBrains/JetBrainsMono
 

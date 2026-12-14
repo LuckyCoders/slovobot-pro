@@ -751,13 +751,13 @@ pub async fn migrate_chat_id(
             rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns,
             archive_texts, delete_archive_on_leave, created_at, updated_at,
             bot_status, bot_is_admin, bot_status_updated_at,
-            release_notifications, release_notification_version
+            release_notifications, release_notification_version, auto_cleanup_secs
         )
         SELECT $2, 'supergroup', title, username, is_forum,
                rating_enabled, gif_enabled, nofuck_hardcore, custom_rep_triggers, command_cooldowns,
                archive_texts, delete_archive_on_leave, created_at, NOW(),
                bot_status, bot_is_admin, bot_status_updated_at,
-               release_notifications, release_notification_version
+               release_notifications, release_notification_version, auto_cleanup_secs
         FROM chats
         WHERE chat_id = $1
         ON CONFLICT (chat_id) DO UPDATE SET
@@ -769,6 +769,7 @@ pub async fn migrate_chat_id(
             nofuck_hardcore = EXCLUDED.nofuck_hardcore,
             custom_rep_triggers = chats.custom_rep_triggers OR EXCLUDED.custom_rep_triggers,
             command_cooldowns = COALESCE(chats.command_cooldowns, EXCLUDED.command_cooldowns),
+            auto_cleanup_secs = COALESCE(chats.auto_cleanup_secs, EXCLUDED.auto_cleanup_secs),
             archive_texts = chats.archive_texts AND EXCLUDED.archive_texts,
             delete_archive_on_leave = chats.delete_archive_on_leave OR EXCLUDED.delete_archive_on_leave,
             bot_status = CASE WHEN chats.bot_status_updated_at IS NULL

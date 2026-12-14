@@ -1,9 +1,9 @@
-use teloxide::payloads::{AnswerCallbackQuerySetters, EditMessageTextSetters, SendMessageSetters};
+use teloxide::payloads::{AnswerCallbackQuerySetters, EditMessageTextSetters};
 use teloxide::prelude::*;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup, ParseMode};
 
 use crate::bot::telegram::{
-    is_chat_admin, is_forum_chat, is_group_chat, is_message_from_chat_admin, send_html,
+    is_chat_admin, is_forum_chat, is_group_chat, is_message_from_chat_admin, send_ephemeral_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::quotes::{self, QuoteSettings};
@@ -20,9 +20,9 @@ pub async fn handle_qsettings_command(
     let thread_id = msg.thread_id;
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -41,29 +41,9 @@ pub async fn handle_qsettings_command(
         is_forum_chat(&msg.chat),
     );
 
-    let mut req = bot
-        .send_message(chat_id, text)
-        .parse_mode(ParseMode::Html)
-        .reply_markup(kb);
-    if let Some(tid) = thread_id {
-        req = req.message_thread_id(tid);
-    }
-    if let Err(err) = req.await {
-        if thread_id.is_some() && crate::bot::telegram::is_thread_not_found(&err) {
-            state.metrics.record_telegram_error(&err);
-            let (text2, kb2) = render_qsettings_ui(
-                &settings,
-                is_group_chat(&msg.chat),
-                is_forum_chat(&msg.chat),
-            );
-            bot.send_message(chat_id, text2)
-                .parse_mode(ParseMode::Html)
-                .reply_markup(kb2)
-                .await?;
-        } else {
-            return Err(err.into());
-        }
-    }
+    state
+        .outbound
+        .enqueue_ephemeral_markup_html(bot, state, chat_id, thread_id, None, text, kb);
     Ok(())
 }
 

@@ -5,7 +5,7 @@
 
   function redirectLegacyLangQuery() {
     var params = new URLSearchParams(window.location.search);
-    var lang = params.get("lang");
+    var lang = (params.get("lang") || "").trim().toLowerCase();
     if (!lang) {
       return;
     }
@@ -53,7 +53,6 @@
       metaScheme.setAttribute("content", schemeValue);
     }
     document.documentElement.dataset.theme = isDark ? "dark" : "light";
-    document.documentElement.style.colorScheme = schemeValue;
     if (metaTheme) {
       metaTheme.setAttribute("content", isDark ? "#0b1120" : "#f8fafc");
     }
@@ -61,6 +60,12 @@
     var toggle = document.getElementById("theme-toggle");
     if (toggle) {
       toggle.setAttribute("aria-pressed", isDark ? "true" : "false");
+      var nextLabel = isDark
+        ? toggle.getAttribute("data-label-light")
+        : toggle.getAttribute("data-label-dark");
+      if (nextLabel) {
+        toggle.setAttribute("aria-label", nextLabel);
+      }
     }
   }
 
@@ -98,64 +103,37 @@
     }
   }
 
-  function initTabs() {
-    var tablists = document.querySelectorAll('[role="tablist"]');
-    tablists.forEach(function (tablist) {
-      var tabs = Array.prototype.slice.call(tablist.querySelectorAll('[role="tab"]'));
-      if (!tabs.length) {
-        return;
-      }
-
-      function activate(tab, moveFocus) {
-        tabs.forEach(function (item) {
-          var selected = item === tab;
-          item.setAttribute("aria-selected", selected ? "true" : "false");
-          item.setAttribute("tabindex", selected ? "0" : "-1");
-          var panelId = item.getAttribute("aria-controls");
-          var panel = panelId ? document.getElementById(panelId) : null;
-          if (panel) {
-            panel.hidden = !selected;
-          }
-        });
-        if (moveFocus) {
-          tab.focus();
-        }
-      }
-
-      // Initialize progressive enhancement: collapse non-active panels only once JS runs.
-      var initial = tabs.find(function (t) {
-        return t.getAttribute("aria-selected") === "true";
-      }) || tabs[0];
-      activate(initial, false);
-
-      tabs.forEach(function (tab, index) {
-        tab.addEventListener("click", function () {
-          activate(tab, false);
-        });
-        tab.addEventListener("keydown", function (ev) {
-          var nextIdx = null;
-          if (ev.key === "ArrowRight") {
-            nextIdx = (index + 1) % tabs.length;
-          } else if (ev.key === "ArrowLeft") {
-            nextIdx = (index - 1 + tabs.length) % tabs.length;
-          } else if (ev.key === "Home") {
-            nextIdx = 0;
-          } else if (ev.key === "End") {
-            nextIdx = tabs.length - 1;
-          }
-          if (nextIdx !== null) {
-            ev.preventDefault();
-            activate(tabs[nextIdx], true);
-          }
-        });
-      });
-    });
-  }
-
   function initCopyButtons() {
     var liveRegion = document.getElementById("copy-status");
     var buttons = document.querySelectorAll("[data-copy-target], [data-copy-text]");
+    var announceToggle = false;
+
+    function announce(message) {
+      if (!liveRegion) {
+        return;
+      }
+      announceToggle = !announceToggle;
+      liveRegion.textContent = announceToggle ? message + "\u00a0" : message;
+    }
+
     buttons.forEach(function (btn) {
+      var resetTimer = null;
+
+      function setTemporaryLabel(label, defaultLabel) {
+        btn.textContent = label;
+        announce(label);
+        if (resetTimer !== null) {
+          window.clearTimeout(resetTimer);
+        }
+        resetTimer = window.setTimeout(function () {
+          btn.textContent = defaultLabel;
+          if (liveRegion) {
+            liveRegion.textContent = "";
+          }
+          resetTimer = null;
+        }, 2000);
+      }
+
       btn.addEventListener("click", function () {
         var text = btn.getAttribute("data-copy-text");
         if (!text) {
@@ -163,21 +141,19 @@
           var el = targetId ? document.getElementById(targetId) : null;
           text = el ? el.textContent : "";
         }
-        if (!text || !navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
-          return;
-        }
         var defaultLabel = btn.getAttribute("data-label-default") || btn.textContent;
         var copiedLabel = btn.getAttribute("data-label-copied") || "Copied";
+        var errorLabel = btn.getAttribute("data-label-error") || "Copy failed";
+
+        if (!text || !navigator.clipboard || typeof navigator.clipboard.writeText !== "function") {
+          setTemporaryLabel(errorLabel, defaultLabel);
+          return;
+        }
+
         navigator.clipboard.writeText(text.trim()).then(function () {
-          btn.textContent = copiedLabel;
-          if (liveRegion) {
-            liveRegion.textContent = copiedLabel;
-          }
-          window.setTimeout(function () {
-            btn.textContent = defaultLabel;
-          }, 1800);
+          setTemporaryLabel(copiedLabel, defaultLabel);
         }).catch(function () {
-          // Clipboard permission denied; leave label unchanged.
+          setTemporaryLabel(errorLabel, defaultLabel);
         });
       });
     });
@@ -224,11 +200,32 @@
         dialog.close();
       });
     }
-    dialog.addEventListener("click", function (ev) {
-      if (ev.target === dialog) {
-        dialog.close();
+
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      var pointerDownOutside = false;
+
+      function isOutside(ev) {
+        var rect = dialog.getBoundingClientRect();
+        return (
+          ev.clientX < rect.left ||
+          ev.clientX > rect.right ||
+          ev.clientY < rect.top ||
+          ev.clientY > rect.bottom
+        );
       }
-    });
+
+      dialog.addEventListener("pointerdown", function (ev) {
+        pointerDownOutside = isOutside(ev);
+      });
+
+      dialog.addEventListener("pointerup", function (ev) {
+        if (pointerDownOutside && isOutside(ev)) {
+          dialog.close();
+        }
+        pointerDownOutside = false;
+      });
+    }
+
     dialog.addEventListener("close", function () {
       clearStage();
     });
@@ -236,7 +233,6 @@
 
   redirectLegacyLangQuery();
   initThemeToggle();
-  initTabs();
   initCopyButtons();
   initStickerLightbox();
 })();

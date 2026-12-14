@@ -17,8 +17,9 @@ use tokio_util::task::TaskTracker;
 use tracing::{Instrument, debug, error, info_span, warn};
 
 use crate::bot::telegram::{
-    CollapseThresholds, EventNotice, is_thread_not_found, send_event_notice, send_html,
-    send_html_with_collapse_title,
+    CollapseThresholds, EventNotice, MAX_TELEGRAM_HTML_UTF16, is_thread_not_found,
+    schedule_chat_message_cleanup, schedule_message_cleanup, send_ephemeral_html,
+    send_event_notice, send_html, send_html_with_collapse_title, split_telegram_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::media_pool;
@@ -46,6 +47,7 @@ pub enum OutboundJob {
         reply_to: Option<MessageId>,
         html: String,
         collapse: Option<(Option<String>, CollapseThresholds)>,
+        ephemeral: bool,
     },
     AutoDeleteHtml {
         chat_id: ChatId,
@@ -66,6 +68,8 @@ pub enum OutboundJob {
         reply_to: Option<MessageId>,
         html: String,
         markup: InlineKeyboardMarkup,
+        ephemeral: bool,
+        help_hub: bool,
     },
     MediaBatch {
         chat_id: ChatId,
@@ -148,6 +152,7 @@ impl ChatQueue {
 /// or sibling chats.
 #[derive(Clone)]
 pub struct OutboundSender {
+    pub(super) cleanup_timers: Arc<DashMap<(ChatId, MessageId), Arc<CancellationToken>>>,
     queues: Arc<DashMap<i64, Arc<ChatQueue>>>,
     queued_depth: Arc<AtomicUsize>,
     send_slots: Arc<Semaphore>,
@@ -159,6 +164,7 @@ pub struct OutboundSender {
 impl OutboundSender {
     pub fn new(metrics: Arc<Metrics>, shutdown: CancellationToken) -> Self {
         Self {
+            cleanup_timers: Arc::new(DashMap::new()),
             queues: Arc::new(DashMap::new()),
             queued_depth: Arc::new(AtomicUsize::new(0)),
             send_slots: Arc::new(Semaphore::new(GLOBAL_SEND_CONCURRENCY)),
@@ -203,6 +209,32 @@ impl OutboundSender {
                 reply_to,
                 html: html.into(),
                 collapse: None,
+                ephemeral: false,
+            },
+        )
+    }
+
+    pub fn enqueue_ephemeral_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::Html {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                collapse: None,
+                ephemeral: true,
             },
         )
     }
@@ -230,6 +262,7 @@ impl OutboundSender {
                 reply_to,
                 html: html.into(),
                 collapse: Some((collapse_title.map(str::to_owned), thresholds)),
+                ephemeral: false,
             },
         )
     }
@@ -305,6 +338,64 @@ impl OutboundSender {
                 reply_to,
                 html: html.into(),
                 markup,
+                ephemeral: false,
+                help_hub: false,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_ephemeral_markup_html(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+        markup: InlineKeyboardMarkup,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::HtmlWithMarkup {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                markup,
+                ephemeral: true,
+                help_hub: false,
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_help_hub(
+        &self,
+        bot: &AppBot,
+        state: &AppState,
+        chat_id: ChatId,
+        thread_id: Option<ThreadId>,
+        reply_to: Option<MessageId>,
+        html: impl Into<String>,
+        markup: InlineKeyboardMarkup,
+    ) -> bool {
+        self.enqueue(
+            bot.clone(),
+            state.clone(),
+            OutboundPriority::Interactive,
+            DEFAULT_INTERACTIVE_TTL,
+            OutboundJob::HtmlWithMarkup {
+                chat_id,
+                thread_id,
+                reply_to,
+                html: html.into(),
+                markup,
+                ephemeral: false,
+                help_hub: true,
             },
         )
     }
@@ -611,7 +702,19 @@ impl OutboundSender {
                 reply_to,
                 html,
                 collapse,
+                ephemeral,
             } => {
+                if ephemeral {
+                    if let Err(err) =
+                        send_ephemeral_html(bot, state, chat_id, thread_id, reply_to, &html).await
+                    {
+                        state
+                            .metrics
+                            .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                        warn!(chat_id = chat_id.0, error = %err, "outbound ephemeral HTML send or cleanup failed");
+                    }
+                    return;
+                }
                 let res = match collapse {
                     Some((title, thresholds)) => {
                         send_html_with_collapse_title(
@@ -643,18 +746,25 @@ impl OutboundSender {
                 html,
                 delete_after,
             } => match send_html(bot, &state.metrics, chat_id, thread_id, None, &html).await {
-                Ok(sent) if delete_after > Duration::ZERO && sent.id.0 > 0 => {
-                    let bot = bot.clone();
-                    let shutdown = state.shutdown.clone();
-                    let sent_id = sent.id;
-                    state.tasks.spawn(async move {
-                        tokio::select! {
-                            () = tokio::time::sleep(delete_after) => {
-                                let _ = bot.delete_message(chat_id, sent_id).await;
-                            }
-                            () = shutdown.cancelled() => {}
-                        }
-                    });
+                Ok(sent) if sent.chat.is_group() || sent.chat.is_supergroup() => {
+                    let result = async {
+                        let seconds = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
+                        schedule_message_cleanup(
+                            bot,
+                            state,
+                            chat_id,
+                            sent.id,
+                            delete_after.min(Duration::from_secs(seconds)),
+                        )
+                        .await
+                    }
+                    .await;
+                    if let Err(err) = result {
+                        state
+                            .metrics
+                            .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                        warn!(chat_id = chat_id.0, error = %err, "outbound auto-delete cleanup scheduling failed");
+                    }
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -686,7 +796,38 @@ impl OutboundSender {
                 reply_to,
                 html,
                 markup,
+                ephemeral,
+                help_hub,
             } => {
+                let mut chunks = split_telegram_html(&html, MAX_TELEGRAM_HTML_UTF16);
+                let html = chunks
+                    .pop()
+                    .expect("HTML splitting always yields at least one chunk");
+                let mut reply_to = reply_to;
+                for chunk in chunks {
+                    let result = if ephemeral || help_hub {
+                        send_ephemeral_html(bot, state, chat_id, thread_id, reply_to.take(), &chunk)
+                            .await
+                    } else {
+                        send_html(
+                            bot,
+                            &state.metrics,
+                            chat_id,
+                            thread_id,
+                            reply_to.take(),
+                            &chunk,
+                        )
+                        .await
+                        .map(|_| ())
+                    };
+                    if let Err(err) = result {
+                        state
+                            .metrics
+                            .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                        warn!(chat_id = chat_id.0, error = %err, "outbound markup send failed");
+                        return;
+                    }
+                }
                 let started = Instant::now();
                 let no_preview = LinkPreviewOptions {
                     is_disabled: true,
@@ -723,6 +864,24 @@ impl OutboundSender {
                 state
                     .metrics
                     .record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
+                if let Ok(ref sent) = res
+                    && ephemeral
+                    && let Err(err) = schedule_chat_message_cleanup(bot, state, sent).await
+                {
+                    state
+                        .metrics
+                        .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                    warn!(chat_id = chat_id.0, error = %err, "outbound markup cleanup scheduling failed");
+                }
+                if let Ok(ref sent) = res
+                    && help_hub
+                    && let Err(err) = crate::bot::modules::track_help_hub(bot, state, sent).await
+                {
+                    state
+                        .metrics
+                        .record_handler_error(HandlerKind::OffloadedCommand, &err);
+                    warn!(chat_id = chat_id.0, error = %err, "outbound help hub tracking failed");
+                }
                 if let Err(err) = res {
                     let app_err = AppError::from(err);
                     state

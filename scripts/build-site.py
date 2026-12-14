@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic static site generator and parity checker for Slovobot (EN + RU)."""
+"""Deterministic static site generator and integrity checker for Slovobot (EN + RU)."""
 
 from __future__ import annotations
 
@@ -7,25 +7,34 @@ import argparse
 import html
 import json
 import re
+import struct
 import sys
+import unicodedata
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SITE_DIR = ROOT / "site"
+CARGO_PATH = ROOT / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
+MODULES_PATH = SITE_DIR / "modules.json"
 
 VERSION = "1.4.1"
 RELEASE_DATE = "2026-12-14"
 FIRST_PUBLISHED = "2026-12-06"
 
 REPO_URL = "https://github.com/websanya/slovobot-pro"
-BOT_ADD_URL = "https://t.me/slovobot_pro_bot?startgroup=true"
+BOT_ADD_URL = "https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages"
 BOT_LINK_URL = "https://t.me/slovobot_pro_bot"
 BASE_URL = "https://websanya.github.io/slovobot-pro/"
 RU_URL = "https://websanya.github.io/slovobot-pro/ru/"
+PRIVACY_EN_URL = f"{BASE_URL}privacy-policy/"
+PRIVACY_RU_URL = f"{RU_URL}privacy-policy/"
 HUB_URL = "https://websanya.github.io/"
 AUTHOR_SITE = "https://websanya.ru/"
-AUTHOR_PERSON_ID = "https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117"
+AUTHOR_PERSON_ID = (
+    "https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117"
+)
 SIBLING_EN_URL = "https://websanya.github.io/muos-observer/"
 SIBLING_RU_URL = "https://websanya.github.io/muos-observer/ru/"
 
@@ -44,13 +53,299 @@ COMPOSE_SNIPPETS = {
     "en": """git clone https://github.com/websanya/slovobot-pro.git
 cd slovobot-pro
 cp .env.example .env
-# Fill in POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env
+# Set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env
 docker compose up -d --build""",
     "ru": """git clone https://github.com/websanya/slovobot-pro.git
 cd slovobot-pro
 cp .env.example .env
 # Укажите POSTGRES_PASSWORD и TELOXIDE_TOKEN в .env
 docker compose up -d --build""",
+}
+
+MODULE_DETAILS = {
+    "en": {
+        "stats": {
+            "try_now": "Send `/stat` for the group summary, `/me` for your own contribution, or `/top` for the 20 most frequent chat words.",
+            "body": (
+                "Slovobot indexes group messages in PostgreSQL 19 so chat summaries load fast. "
+                "Forwards and DMs stay out of group word counts. Edits update counts cleanly without duplicates."
+            ),
+            "items": [
+                "Tracks total messages, photos, stickers, GIFs, videos, voice notes, and files per group.",
+                "In a DM with the bot, `/me` aggregates your stats across shared groups.",
+                "Word counts skip commands, links, and short filler words so `/top` stays readable.",
+            ],
+            "admin_note": None,
+        },
+        "reputation": {
+            "try_now": "Reply to any message with `+`, `-`, or a score like `5/10`, then check `/rating`.",
+            "body": (
+                "Reputation rewards helpful replies without turning into score inflation. "
+                "Admins can add custom words or emojis via `/rating_commands`, and emoji triggers also work as native Telegram reactions."
+            ),
+            "items": [
+                "Single `+` and `-` votes are free. Multi-point votes (`2/10` to `10/10`) spend the same points from the giver and multiply their cooldown.",
+                "A member's balance never drops below zero.",
+                "Admins can silence reputation reply notices with `/rating_switch` while keeping scores counted.",
+            ],
+            "admin_note": "Admins manage custom words and emoji reactions with `/rating_commands` and toggle notices with `/rating_switch`.",
+        },
+        "quotes": {
+            "try_now": "Reply `/q` to any message (or `/q 3` to chain three messages) to get a crisp WebP sticker.",
+            "body": (
+                "Quote stickers render directly on CPU with tiny-skia and cosmic-text. "
+                "There's no Chrome or Node.js sidecar, so memory stays low and rendering stays fast."
+            ),
+            "items": [
+                "Supports glass and classic bubbles, Telegram partial quotes in an accent frame, admin badges, and Forum topic pills.",
+                "Renders polls, voice waveforms, video notes, documents, audio tracks, albums, custom emoji, and Twemoji.",
+                "Switch output with `/q p` (transparent PNG), `/q i` (backdrop image), `/q s` (9:16 Stories), `/q t` (text only), or `/q nr` (no reply header).",
+                "Check the chat's most-sent stickers with `/qtop` over 7 days, 30 days, or all time. No voting required.",
+            ],
+            "admin_note": "Admins customize style and backdrop in `/qsettings` and manage group sticker packs with `/qs`, `/qd`, `/qpos`, and `/qpack` (including 1-click import of static packs).",
+        },
+        "daily": {
+            "try_now": "Join the chat pool once with `/reg`, then roll `/pidor` or `/human` once a day.",
+            "body": (
+                "Two independent daily rolls share one chat pool and respect the group's own IANA timezone. "
+                "Anyone can opt out permanently with `/unreg`."
+            ),
+            "items": [
+                "The first draw plays three suspense lines and pings the winner. Repeat calls on the same day answer quietly without a ping.",
+                "Generates a 512x512 die-cut WebP badge sticker on the fly with the winner's avatar, win count, and streak banner.",
+                "Tracks doubles, hat-tricks, and longer streaks. Win both titles on the same day and the bot awards a dedicated Combo sticker.",
+                "Browse group history and records in `/pidor_stats` and `/human_stats` by month, year, or all time.",
+            ],
+            "admin_note": "Admins configure timezone, active-writer vs opt-in pool mode, stickers, and enabled games in `/day_settings`.",
+        },
+        "challenges": {
+            "try_now": "Check who holds the crown with `/toxic`, or start a profanity-free streak with `/nofuck_challenge`.",
+            "body": (
+                "Two lightweight social games add friendly pressure without spamming the chat. "
+                "Every streak and crown stays strictly scoped to that group."
+            ),
+            "items": [
+                "Reply with the Toxic trigger to pass the crown. Backfire, contagion on downvoting the current Toxic, and crown-drop odds are configurable.",
+                "The profanity-free challenge checks both new messages and edits against Russian morphology, transliteration, masks, and split words.",
+                "Hardcore mode catches edits to older messages too, and admins can undo a false reset within 48 hours via `/nofuck_pardon`.",
+            ],
+            "admin_note": "Admins toggle hardcore checking with `/nofuck_hardcore` and pardon false hits with `/nofuck_pardon`.",
+        },
+        "fun": {
+            "try_now": "Fetch a Russian joke with `/anek` (or `/anek best`), or pull a rated chat GIF with `/gif`.",
+            "body": (
+                "When chat slows down, grab a fresh joke from anekdot.ru, an optional AI joke, or a community-rated GIF or sticker from your own group."
+            ),
+            "items": [
+                "`/anek` supports `fresh`, `best`, `old`, `month`, `year`, specific years like `2004`, and keyword search.",
+                "`/ia` generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works with zero external AI keys.",
+                "`/gif`, `/gfi`, `/sfi`, and `/sif` pull from the group's own isolated GIF and sticker pool with `+` and `-` rating.",
+            ],
+            "admin_note": "Admins can turn group GIF commands off or back on at any time with `/gif_off`.",
+        },
+        "core": {
+            "try_now": "Open `/commands` for the interactive module hub, `/about` for the welcome card, or `/privacy` to inspect data rules.",
+            "body": (
+                "Built-in controls keep chats clean and data handling explicit. "
+                "Phone numbers from contacts and exact GPS coordinates from shared locations are never written to the database."
+            ),
+            "items": [
+                "Any member can wipe all of their archived message texts in a chat with `/forget_me` while keeping aggregate counters intact.",
+                "Admins can switch a chat to stats-only mode, wipe archived texts, or enable auto-redaction when the bot leaves via `/privacy`.",
+                "Noisy bot replies (reputation notices, hints, idle menus) auto-delete after 45 seconds by default. Change or disable the timer per chat with `/cleanup`.",
+                "Per-chat, per-command, and per-user rate limits live in `/cooldown`, and release notes are available via `/changelog`.",
+            ],
+            "admin_note": "Admins open all control panels from `/service`, configure `/cooldown`, `/cleanup`, `/privacy`, and toggle release announcements with `/changelog_post`.",
+        },
+    },
+    "ru": {
+        "stats": {
+            "try_now": "Отправьте `/stat` для общей сводки чата, `/me` для личного вклада или `/top` для 20 частых слов.",
+            "body": (
+                "Словобот индексирует сообщения группы в PostgreSQL 19, поэтому отчеты открываются без задержек. "
+                "Пересылки и личка не портят частые слова, а правки сообщений пересчитывают статистику без дублей."
+            ),
+            "items": [
+                "Считает сообщения, фото, стикеры, гифки, видео, голосовые и файлы в группе.",
+                "В личке с ботом команда `/me` собирает сводку по всем общим чатам.",
+                "Словарь пропускает команды, ссылки и служебные слова, поэтому `/top` остается живым.",
+            ],
+            "admin_note": None,
+        },
+        "reputation": {
+            "try_now": "Ответьте на сообщение `+`, `-` или оценкой вроде `5/10`, а таблицу посмотрите по `/rating`.",
+            "body": (
+                "Репутация поощряет полезные ответы и защищена от накрутки. "
+                "Админы добавляют свои слова и эмодзи через `/rating_commands`, причем эмодзи работают и как реакции Telegram."
+            ),
+            "items": [
+                "Обычные `+` и `-` бесплатны. За оценку от `2/10` до `10/10` столько же списывается у отправителя, а его пауза растет во столько же раз.",
+                "Баланс участника не уходит ниже нуля.",
+                "Админы могут отключить уведомления о плюсах командой `/rating_switch`, сохранив сам подсчет.",
+            ],
+            "admin_note": "Админы задают свои слова и реакции через `/rating_commands` и переключают уведомления через `/rating_switch`.",
+        },
+        "quotes": {
+            "try_now": "Ответьте `/q` на сообщение (или `/q 3` для цепочки из трех постов), чтобы получить WebP-стикер.",
+            "body": (
+                "Цитаты рендерятся прямо на CPU через tiny-skia и cosmic-text. "
+                "Боту не нужны Chrome и Node.js, поэтому он легкий и отвечает быстро."
+            ),
+            "items": [
+                "Поддерживает стили glass и classic, частичное цитирование Telegram в акцентной рамке, роли админов и темы форумов.",
+                "Рисует опросы, голосовые с волной, видеокружки, документы, аудио, альбомы, кастомные эмодзи и Twemoji.",
+                "Форматы по флагам `/q p` (прозрачный PNG), `/q i` (картинка с фоном), `/q s` (карточка 9:16 для Stories), `/q t` (только текст), `/q nr` (без ответа).",
+                "Команда `/qtop` показывает частые стикеры и паки группы по реальным отправкам за 7 дней, 30 дней или все время.",
+            ],
+            "admin_note": "Админы настраивают оформление в `/qsettings` и ведут стикерпаки чата через `/qs`, `/qd`, `/qpos` и `/qpack` (включая импорт готового статического пака в один клик).",
+        },
+        "daily": {
+            "try_now": "Вступите в пул один раз командой `/reg` и запускайте `/pidor` или `/human` раз в сутки.",
+            "body": (
+                "Два независимых ежедневных розыгрыша используют общий пул и идут по часовому поясу группы. "
+                "Выйти из списка можно в любой момент через `/unreg`."
+            ),
+            "items": [
+                "При первом розыгрыше бот шлет три строки саспенса и по-настоящему пингует победителя. Повторный вызов за тот же день напоминает тихо, без пинга.",
+                "На лету собирает прозрачный WebP-стикер 512x512 с аватаркой победителя, счетом побед и плашкой серии.",
+                "Отмечает дубли, хет-трики и длинные серии, а если оба титула достались одному участнику, выдает стикер «Комбо дня».",
+                "Сводка и рекорды открываются по `/pidor_stats` и `/human_stats` с кнопками за месяц, год и все время.",
+            ],
+            "admin_note": "Админы настраивают часовой пояс, режим пула (регистрация или активные авторы), стикеры и состав игр в `/day_settings`.",
+        },
+        "challenges": {
+            "try_now": "Узнайте, у кого корона, по `/toxic` или начните личную серию по `/nofuck_challenge`.",
+            "body": (
+                "Две легкие механики держат чат в тонусе и не пересекаются между разными группами. "
+                "Каждая серия и корона привязаны к конкретному чату."
+            ),
+            "items": [
+                "Ответ «Токсик» передает или перехватывает корону. Шансы осечки, заражения при минусе текущему токсику и сброса настраиваются.",
+                "Вызов «Без мата» проверяет новые сообщения и правки по русской морфологии, транслиту, маскам и словам через пробел.",
+                "Хардкор-режим ловит правки старых сообщений, а ошибочный сброс админ отменяет командой `/nofuck_pardon` в течение 48 часов.",
+            ],
+            "admin_note": "Админы включают хардкор-режим через `/nofuck_hardcore` и отменяют ложный сброс через `/nofuck_pardon`.",
+        },
+        "fun": {
+            "try_now": "Запросите анекдот командой `/anek` (или `/anek best`) либо гифку из пула группы по `/gif`.",
+            "body": (
+                "Когда в чате затишье, бот принесет свежий анекдот с anekdot.ru, шутку от нейросети или гифку из коллекции вашей группы."
+            ),
+            "items": [
+                "`/anek` понимает категории `fresh`, `best`, `old`, `month`, `year`, конкретный год вроде `2004` и поиск по теме.",
+                "`/ia` придумывает анекдот по теме, если задан ключ OpenAI-совместимого API. Все остальные функции работают без внешних нейросетей.",
+                "`/gif`, `/gfi`, `/sfi` и `/sif` берут гифки и стикеры из изолированного пула вашей группы с оценкой `+` и `-`.",
+            ],
+            "admin_note": "Админы отключают и возвращают гифки в группе командой `/gif_off`.",
+        },
+        "core": {
+            "try_now": "Откройте `/commands` для выбора модуля кнопками, `/about` для обзорной карточки или `/privacy` для проверки настроек архива.",
+            "body": (
+                "Управление данными и чистотой чата вынесено прямо в команды. "
+                "Телефоны из контактов и точные координаты геолокаций в базу не записываются."
+            ),
+            "items": [
+                "Любой участник может стереть тексты своих сообщений в чате командой `/forget_me`, не ломая общую статистику.",
+                "Админы могут перевести чат в режим только статистики, очистить архив или включить автоочистку при выходе бота через `/privacy`.",
+                "Шумные ответы бота (репутация, подсказки, простаивающие меню) удаляются сами через 45 секунд. Срок меняется или отключается через `/cleanup`.",
+                "Кулдауны на чат, команду или участника задаются в `/cooldown`, а список обновлений доступен по `/changelog`.",
+            ],
+            "admin_note": "Админы открывают служебную панель по `/service`, настраивают `/cooldown`, `/cleanup`, `/privacy` и рассылку релизов через `/changelog_post`.",
+        },
+    },
+}
+
+COMMAND_DESCRIPTIONS = {
+    "en": {
+        "stat": "Group activity summary (messages, media counts, active authors).",
+        "me": "Your personal stats in this group, or across shared groups in DM.",
+        "top": "Top 20 frequent words in the group (or your lexicon in DM).",
+        "rating": "Group reputation leaderboard.",
+        "rating_commands": "View or configure custom reputation words and emoji reactions.",
+        "rating_switch": "Toggle reputation reply notifications in the chat.",
+        "q": "Render a quote WebP sticker, PNG (`/q p`), backdrop photo (`/q i`), or 9:16 Story (`/q s`).",
+        "qtop": "Most-sent stickers and packs in the chat over 7 days, 30 days, or all time.",
+        "qsettings": "Configure quote bubble style, backdrop, partial quote, reply, and media options.",
+        "qs": "Save a sticker, photo, or quote into the group sticker pack.",
+        "qd": "Remove a sticker from the group sticker pack.",
+        "qpos": "Move a sticker to a specific position inside the pack.",
+        "qpack": "List, create, rename, switch, link, or import group sticker packs.",
+        "pidor": "Run the daily Pidor of the Day roll (once per chat calendar day).",
+        "human": "Run the daily Human of the Day roll (once per chat calendar day).",
+        "reg": "Join the chat's daily games participant pool.",
+        "unreg": "Opt out permanently from the chat's daily games pool.",
+        "pidor_stats": "Leaderboard and records for `/pidor` (month, year, all time).",
+        "human_stats": "Leaderboard and records for `/human` (month, year, all time).",
+        "day_settings": "View or configure daily games timezone, pool mode, and stickers.",
+        "toxic": "Show who holds the Toxic crown in the chat.",
+        "nofuck_challenge": "Start or check your profanity-free streak and group records.",
+        "nofuck_hardcore": "Toggle hardcore checking for edits of older messages.",
+        "nofuck_pardon": "Undo a false profanity reset within 48 hours.",
+        "anek": "Fetch a Russian joke from anekdot.ru by category, year, or search.",
+        "ia": "Generate a joke with an optional OpenAI-compatible API.",
+        "gif": "Send an approved GIF from the chat's rated pool.",
+        "gfi": "Send an unrated chat GIF for `+`/`-` voting.",
+        "gif_off": "Disable or re-enable GIF commands in the group.",
+        "sfi": "Send an unrated sticker from the chat pool.",
+        "sif": "Send a frequently used sticker from the chat pool.",
+        "start": "Show the welcome card in a group or quick guide in DM.",
+        "about": "Replay the current release overview card with module buttons.",
+        "help": "Open the interactive module menu (alias for `/commands`).",
+        "commands": "Open the interactive module hub or jump directly to a module (`/commands quotes`).",
+        "service": "Open the compact admin control hub.",
+        "privacy": "Inspect or change text archiving, stats-only mode, and wipe-on-leave.",
+        "forget_me": "Immediately erase all of your archived message texts in the current chat.",
+        "cooldown": "Inspect or configure per-chat, per-command, and per-user rate limits.",
+        "cleanup": "Inspect or configure the auto-delete timer for noisy bot replies.",
+        "changelog": "Show recent release notes inside Telegram.",
+        "changelog_status": "Check whether release announcements are enabled for this chat.",
+        "changelog_post": "Enable or disable automatic release posts in the chat.",
+    },
+    "ru": {
+        "stat": "Общая статистика группы (сообщения, медиа и активные авторы).",
+        "me": "Ваш личный вклад в группе или сводка по общим чатам в личке.",
+        "top": "20 частых слов группы (или ваш личный словарь в личке).",
+        "rating": "Таблица лидеров репутации группы.",
+        "rating_commands": "Показать или настроить свои слова и эмодзи-реакции для оценок.",
+        "rating_switch": "Включить или выключить уведомления о репутации в чате.",
+        "q": "Стикер из цитаты, PNG (`/q p`), картинка с фоном (`/q i`) или Stories (`/q s`).",
+        "qtop": "Самые частые стикеры и паки группы за 7 дней, 30 дней или все время.",
+        "qsettings": "Настройки стиля цитат, фона, частичной цитаты, ответа и медиа.",
+        "qs": "Сохранить стикер, фото или цитату в стикерпак группы.",
+        "qd": "Удалить стикер из стикерпака группы.",
+        "qpos": "Переместить стикер на выбранную позицию в паке.",
+        "qpack": "Список, создание, переименование, привязка и импорт паков чата.",
+        "pidor": "Ежедневный розыгрыш «Пидор дня» (раз в сутки по поясу чата).",
+        "human": "Ежедневный розыгрыш «Человек дня» (раз в сутки по поясу чата).",
+        "reg": "Вступить в пул участников ежедневных розыгрышей.",
+        "unreg": "Выйти из пула ежедневных розыгрышей.",
+        "pidor_stats": "Статистика и рекорды `/pidor` (месяц, год, все время).",
+        "human_stats": "Статистика и рекорды `/human` (месяц, год, все время).",
+        "day_settings": "Посмотреть или настроить пояс, режим пула и стикеры игр дня.",
+        "toxic": "Показать, у кого сейчас корона «Токсика».",
+        "nofuck_challenge": "Запустить или проверить серию «Без мата» и рекорды чата.",
+        "nofuck_hardcore": "Переключить хардкор-проверку правок старых сообщений.",
+        "nofuck_pardon": "Отменить ошибочный сброс серии «Без мата» за 48 часов.",
+        "anek": "Случайный анекдот с anekdot.ru по категории, году или поиску.",
+        "ia": "Анекдот от нейросети (если настроен OpenAI-совместимый API).",
+        "gif": "Отправить одобренную гифку из пула группы.",
+        "gfi": "Показать неоцененную гифку для голосования `+` и `-`.",
+        "gif_off": "Отключить или вернуть команды гифок в чате.",
+        "sfi": "Показать неоцененный стикер из пула чата.",
+        "sif": "Показать популярный стикер из пула чата.",
+        "start": "Показать обзорную карточку в группе или справку в личке.",
+        "about": "Повторно показать приветствие бота с актуальным списком модулей.",
+        "help": "Открыть интерактивное меню модулей (алиас `/commands`).",
+        "commands": "Открыть интерактивный хаб модулей или конкретный модуль (`/commands quotes`).",
+        "service": "Открыть компактную панель администратора.",
+        "privacy": "Посмотреть или изменить режим архива, только статистику и очистку при выходе.",
+        "forget_me": "Сразу стереть все ваши сохраненные тексты в текущем чате.",
+        "cooldown": "Посмотреть или задать кулдауны на чат, команду или участника.",
+        "cleanup": "Посмотреть или задать таймер автоудаления шумных сообщений бота.",
+        "changelog": "Показать заметки о последних релизах прямо в Telegram.",
+        "changelog_status": "Проверить статус рассылки уведомлений о релизах.",
+        "changelog_post": "Включить или выключить автопубликацию новых релизов.",
+    },
 }
 
 CONTENT = {
@@ -62,221 +357,180 @@ CONTENT = {
         "canonical": BASE_URL,
         "alt_en": BASE_URL,
         "alt_ru": RU_URL,
+        "privacy_href": "privacy-policy/",
         "md_href": "index.md",
         "og_image": f"{BASE_URL}og-image.png",
-        "og_alt": "Slovobot open-source Telegram group bot on Rust and PostgreSQL 19 with sample daily award stickers",
-        "title": "Slovobot - Open-Source Telegram Group Bot in Rust",
-        "description": "Free MIT-licensed Telegram group bot in Rust on PostgreSQL 19. Message analytics, reputation votes, native quote stickers, and daily chat awards.",
+        "og_alt": "Slovobot open-source Telegram group bot with sample quote and daily award stickers",
+        "title": "Slovobot, an Open-Source Telegram Bot for Group Chats",
+        "description": "Free MIT-licensed Telegram group bot. Modular stats, reputation votes, native quote stickers, daily awards, auto-cleanup, and privacy controls.",
         "brand": "Slovobot",
         "skip": "Skip to main content",
+        "nav_label": "Primary navigation",
+        "lang_label": "Language",
         "nav": [
-            ("#features", "Features"),
-            ("#commands", "Commands"),
+            ("#start", "Quick start"),
+            ("#modules", "Modules"),
             ("#self-host", "Self-host"),
             ("#support", "Open source"),
             ("#faq", "FAQ"),
         ],
-        "theme_label": "Toggle color scheme",
-        "eyebrow": f"MIT · Rust · PostgreSQL 19 · v{VERSION}",
+        "theme_label_dark": "Switch to dark theme",
+        "theme_label_light": "Switch to light theme",
+        "eyebrow": f"Free · MIT · Open Source · v{VERSION}",
         "h1": "Slovobot",
         "slogan": "You chat, I count.",
         "lead": (
-            "An open-source Telegram bot for group chats written in Rust. "
-            "It counts chat activity and top words, tracks plus and minus reputation, "
-            "renders quote stickers natively without headless browsers, and runs daily group awards."
+            "One open-source Telegram bot replaces five separate chat bots. "
+            "It groups everything into six clear modules, cleans up its own noisy replies automatically, and stays free under MIT."
         ),
         "cta_add": "Add to Telegram group",
         "cta_code": "Source code on GitHub",
-        "sub_cta_prefix": "Every feature is free under the MIT license. Want to back development or run your own copy?",
-        "sub_cta_link": "See open-source and support options",
+        "sub_cta_prefix": "Phone numbers and GPS coordinates are never stored. Any member can erase their texts with `/forget_me`.",
+        "sub_cta_privacy": "Read the privacy policy",
+        "sub_cta_selfhost": "or run your own copy",
+        "lang_notice": "Heads up: the hosted bot's in-chat replies, jokes, and profanity rules are written in Russian. Quote stickers, counters, and self-hosted forks work in any group.",
+        "zoom_prefix": "Enlarge image",
         "stickers": [
             {
-                "src": "assets/img/sticker-pidor.webp",
-                "alt": "Sample die-cut WebP sticker for the daily Pidor of the Day chat roll with winner avatar and streak badge",
-                "caption": "/pidor daily roll sticker",
+                "src": "assets/img/sticker-quote.webp",
+                "alt": "Native Rust glass-style multi-message quote sticker with admin badge and forum topic pill",
+                "caption": "Native `/q` glass quote sticker",
                 "wide": True,
+                "width": 512,
+                "height": 246,
             },
             {
                 "src": "assets/img/sticker-human.webp",
-                "alt": "Sample die-cut WebP sticker for the daily Human of the Day chat roll with zip-tied golden halo",
-                "caption": "/human daily award",
+                "alt": "Die-cut WebP sticker for the daily Human of the Day award with winner avatar and streak banner",
+                "caption": "`/human` daily award sticker",
                 "wide": False,
+                "width": 512,
+                "height": 512,
             },
             {
                 "src": "assets/img/sticker-combo.webp",
-                "alt": "Sample die-cut WebP sticker awarded when the same chat member wins both daily games on the same date",
-                "caption": "Same-day double title combo",
+                "alt": "Die-cut WebP sticker awarded when one member wins both daily chat games on the same date",
+                "caption": "Same-day combo award",
                 "wide": False,
+                "width": 512,
+                "height": 512,
             },
         ],
-        "features_h2": "What the bot does inside a group",
-        "features_intro": (
-            "One container replaces three or four separate bots. "
-            "Everything runs in a single static Rust binary (~40 MB distroless image) backed by PostgreSQL 19."
-        ),
-        "tabs": [
-            {
-                "id": "daily",
-                "label": "Daily games",
-                "heading": "Two daily rolls, one shared pool, custom WebP stickers",
-                "body": (
-                    "Members join once with /reg and can opt out permanently with /unreg "
-                    "(admins can also switch the pool to recent active writers via /day_settings). "
-                    "Both games roll independently once per chat day in the group's own IANA timezone."
-                ),
-                "items": [
-                    "Three suspense lines followed by a real Telegram ping on the initial draw (repeat calls remind quietly without pinging).",
-                    "On-the-fly 512x512 transparent WebP badge sticker composited with the winner's avatar, display name, win count, and streak badge.",
-                    "Consecutive streak tracking (double, hat-trick, 4+ runs) and a dedicated combo badge when one person takes both titles on the same day.",
-                    "Inline stats panels (/pidor_stats, /human_stats) switching between month, year, all time, and group records.",
-                ],
-            },
-            {
-                "id": "quotes",
-                "label": "Quote stickers",
-                "heading": "Native Rust quote renderer and group sticker packs",
-                "body": (
-                    "Reply with /q to turn one message or a range (/q 3, /q -3) into a WebP sticker, transparent PNG, backdrop photo, or 9:16 Stories card. "
-                    "Rendering uses tiny-skia and cosmic-text directly on CPU with no Chrome or Node.js sidecar."
-                ),
-                "items": [
-                    "Glass and classic bubble styles, Telegram partial quotes in an accent frame, admin role badges, and Forum topic pills.",
-                    "Visual cards for polls, voice waveforms, video notes, documents, audio tracks, albums, and custom emoji plus Twemoji.",
-                    "Group sticker pack management (/qs, /qd, /qpos, /qpack) matching QuotLy behavior, including 1-click import of existing static packs.",
-                    "Usage leaderboard (/qtop) ranked strictly by actual sends in the chat over 7 days, 30 days, or all time.",
-                ],
-            },
-            {
-                "id": "stats",
-                "label": "Stats and karma",
-                "heading": "Activity stats, weighted reputation, Toxic, and profanity streaks",
-                "body": (
-                    "The bot indexes group messages in PostgreSQL 19 so /stat, /me, and /top answer in milliseconds. "
-                    "Forwards and private chats stay out of word counts, and edits replace previous word counts cleanly."
-                ),
-                "items": [
-                    "Reputation works through +, -, custom admin triggers, native Telegram reactions, and explicit scores from -10/10 to 10/10.",
-                    "Multi-point votes spend the same amount from the giver's balance and multiply the personal cooldown, preventing score inflation.",
-                    "Toxic crown game (/toxic) with configurable backfire, passive contagion on reputation drops, and knockoff odds.",
-                    "Anti-profanity streak challenge (/nofuck_challenge) with Russian morphology and obfuscation rules, hardcore mode, and 48-hour admin /nofuck_pardon.",
-                ],
-            },
-            {
-                "id": "privacy",
-                "label": "Privacy and control",
-                "heading": "Per-chat privacy controls and predictable resource limits",
-                "body": (
-                    "Group chats hold real conversations, so data handling is explicit. "
-                    "Phone numbers from shared contacts and exact GPS coordinates from locations are never stored in the archive."
-                ),
-                "items": [
-                    "Any member can wipe their own stored message texts in a chat with /forget_me while keeping aggregate counters intact.",
-                    "Admins can switch a group to stats-only mode, wipe archived texts on demand, or auto-redact on bot removal via /privacy.",
-                    "Per-chat, per-command, and per-user cooldowns (/cooldown) stop media and command floods without silencing other chats.",
-                    "All outbound sends pass through bounded per-chat queues with priority isolation so one busy group cannot stall another.",
-                ],
-            },
+        "start_h2": "Up and running in 30 seconds",
+        "start_steps": [
+            (
+                "1",
+                "Add to your group",
+                "Use the button above. Telegram prompts you for admin rights right away so the bot can count messages and clean up noisy notices.",
+            ),
+            (
+                "2",
+                "Try one command",
+                "Reply `/q` to any funny message for an instant sticker, reply `+` to rate someone, or check `/stat`.",
+            ),
+            (
+                "3",
+                "Explore on demand",
+                "The `/` menu stays short (7 commands). Tap `/commands` whenever you want to browse a module, or `/about` to replay the overview.",
+            ),
         ],
-        "why_h2": "Why one Rust binary instead of five bots",
+        "modules_h2": "Six modules plus built-in privacy",
+        "modules_intro": "Commands stay out of your way until you need them. Pick a module below to see what it does, or expand the full command list at the bottom.",
+        "try_label": "Try it",
+        "admin_summary": "Admin controls for this module",
+        "drawer_summary": "Show complete reference (all 43 commands)",
+        "drawer_caption": "Complete command reference grouped by module",
+        "col_module": "Module",
+        "col_cmd": "Command",
+        "col_role": "Who",
+        "col_desc": "What it does",
+        "role_all": "Everyone",
+        "role_admin": "Admin",
+        "selfhost_h2": "Self-hosting and technical stack",
+        "selfhost_intro": "You don't have to rely on the public instance. Run your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.",
         "why_cards": [
             (
-                "No paid tiers",
-                "Every command, sticker pack tool, and daily game is free under the MIT license. Nothing sits behind a paywall.",
+                "Single Rust binary",
+                "Static musl binary in a ~40 MB distroless Debian 13 image. Runs as non-root UID 10001 with a read-only root filesystem.",
             ),
             (
-                "Small runtime footprint",
-                "Static musl binary in a ~40 MB distroless Debian 13 container running as non-root UID 10001 with a read-only root filesystem.",
-            ),
-            (
-                "Built for PostgreSQL 19",
-                "Atomic advisory-locked rolls, idempotent message ingest, chunked backfills, and streaming encrypted backups via pg_dump and age.",
+                "PostgreSQL 19 core",
+                "Atomic advisory-locked daily draws, idempotent ingest, durable restart-safe cleanup queue, and streaming `pg_dump` backups.",
             ),
             (
                 "Observable in production",
-                "JSON logs without secrets, Prometheus /metrics plus /livez and /readyz health probes, and optional OTLP/HTTP trace export.",
+                "Structured JSON logs without secrets, Prometheus `/metrics`, `/livez` and `/readyz` probes, and optional OTLP/HTTP traces.",
+            ),
+            (
+                "Verified supply chain",
+                "Multi-arch amd64 and arm64 GHCR images gated by Trivy, CycloneDX SBOM artifacts, and SLSA build provenance attestations.",
             ),
         ],
-        "commands_h2": "Core commands",
-        "commands_intro": "Commands work in groups (and /me, /top, /q work in private chats too). Admin controls are separated under /service.",
-        "col_cmd": "Command",
-        "col_desc": "What it does",
-        "commands": [
-            ("/stat, /me, /top", "Group activity overview, personal contribution, and top 20 group words."),
-            ("+ / - / 5/10", "Reply to a message (or react with a configured emoji) to adjust reputation; /rating shows the table."),
-            ("/q [N|-N|t|nr|p|i|s]", "Render a quote sticker, PNG, backdrop image, or 9:16 Stories card; /qs and /qpack manage group sticker packs."),
-            ("/pidor, /human, /reg", "Run daily chat awards with suspense, winner ping, and a 512x512 WebP badge sticker; /pidor_stats and /human_stats show history."),
-            ("/toxic, /nofuck_challenge", "Pass the Toxic crown or track personal and group profanity-free streaks (admins can pardon false hits with /nofuck_pardon)."),
-            ("/anek, /ia, /gif, /sfi", "Fetch Russian jokes by category or search, optional OpenAI-compatible AI jokes, and per-chat rated GIF and sticker pools."),
-            ("/privacy, /forget_me", "Control message text archiving, enable wipe-on-leave, or erase your own archived texts in the current chat."),
-            ("/cooldown, /day_settings", "Admin controls for per-chat rate limits, daily game timezone, pool mode, and sticker toggle."),
-        ],
-        "selfhost_h2": "Self-hosting and boundaries",
-        "selfhost_intro": "Run the public bot in two clicks, or deploy your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.",
         "copy_btn": "Copy",
         "copied_btn": "Copied",
+        "copy_err_btn": "Copy failed",
         "code_label": "Docker Compose quick start",
-        "specs_h3": "What it needs to run",
+        "specs_h3": "Requirements",
         "specs_items": [
-            "PostgreSQL 18 or newer (the default stack pins PostgreSQL 19 Alpine).",
-            "Group Privacy disabled in BotFather (or admin rights in the group) so Telegram delivers regular messages for /stat and multi-message /q N.",
-            "Optional OpenAI-compatible API key only if you want /ia enabled; everything else works without external AI keys.",
-            "Multi-arch signed GHCR images (amd64 and arm64) with Trivy gates, CycloneDX SBOM, and SLSA build provenance.",
+            "PostgreSQL 18 or newer (the default Compose stack pins PostgreSQL 19 Alpine).",
+            "Group Privacy disabled in BotFather (or admin rights in the group) so Telegram delivers ordinary messages for `/stat` and `/q N`.",
+            "Optional OpenAI-compatible API key only if you want `/ia`. Every other module works offline from external AI providers.",
         ],
-        "nongoals_h3": "Honest limits and non-goals",
+        "nongoals_h3": "Honest boundaries",
         "nongoals_items": [
-            "No web admin dashboard or multi-tenant SaaS billing. Configuration lives in config.toml, environment variables, and Telegram admin commands.",
-            "No cross-chat user tracking. Daily pools, profanity streaks, media pools, and privacy rules stay strictly scoped to each chat.",
-            "Media files are not bulk-mirrored to disk; the archive keeps Telegram file IDs and metadata while quote rendering fetches assets on demand.",
-            "Built and copy-tuned primarily for Russian-speaking Telegram groups (UI messages and profanity morphology are in Russian).",
+            "No web dashboard or paid tiers. Configuration lives in `config.toml`, env vars, and Telegram admin commands.",
+            "No cross-chat tracking. Pools, streaks, auto-cleanup timers, and privacy settings stay scoped per chat.",
+            "Media files aren't bulk-copied to disk. The archive keeps Telegram file IDs and fetches assets on demand for quotes.",
         ],
-        "support_h2": "Open source and supporting the author",
+        "support_h2": "Open source and contributing",
         "support_col1_h3": "Contribute on GitHub",
         "support_col1_p1": (
-            "Found a bug, a false positive in the profanity rules, or an idea for a new command? "
-            "Open an issue or send a pull request in the repository. Stars also help other chat admins discover the project."
+            "Spotted a bug, a false positive in the profanity rules, or have an idea for a new command? "
+            "Open an issue or send a pull request. Stars also help other group admins find the bot."
         ),
         "support_col1_cta": "Open repository",
-        "support_col2_h3": "Support development",
+        "support_col2_h3": "Maintained by websanya",
         "support_col2_p1": (
-            "I am Alexander Goncharov (websanya). I write and maintain Slovobot in my own time, and every feature stays free under MIT."
+            "I'm Alexander Goncharov (websanya). I build and maintain Slovobot in my own time under the MIT license."
         ),
         "support_col2_p2": (
-            "Boosty and Patreon pages for voluntary support (helping cover server bills and evening coding time, with zero feature paywalls) "
-            "are being set up and will appear here and in GitHub Sponsors once live."
+            "Every module stays free and open. Check the changelog on GitHub or open `/changelog` inside Telegram to follow releases."
         ),
         "faq_h2": "Frequently asked questions",
         "faq": [
             (
-                "Why does the bot ask for administrator rights in a group?",
-                "Telegram restricts regular bots from receiving ordinary group messages unless Group Privacy is disabled or the bot is an admin. Admin status is also required for native message reaction updates and auto-deleting short cooldown notices.",
+                "Why does the bot ask for admin rights when added?",
+                "Telegram hides ordinary group messages from regular bots unless Group Privacy is off or the bot is an admin. Admin status also enables reaction tracking and automatic cleanup of noisy bot replies.",
             ),
             (
-                "Can a chat member delete their stored messages?",
-                "Yes. Running /forget_me inside a group immediately redacts all archived message texts for that member in that chat while keeping aggregate message counters intact. Admins can also switch the entire group to stats-only mode via /privacy.",
+                "Does the bot spam the chat with reputation and menu messages?",
+                "No. Noisy replies like reputation confirmations, hints, cooldown notices, and idle menus auto-delete after 45 seconds by default. Admins can tune or disable the timer with `/cleanup`.",
             ),
             (
-                "Is Slovobot really free, or are some commands paid?",
-                "Every command is free, and the entire codebase is open source under the MIT license. Future Boosty or Patreon support tiers will never lock bot features behind a subscription.",
+                "Can a member erase their own archived messages?",
+                "Yes. Running `/forget_me` inside a group immediately wipes that member's archived message texts in that chat while keeping overall counters intact. Admins can also enable stats-only mode in `/privacy`.",
             ),
             (
-                "How do the daily /pidor and /human games avoid spam and spoilers?",
-                "Each game rolls at most once per local calendar day in the chat's configured timezone. Repeat calls on the same day reply quietly without pinging the winner, stats hide unrevealed rolls mid-suspense, and an explicit /unreg opt-out is never overwritten.",
+                "How do `/pidor` and `/human` avoid spam and spoilers?",
+                "Each game rolls at most once per calendar day in the group's timezone. Repeat calls on the same day reply quietly without pinging, stats hide unrevealed rolls, and `/unreg` opt-outs stick.",
             ),
             (
-                "Can I self-host Slovobot on my own server?",
-                "Yes. Clone the repository, set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env, and run docker compose up -d. Prebuilt amd64 and arm64 images are also published on GHCR for every SemVer tag.",
+                "Can I run Slovobot on my own server?",
+                "Yes. Clone the repo, set `POSTGRES_PASSWORD` and `TELOXIDE_TOKEN` in `.env`, and run `docker compose up -d`. Multi-arch GHCR images are published on every tagged release.",
             ),
         ],
         "lightbox_close": "Close",
-        "footer_note": f"MIT License · Made by Alexander Goncharov (websanya) · v{VERSION}",
+        "footer_note": f"MIT License · Alexander Goncharov (websanya) · v{VERSION}",
         "footer_links": [
             (REPO_URL, "GitHub"),
             (f"{REPO_URL}/releases", "Releases"),
+            ("privacy-policy/", "Privacy"),
             (HUB_URL, "OSS Hub"),
             (AUTHOR_SITE, "websanya.ru"),
             ("llms.txt", "llms.txt"),
             ("index.md", "Markdown"),
         ],
+        "software_req": "Docker Compose and PostgreSQL 18 or newer for self-hosting, or any Telegram group for the hosted bot",
     },
     "ru": {
         "lang": "ru",
@@ -286,242 +540,342 @@ CONTENT = {
         "canonical": RU_URL,
         "alt_en": BASE_URL,
         "alt_ru": RU_URL,
+        "privacy_href": "privacy-policy/",
         "md_href": "index.md",
         "og_image": f"{BASE_URL}og-image-ru.png",
-        "og_alt": "Словобот, открытый Telegram-бот для групповых чатов на Rust и PostgreSQL 19 с примерами стикеров игр дня",
-        "title": "Словобот - открытый Telegram-бот для групп на Rust",
-        "description": "Бесплатный Telegram-бот для групповых чатов на Rust и PostgreSQL 19. Статистика, репутация, цитаты-стикеры, игры дня и настройки приватности.",
+        "og_alt": "Словобот, открытый Telegram-бот для групповых чатов с примерами стикеров игр дня",
+        "title": "Словобот, бесплатный Telegram-бот для групповых чатов",
+        "description": "Бесплатный Telegram-бот для групп. Статистика, репутация, цитаты-стикеры, игры дня, автоочистка чата и настройки приватности.",
         "brand": "Словобот",
         "skip": "Перейти к основному содержанию",
+        "nav_label": "Основная навигация",
+        "lang_label": "Язык",
         "nav": [
-            ("#features", "Возможности"),
-            ("#commands", "Команды"),
+            ("#start", "Старт"),
+            ("#modules", "Модули"),
             ("#self-host", "Свой сервер"),
             ("#support", "Открытый код"),
             ("#faq", "Вопросы"),
         ],
-        "theme_label": "Переключить тему оформления",
-        "eyebrow": f"MIT · Rust · PostgreSQL 19 · v{VERSION}",
+        "theme_label_dark": "Включить темную тему",
+        "theme_label_light": "Включить светлую тему",
+        "eyebrow": f"Бесплатно · MIT · Открытый код · v{VERSION}",
         "h1": "Словобот",
         "slogan": "Вы болтаете, я считаю.",
         "lead": (
-            "Открытый Telegram-бот для групповых чатов на Rust. "
-            "Собирает статистику и частые слова, ведет репутацию по плюсам и минусам, "
-            "делает стикеры из цитат прямо на CPU и раз в сутки выбирает героев дня."
+            "Один открытый Telegram-бот заменяет сразу пять разрозненных ботов. "
+            "Все функции разложены по шести модулям, шумные ответы удаляются сами, а исходный код открыт под MIT."
         ),
         "cta_add": "Добавить в чат",
         "cta_code": "Исходный код на GitHub",
-        "sub_cta_prefix": "Все функции бесплатны под лицензией MIT. Можно добавить готового бота или поднять своего.",
-        "sub_cta_link": "Как помочь проекту",
+        "sub_cta_prefix": "Телефоны и геолокация не сохраняются. Свои тексты любой участник стирает командой `/forget_me`.",
+        "sub_cta_privacy": "Политика приватности",
+        "sub_cta_selfhost": "или запуск на своем сервере",
+        "lang_notice": "",
+        "zoom_prefix": "Увеличить стикер",
         "stickers": [
             {
                 "src": "../assets/img/sticker-pidor.webp",
                 "alt": "Пример вырубного WebP-стикера для ежедневного розыгрыша «Пидор дня» с аватаркой победителя и плашкой серии",
-                "caption": "Стикер для /pidor",
+                "caption": "Стикер для `/pidor`",
                 "wide": True,
+                "width": 512,
+                "height": 512,
             },
             {
                 "src": "../assets/img/sticker-human.webp",
-                "alt": "Пример вырубного WebP-стикера для ежедневной награды «Человек дня» с золотым нимбом на стяжках",
-                "caption": "Награда /human",
+                "alt": "Пример вырубного WebP-стикера для ежедневной награды «Человек дня» с аватаркой и серией побед",
+                "caption": "Награда `/human`",
                 "wide": False,
+                "width": 512,
+                "height": 512,
             },
             {
                 "src": "../assets/img/sticker-combo.webp",
                 "alt": "Пример вырубного WebP-стикера «Комбо дня», когда один участник берет оба титула за сутки",
                 "caption": "Комбо дня (оба титула)",
                 "wide": False,
+                "width": 512,
+                "height": 512,
             },
         ],
-        "features_h2": "Что бот делает в чате",
-        "features_intro": (
-            "Один контейнер заменяет сразу несколько разрозненных ботов. "
-            "Все крутится в одном статическом бинарнике на Rust (образ около 40 МБ) поверх PostgreSQL 19."
-        ),
-        "tabs": [
-            {
-                "id": "daily",
-                "label": "Игры дня",
-                "heading": "Две ежедневные игры, общий пул и вырубные стикеры с аватаркой",
-                "body": (
-                    "Участники вступают один раз через /reg и в любой момент выходят через /unreg "
-                    "(администратор может переключить пул на активных авторов через /day_settings). "
-                    "Обе игры разыгрываются независимо раз в сутки по часовому поясу чата."
-                ),
-                "items": [
-                    "При первом розыгрыше бот шлет три сообщения саспенса и по-настоящему пингует победителя, а повторный вызов в тот же день напоминает тихо, без пинга.",
-                    "На лету собирает прозрачный WebP-стикер 512x512 с аватаркой победителя, именем, числом побед и плашкой серии.",
-                    "Считает дубли, хет-трики и длинные серии подряд, а если оба титула достались одному участнику, выдает отдельный стикер «Комбо дня».",
-                    "Команды /pidor_stats и /human_stats показывают сводку и переключаются кнопками за месяц, год, все время и рекорды.",
-                ],
-            },
-            {
-                "id": "quotes",
-                "label": "Цитаты и стикерпаки",
-                "heading": "Нативный рендер цитат на Rust и стикерпаки группы",
-                "body": (
-                    "Ответьте командой /q на любое сообщение (или соберите цепочку через /q 3 и /q -3), чтобы получить WebP-стикер, прозрачный PNG, картинку с цветным фоном или карточку 9:16 для Stories. "
-                    "Рендер идет через tiny-skia и cosmic-text без браузера и Node.js."
-                ),
-                "items": [
-                    "Поддерживает стили glass и classic, выделяет частичные цитаты Telegram в акцентной рамке, показывает роли админов и плашки тем форумов.",
-                    "Рисует опросы, голосовые с волной, видеокружки, документы, аудио, альбомы, кастомные эмодзи и Twemoji.",
-                    "Админы собирают и редактируют паки чата через /qs, /qd, /qpos и /qpack как в QuotLy, а готовый статический пак можно импортировать в один клик.",
-                    "Команда /qtop строит топ стикеров и паков только по реальным отправкам за 7 дней, 30 дней или все время, без голосований.",
-                ],
-            },
-            {
-                "id": "stats",
-                "label": "Статистика и карма",
-                "heading": "Активность, репутация, «Токсик» и серия «Без мата»",
-                "body": (
-                    "Бот индексирует сообщения группы в PostgreSQL 19, поэтому /stat, /me и /top отвечают без задержек. "
-                    "Пересылки и личка не портят частые слова, а правки сообщений пересчитывают статистику без дублей."
-                ),
-                "items": [
-                    "Репутация работает через «+», «-», свои слова и эмодзи от админов, реакции Telegram и оценки от -10/10 до 10/10.",
-                    "За оценку больше одного очка столько же списывается у отправителя, а пауза перед следующей оценкой растет во столько же раз.",
-                    "Корону «Токсика» (/toxic) можно передать, поймать осечку, заразиться при минусе или сбить (все вероятности задаются в конфиге).",
-                    "Вызов «Без мата» (/nofuck_challenge) ловит мат по морфологии и маскам, умеет хардкор-режим, а ошибочный сброс админ отменяет командой /nofuck_pardon за 48 часов.",
-                ],
-            },
-            {
-                "id": "privacy",
-                "label": "Приватность и контроль",
-                "heading": "Понятные правила хранения и защита от флуда",
-                "body": (
-                    "В группах общаются живые люди, поэтому управление архивом вынесено прямо в команды. "
-                    "Телефоны из контактов и точные координаты геолокаций в базу не записываются."
-                ),
-                "items": [
-                    "Любой участник может стереть тексты своих сообщений в чате командой /forget_me, сохранив общую статистику.",
-                    "Администратор может перевести чат в режим только статистики, очистить архив или включить автоочистку при выходе бота через /privacy.",
-                    "Админы задают кулдауны (/cooldown) на весь чат, отдельную команду или конкретного участника.",
-                    "Ограниченные очереди отправки изолируют соседние чаты, чтобы активная группа не тормозила остальные.",
-                ],
-            },
+        "start_h2": "Старт за 30 секунд",
+        "start_steps": [
+            (
+                "1",
+                "Добавьте бота в группу",
+                "Нажмите кнопку выше. Telegram сразу предложит выдать права админа, чтобы бот видел сообщения и сам подтирал служебный шум.",
+            ),
+            (
+                "2",
+                "Попробуйте одну команду",
+                "Ответьте `/q` на смешное сообщение ради стикера, поставьте `+` ответом на пост или проверьте `/stat`.",
+            ),
+            (
+                "3",
+                "Открывайте модули по запросу",
+                "В меню `/` только 7 главных команд. Нужны подробности? Жмите `/commands` или пересмотрите приветствие через `/about`.",
+            ),
         ],
-        "why_h2": "Зачем один бот на Rust вместо пяти разных",
+        "modules_h2": "Шесть модулей и встроенная приватность",
+        "modules_intro": "Бот не заваливает чат стеной команд. Выберите нужный модуль ниже, а полный список команд спрятан в справочнике внизу раздела.",
+        "try_label": "Попробуйте",
+        "admin_summary": "Команды для администраторов модуля",
+        "drawer_summary": "Показать полный справочник (все 43 команды)",
+        "drawer_caption": "Полный справочник команд по модулям",
+        "col_module": "Модуль",
+        "col_cmd": "Команда",
+        "col_role": "Кому",
+        "col_desc": "Что делает",
+        "role_all": "Всем",
+        "role_admin": "Админам",
+        "selfhost_h2": "Запуск на своем сервере и стек",
+        "selfhost_intro": "Не обязательно зависеть от публичного экземпляра. Поднимите своего бота на любом Linux VPS через Docker Compose и PostgreSQL 18 или 19.",
         "why_cards": [
             (
-                "Без платных функций",
-                "Все команды, стикерпаки и игры дня бесплатны под лицензией MIT. Скрытых подписок и рекламы в чатах нет.",
+                "Один бинарник на Rust",
+                "Статический musl-бинарник в distroless-образе Debian 13 весом около 40 МБ. Работает без root (UID 10001) с read-only ФС.",
             ),
             (
-                "Легкий контейнер",
-                "Статический musl-бинарник в distroless-образе Debian 13 весом около 40 МБ, запускается без root (UID 10001) с read-only ФС.",
-            ),
-            (
-                "Честный PostgreSQL 19",
-                "Атомарные розыгрыши с блокировками, идемпотентная запись сообщений и потоковые шифрованные бэкапы через pg_dump и age.",
+                "База на PostgreSQL 19",
+                "Атомарные розыгрыши с блокировками, идемпотентный прием сообщений, очередь автоочистки и потоковые бэкапы через `pg_dump`.",
             ),
             (
                 "Готов к мониторингу",
-                "JSON-логи без секретов, метрики Prometheus на /metrics, пробы /livez и /readyz и опциональный экспорт трасс OTLP/HTTP.",
+                "JSON-логи без секретов, метрики Prometheus на `/metrics`, пробы `/livez` и `/readyz`, опциональные трассы OTLP/HTTP.",
+            ),
+            (
+                "Проверенная сборка",
+                "Готовые образы amd64 и arm64 в GHCR со сканами Trivy, CycloneDX SBOM и SLSA-аттестацией сборки.",
             ),
         ],
-        "commands_h2": "Основные команды",
-        "commands_intro": "Команды работают в группах, а /me, /top и /q доступны и в личке с ботом. Настройки для администраторов вынесены в /service.",
-        "col_cmd": "Команда",
-        "col_desc": "Что делает",
-        "commands": [
-            ("/stat, /me, /top", "Показывают статистику группы, ваш личный вклад и 20 частых слов чата."),
-            ("+ / - / 5/10", "Ответьте на сообщение (или поставьте настроенную реакцию), чтобы изменить репутацию. Таблица лидеров открывается по /rating."),
-            ("/q [N|-N|t|nr|p|i|s]", "Делает стикер из цитаты, прозрачный PNG, фото с фоном или карточку 9:16 для Stories. Паки чата ведут через /qs и /qpack."),
-            ("/pidor, /human, /reg", "Запускают ежедневные розыгрыши с саспенсом, пингом победителя и стикером 512x512. Историю и рекорды хранят /pidor_stats и /human_stats."),
-            ("/toxic, /nofuck_challenge", "Передают корону «Токсика» и считают личные серии «Без мата» (ложный сброс админ отменяет через /nofuck_pardon)."),
-            ("/anek, /ia, /gif, /sfi", "Присылают анекдоты с anekdot.ru по категориям или поиску, анекдоты от нейросети и гифки или стикеры из пула группы."),
-            ("/privacy, /forget_me", "Включают режим только статистики, очищают архив при выходе бота и стирают ваши сохраненные тексты."),
-            ("/cooldown, /day_settings", "Дают админам настроить кулдауны команд, часовой пояс игр дня, режим пула и отправку стикеров."),
-        ],
-        "selfhost_h2": "Запуск на своем сервере и ограничения",
-        "selfhost_intro": "Можно добавить публичного бота в два клика или поднять свой экземпляр на Linux VPS через Docker Compose и PostgreSQL 18 или 19.",
         "copy_btn": "Скопировать",
         "copied_btn": "Скопировано",
+        "copy_err_btn": "Не удалось",
         "code_label": "Быстрый запуск через Docker Compose",
         "specs_h3": "Что нужно для запуска",
         "specs_items": [
             "PostgreSQL 18 или новее (в штатном Compose закреплен PostgreSQL 19 Alpine).",
-            "Выключенный Group Privacy в BotFather или права администратора в группе, чтобы Telegram отдавал обычные сообщения для /stat и /q N.",
-            "Ключ OpenAI-совместимого API нужен только для команды /ia, все остальные функции работают без внешних нейросетей.",
-            "Готовые multi-arch образы (amd64 и arm64) в GHCR со сканами Trivy, CycloneDX SBOM и SLSA-аттестацией.",
+            "Выключенный Group Privacy в BotFather или права администратора в группе, чтобы Telegram отдавал обычные сообщения для `/stat` и `/q N`.",
+            "Ключ OpenAI-совместимого API нужен только для `/ia`. Все остальные модули работают без внешних нейросетей.",
         ],
         "nongoals_h3": "Честные ограничения",
         "nongoals_items": [
-            "Веб-панели администратора нет. Все настройки живут в config.toml, переменных окружения и командах админов внутри Telegram.",
-            "Данные между чатами не смешиваются. Пулы игр дня, серии «Без мата», пул гифок и приватность строго привязаны к конкретной группе.",
-            "Медиафайлы целиком на диск не копируются. Архив хранит Telegram file_id и метаданные, а картинки для цитат подтягиваются по запросу.",
-            "Интерфейс бота, словарь антимата и тексты игр заточены под русскоязычные групповые чаты.",
+            "Веб-панели и платных подписок нет. Настройки живут в `config.toml`, переменных окружения и командах админов в Telegram.",
+            "Данные между чатами не смешиваются. Пулы игр, серии, автоочистка и приватность привязаны к конкретной группе.",
+            "Медиафайлы целиком на диск не копируются. Архив хранит Telegram `file_id` и подтягивает картинки по запросу.",
         ],
-        "support_h2": "Открытый код и поддержка автора",
-        "support_col1_h3": "Участвуйте на GitHub",
+        "support_h2": "Открытый код и участие",
+        "support_col1_h3": "Помогайте на GitHub",
         "support_col1_p1": (
             "Нашли баг, ложное срабатывание антимата или идею для новой команды? "
-            "Заводите issue или присылайте pull request в репозиторий. Звездочка на GitHub тоже помогает другим админам найти бота."
+            "Заводите issue или присылайте pull request. Звездочка на GitHub помогает другим админам найти бота."
         ),
         "support_col1_cta": "Открыть репозиторий",
-        "support_col2_h3": "Поддержка разработки",
+        "support_col2_h3": "Автор и лицензия",
         "support_col2_p1": (
-            "Я Александр Гончаров (websanya). Пишу и поддерживаю Словобот в свободное время, и все функции бота остаются бесплатными под лицензией MIT."
+            "Я Александр Гончаров (websanya). Пишу и поддерживаю Словобот в свободное время под лицензией MIT."
         ),
         "support_col2_p2": (
-            "Страницы на Boosty и Patreon для добровольной поддержки (на оплату сервера и вечера за кодом, без закрытых платных функций) "
-            "скоро появятся здесь и в кнопке Sponsor на GitHub."
+            "Все модули бесплатны и открыты. За обновлениями удобно следить в релизах на GitHub или командой `/changelog` прямо в чате."
         ),
         "faq_h2": "Частые вопросы",
         "faq": [
             (
                 "Зачем боту права администратора в группе?",
-                "Без прав администратора (или выключенного Group Privacy) Telegram не передает боту обычные сообщения группы, поэтому статистика и многосообщные цитаты /q N будут неполными. Права также нужны для учета реакций и автоудаления коротких уведомлений о кулдауне.",
+                "Без прав админа (или выключенного Group Privacy) Telegram скрывает от бота обычные сообщения группы. Права также нужны для учета реакций и автоудаления служебного шума.",
             ),
             (
-                "Может ли участник удалить свои сохраненные сообщения?",
-                "Да. Команда /forget_me в группе сразу стирает все сохраненные тексты этого участника в текущем чате, не ломая общие счетчики. Администратор также может перевести всю группу в режим только статистики через /privacy.",
+                "Бот не будет засорять чат уведомлениями и меню?",
+                "Нет. Сообщения о репутации, подсказки, отказы по кулдауну и простаивающие меню удаляются сами через 45 секунд. Админ может поменять или выключить таймер командой `/cleanup`.",
             ),
             (
-                "Бот правда бесплатный, платных команд не будет?",
-                "Все команды бесплатны, а исходный код открыт под лицензией MIT. Добровольная поддержка на Boosty или Patreon никогда не будет закрывать функции бота за подпиской.",
+                "Может ли участник стереть свои сохраненные тексты?",
+                "Да. Команда `/forget_me` в группе сразу стирает все сохраненные тексты этого участника в текущем чате, не ломая общие счетчики. Админ также может включить режим только статистики в `/privacy`.",
             ),
             (
-                "Как игры /pidor и /human защищены от спама и спойлеров?",
-                "Каждая игра разыгрывается не чаще раза в календарные сутки по часовому поясу группы. Повторный вызов в тот же день отвечает спокойно без пинга, статистика скрывает нераскрытый розыгрыш во время пауз, а выход через /unreg не сбрасывается сам по себе.",
+                "Как `/pidor` и `/human` защищены от спама и спойлеров?",
+                "Каждая игра разыгрывается не чаще раза в сутки по часовому поясу группы. Повторный вызов в тот же день отвечает тихо без пинга, статистика скрывает идущий розыгрыш, а выход по `/unreg` не сбрасывается.",
             ),
             (
-                "Можно ли запустить Словобот на своем сервере?",
-                "Да. Склонируйте репозиторий, заполните POSTGRES_PASSWORD и TELOXIDE_TOKEN в .env и выполните docker compose up -d. Для рабочего сервера доступны готовые образы amd64 и arm64 в GHCR.",
+                "Можно ли поднять Словобот на своем сервере?",
+                "Да. Склонируйте репозиторий, заполните `POSTGRES_PASSWORD` и `TELOXIDE_TOKEN` в `.env` и выполните `docker compose up -d`. Для рабочего сервера есть готовые образы amd64 и arm64 в GHCR.",
             ),
         ],
         "lightbox_close": "Закрыть",
-        "footer_note": f"Лицензия MIT · Автор Александр Гончаров (websanya) · v{VERSION}",
+        "footer_note": f"Лицензия MIT · Александр Гончаров (websanya) · v{VERSION}",
         "footer_links": [
             (REPO_URL, "GitHub"),
             (f"{REPO_URL}/releases", "Релизы"),
+            ("privacy-policy/", "Приватность"),
             (HUB_URL, "OSS-хаб"),
             (AUTHOR_SITE, "websanya.ru"),
             ("../llms.txt", "llms.txt"),
             ("index.md", "Markdown"),
         ],
+        "software_req": "Docker Compose и PostgreSQL 18 или новее для своего сервера, либо любая группа Telegram для публичного бота",
+    },
+}
+
+PRIVACY_CONTENT = {
+    "en": {
+        "lang": "en",
+        "locale": "en_US",
+        "locale_alt": "ru_RU",
+        "asset_base": "../",
+        "home_href": "../",
+        "canonical": PRIVACY_EN_URL,
+        "alt_en": PRIVACY_EN_URL,
+        "alt_ru": PRIVACY_RU_URL,
+        "title": "Privacy Policy for Slovobot Telegram Bot",
+        "description": "What data the hosted Slovobot Telegram bot stores, what it never collects, how /forget_me and /privacy work, and how to contact the operator.",
+        "brand": "Slovobot",
+        "skip": "Skip to main content",
+        "nav_label": "Primary navigation",
+        "lang_label": "Language",
+        "theme_label_dark": "Switch to dark theme",
+        "theme_label_light": "Switch to light theme",
+        "back_home": "Back to Slovobot",
+        "h1": "Privacy Policy",
+        "updated": f"Last updated {RELEASE_DATE} (Slovobot v{VERSION})",
+        "sections": [
+            (
+                "1. Scope and operator",
+                [
+                    "This policy covers the hosted Telegram bot `@slovobot_pro_bot` operated by Alexander Goncharov (`websanya`). If you run your own self-hosted copy from GitHub, your server operator controls that database.",
+                    "Contact the operator via Telegram (`https://t.me/websanya`) or GitHub (`https://github.com/websanya/slovobot-pro/security`) for privacy or deletion questions.",
+                ],
+            ),
+            (
+                "2. What the bot stores",
+                [
+                    "To compute group statistics, word counts, reputation, daily games, and multi-message `/q` quotes, the bot stores Telegram chat IDs, user IDs, display names/usernames, message metadata, message texts (when archiving is enabled for the group), and Telegram `file_id` references.",
+                    "Media files are not bulk-mirrored to disk. Assets for quote stickers are fetched from Telegram on demand and kept only briefly in bounded cache.",
+                ],
+            ),
+            (
+                "3. What the bot never stores",
+                [
+                    "Phone numbers from shared Telegram contacts and exact GPS coordinates from shared locations are stripped and never written to PostgreSQL.",
+                    "The bot does not sell data, run ad trackers, or link user profiles across unrelated chats for analytics.",
+                ],
+            ),
+            (
+                "4. Your controls inside Telegram",
+                [
+                    "Any chat member can run `/forget_me` in a group to immediately erase all of their archived message texts in that chat while preserving aggregate message counters.",
+                    "Group administrators can run `/privacy` to switch the chat to stats-only mode (stopping text archiving), wipe archived message texts for the chat on demand, or enable automatic archive redaction if the bot is removed from the group.",
+                    "Admins can also control how quickly noisy bot replies disappear via `/cleanup`.",
+                ],
+            ),
+            (
+                "5. Retention and security",
+                [
+                    "Data stays in PostgreSQL for the lifetime of the chat unless cleared via `/forget_me`, `/privacy`, or bot removal with auto-cleanup enabled. Encrypted backups exist solely for disaster recovery.",
+                    "Security reports should use GitHub Private Vulnerability Reporting on `websanya/slovobot-pro` rather than public issues.",
+                ],
+            ),
+        ],
+    },
+    "ru": {
+        "lang": "ru",
+        "locale": "ru_RU",
+        "locale_alt": "en_US",
+        "asset_base": "../../",
+        "home_href": "../",
+        "canonical": PRIVACY_RU_URL,
+        "alt_en": PRIVACY_EN_URL,
+        "alt_ru": PRIVACY_RU_URL,
+        "title": "Политика приватности Telegram-бота Словобот",
+        "description": "Какие данные хранит публичный бот Словобот, что он никогда не записывает, как работают команды /forget_me и /privacy и как связаться с автором.",
+        "brand": "Словобот",
+        "skip": "Перейти к основному содержанию",
+        "nav_label": "Основная навигация",
+        "lang_label": "Язык",
+        "theme_label_dark": "Включить темную тему",
+        "theme_label_light": "Включить светлую тему",
+        "back_home": "На главную Словобот",
+        "h1": "Политика приватности",
+        "updated": f"Обновлено {RELEASE_DATE} (Словобот v{VERSION})",
+        "sections": [
+            (
+                "1. Область действия и оператор",
+                [
+                    "Эта политика относится к публичному Telegram-боту `@slovobot_pro_bot`, который поддерживает Александр Гончаров (`websanya`). Если вы запускаете собственный экземпляр из репозитория на GitHub, за хранение данных отвечает владелец вашего сервера.",
+                    "По вопросам приватности и удаления данных можно написать оператору в Telegram (`https://t.me/websanya`) или через раздел безопасности на GitHub (`https://github.com/websanya/slovobot-pro/security`).",
+                ],
+            ),
+            (
+                "2. Какие данные бот хранит",
+                [
+                    "Для работы статистики, топа слов, репутации, игр дня и цитат `/q` бот сохраняет идентификаторы чата и пользователей Telegram, отображаемые имена и юзернеймы, метаданные сообщений, тексты сообщений (если в группе включен архив) и идентификаторы `file_id` в Telegram.",
+                    "Медиафайлы целиком на диск не скачиваются. Картинки для цитат подтягиваются из Telegram по запросу и лежат только в ограниченном кэше.",
+                ],
+            ),
+            (
+                "3. Что бот никогда не записывает",
+                [
+                    "Номера телефонов из пересланных контактов и точные GPS-координаты геолокаций отбрасываются и в базу PostgreSQL не попадают.",
+                    "Бот не продает данные, не использует рекламные трекеры и не строит сквозной профиль участника между разными группами.",
+                ],
+            ),
+            (
+                "4. Управление данными прямо в Telegram",
+                [
+                    "Любой участник может выполнить `/forget_me` в группе и сразу стереть все свои сохраненные тексты в этом чате, сохранив общие счетчики активности.",
+                    "Администратор чата может через `/privacy` перевести группу в режим только статистики (без сохранения текстов), очистить архив текстов по запросу или включить автоматическую очистку архива при удалении бота из группы.",
+                    "Время жизни шумных служебных сообщений бота в чате регулируется командой `/cleanup`.",
+                ],
+            ),
+            (
+                "5. Сроки хранения и безопасность",
+                [
+                    "Данные хранятся в PostgreSQL, пока чат пользуется ботом или пока их не удалят через `/forget_me`, `/privacy` либо удаление бота с включенной автоочисткой. Шифрованные бэкапы используются только для восстановления после сбоев.",
+                    "О найденных уязвимостях сообщайте через GitHub Private Vulnerability Reporting в репозитории `websanya/slovobot-pro`.",
+                ],
+            ),
+        ],
     },
 }
 
 
+def load_modules() -> dict:
+    return json.loads(MODULES_PATH.read_text(encoding="utf-8"))
+
+
 def bind_ru_prepositions(text: str) -> str:
-    """Bind hanging Russian single-letter prepositions/conjunctions with ordinary U+00A0 in HTML body."""
+    """Bind hanging Russian single-letter prepositions with U+00A0 in visible HTML body."""
     return re.sub(
-        r"(^|[\s(«])([вксоуиаяВКСОУИАЯ])\s+",
-        lambda m: f"{m.group(1)}{m.group(2)}\u00a0",
+        r"(?<![^\s(«\u00a0])([вксоуиаяВКСОУИАЯ]) +",
+        lambda m: f"{m.group(1)}\u00a0",
         text,
     )
 
 
+def format_inline_code(text: str, lang: str) -> str:
+    """Escape HTML, convert backtick spans to <code>, and bind RU prepositions outside code."""
+    parts = re.split(r"(`[^`]+`)", text)
+    out = []
+    for part in parts:
+        if len(part) >= 2 and part.startswith("`") and part.endswith("`"):
+            out.append(f"<code>{html.escape(part[1:-1], quote=True)}</code>")
+        else:
+            escaped = html.escape(part, quote=True)
+            if lang == "ru":
+                escaped = bind_ru_prepositions(escaped)
+            out.append(escaped)
+    return "".join(out)
+
+
 def body_text(text: str, lang: str) -> str:
-    escaped = html.escape(text, quote=True)
-    if lang == "ru":
-        escaped = bind_ru_prepositions(escaped)
-    return escaped
+    return format_inline_code(text, lang)
 
 
-def build_json_ld(data: dict) -> str:
+def md_cell(value: str) -> str:
+    return value.replace("|", r"\|").replace("\n", " ")
+
+
+def build_json_ld(data: dict, modules_data: dict) -> str:
     lang = data["lang"]
     is_ru = lang == "ru"
     person_name = "Александр Гончаров" if is_ru else "Alexander Goncharov"
@@ -532,33 +886,19 @@ def build_json_ld(data: dict) -> str:
     )
     related = [SIBLING_RU_URL if is_ru else SIBLING_EN_URL, AUTHOR_SITE]
     breadcrumb_root = "OSS-проекты websanya" if is_ru else "websanya OSS Projects"
-    feature_list = (
-        [
-            "Статистика чата, личный вклад и топ-20 слов на PostgreSQL 19",
-            "Репутация через плюсы, минусы, оценки и реакции Telegram",
-            "Нативный рендер цитат в WebP, PNG и Stories без браузера",
-            "Управление стикерпаками группы и топ стикеров по отправкам",
-            "Ежедневные игры «Пидор дня» и «Человек дня» со стикерами 512x512",
-            "Режим «Без мата», «Токсик», приватность /privacy и /forget_me",
-        ]
-        if is_ru
-        else [
-            "Group message analytics, personal contribution, and top-20 word stats on PostgreSQL 19",
-            "Weighted +/- reputation, explicit scores, custom triggers, and native Telegram reactions",
-            "Native CPU quote sticker rendering (WebP, PNG, backdrop photo, 9:16 Stories) via tiny-skia and cosmic-text",
-            "Group sticker pack lifecycle management and usage-based sticker leaderboards",
-            "Daily group awards (/pidor and /human) with 512x512 die-cut WebP winner stickers",
-            "Per-chat privacy controls (/privacy, /forget_me), cooldowns, Toxic game, and profanity streaks",
-        ]
-    )
+    feature_list = [
+        f"{m['title_ru'] if is_ru else m['title_en']}: {m['short_ru'] if is_ru else m['short_en']}"
+        for m in modules_data["modules"]
+    ]
     faq_entities = [
         {
             "@type": "Question",
             "name": q,
-            "acceptedAnswer": {"@type": "Answer", "text": a},
+            "acceptedAnswer": {"@type": "Answer", "text": a.replace("`", "")},
         }
         for q, a in data["faq"]
     ]
+    software_id = f"{data['canonical']}#software"
     graph = {
         "@context": "https://schema.org",
         "@graph": [
@@ -583,8 +923,8 @@ def build_json_ld(data: dict) -> str:
                 "description": data["description"],
                 "inLanguage": lang,
                 "isPartOf": {"@id": f"{HUB_URL}#website"},
-                "about": {"@id": f"{BASE_URL}#software"},
-                "mainEntity": {"@id": f"{BASE_URL}#software"},
+                "about": {"@id": software_id},
+                "mainEntity": {"@id": software_id},
                 "primaryImageOfPage": {
                     "@type": "ImageObject",
                     "url": data["og_image"],
@@ -616,11 +956,13 @@ def build_json_ld(data: dict) -> str:
             },
             {
                 "@type": ["SoftwareApplication", "SoftwareSourceCode"],
-                "@id": f"{BASE_URL}#software",
+                "@id": software_id,
                 "name": data["brand"],
                 "alternateName": "slovobot-pro",
                 "description": data["description"],
                 "url": data["canonical"],
+                "sameAs": REPO_URL,
+                "inLanguage": lang,
                 "applicationCategory": "CommunicationApplication",
                 "operatingSystem": "Linux, Docker",
                 "programmingLanguage": "Rust",
@@ -631,13 +973,16 @@ def build_json_ld(data: dict) -> str:
                 "license": f"{REPO_URL}/blob/main/LICENSE",
                 "downloadUrl": f"{REPO_URL}/releases/tag/v{VERSION}",
                 "installUrl": BOT_ADD_URL,
-                "softwareRequirements": "Docker Compose and PostgreSQL 18 or newer (PostgreSQL 19 default) for self-hosting, or any Telegram group for the hosted bot",
-                "softwareHelp": f"{REPO_URL}/blob/main/docs/USER_GUIDE.md",
+                "softwareRequirements": data["software_req"],
+                "softwareHelp": {
+                    "@type": "CreativeWork",
+                    "url": f"{REPO_URL}/blob/main/docs/USER_GUIDE.md",
+                    "inLanguage": "ru",
+                },
                 "featureList": feature_list,
                 "screenshot": [
-                    f"{BASE_URL}assets/img/sticker-pidor.webp",
-                    f"{BASE_URL}assets/img/sticker-human.webp",
-                    f"{BASE_URL}assets/img/sticker-combo.webp",
+                    f"{BASE_URL}{st['src'].removeprefix('../')}"
+                    for st in data["stickers"]
                 ],
                 "author": {"@id": AUTHOR_PERSON_ID},
                 "offers": {
@@ -658,92 +1003,185 @@ def build_json_ld(data: dict) -> str:
     return raw.replace("</", "<\\/")
 
 
-def render_page(data: dict) -> str:
+def render_header(
+    brand: str,
+    nav_label: str,
+    lang_label: str,
+    asset_base: str,
+    home_href: str,
+    nav_items: list[tuple[str, str]],
+    lang: str,
+    en_href: str,
+    ru_href: str,
+    theme_dark: str,
+    theme_light: str,
+) -> str:
+    nav_html = "\n".join(
+        f'          <li><a href="{href}">{body_text(label, lang)}</a></li>'
+        for href, label in nav_items
+    )
+    en_cur = ' aria-current="page"' if lang == "en" else ""
+    ru_cur = ' aria-current="page"' if lang == "ru" else ""
+    return f"""  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="{home_href}">
+        <img src="{asset_base}favicon.svg" alt="" width="28" height="28">
+        <span>{body_text(brand, lang)}</span>
+      </a>
+      <nav aria-label="{html.escape(nav_label, quote=True)}">
+        <ul class="nav-links">
+{nav_html}
+        </ul>
+      </nav>
+      <div class="controls">
+        <div class="lang-switch" role="group" aria-label="{html.escape(lang_label, quote=True)}">
+          <a href="{en_href}" hreflang="en" lang="en"{en_cur}>EN</a>
+          <a href="{ru_href}" hreflang="ru" lang="ru"{ru_cur}>RU</a>
+        </div>
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="{html.escape(theme_dark, quote=True)}" data-label-dark="{html.escape(theme_dark, quote=True)}" data-label-light="{html.escape(theme_light, quote=True)}" aria-pressed="false">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"/>
+            <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>"""
+
+
+def render_page(data: dict, modules_data: dict) -> str:
     lang = data["lang"]
     ab = data["asset_base"]
     html_attr_base = f' data-asset-base="{ab}"' if ab else ""
-    nav_html = "\n".join(
-        f'          <li><a href="{href}">{body_text(label, lang)}</a></li>'
-        for href, label in data["nav"]
+    en_href = "./" if lang == "en" else "../"
+    ru_href = "ru/" if lang == "en" else "./"
+
+    header_html = render_header(
+        brand=data["brand"],
+        nav_label=data["nav_label"],
+        lang_label=data["lang_label"],
+        asset_base=ab,
+        home_href="./",
+        nav_items=data["nav"],
+        lang=lang,
+        en_href=en_href,
+        ru_href=ru_href,
+        theme_dark=data["theme_label_dark"],
+        theme_light=data["theme_label_light"],
     )
-    if lang == "en":
-        lang_switch = (
-            '          <a href="./" hreflang="en" lang="en" aria-current="page">EN</a>\n'
-            '          <a href="ru/" hreflang="ru" lang="ru">RU</a>'
-        )
-    else:
-        lang_switch = (
-            '          <a href="../" hreflang="en" lang="en">EN</a>\n'
-            '          <a href="./" hreflang="ru" lang="ru" aria-current="page">RU</a>'
-        )
 
     sticker_cards = []
     for idx, st in enumerate(data["stickers"]):
         card_cls = "sticker-card sticker-card--wide" if st["wide"] else "sticker-card"
         fetch_attr = ' fetchpriority="high"' if idx == 0 else ""
+        caption_plain = st["caption"].replace("`", "")
+        btn_label = f"{data['zoom_prefix']} ({caption_plain})"
         sticker_cards.append(
             f'          <figure class="{card_cls}">\n'
-            f'            <button type="button" class="sticker-btn" '
+            f'            <button type="button" class="sticker-btn" aria-haspopup="dialog" '
+            f'aria-label="{html.escape(btn_label, quote=True)}" '
             f'data-lightbox-src="{st["src"]}" '
             f'data-lightbox-alt="{html.escape(st["alt"], quote=True)}" '
-            f'data-lightbox-caption="{html.escape(st["caption"], quote=True)}">\n'
+            f'data-lightbox-caption="{html.escape(caption_plain, quote=True)}">\n'
             f'              <img src="{st["src"]}" alt="{html.escape(st["alt"], quote=True)}" '
-            f'width="512" height="512"{fetch_attr}>\n'
-            f'            </button>\n'
-            f'            <figcaption>{body_text(st["caption"], lang)}</figcaption>\n'
-            f'          </figure>'
+            f'width="{st["width"]}" height="{st["height"]}"{fetch_attr}>\n'
+            f"            </button>\n"
+            f"            <figcaption>{body_text(st['caption'], lang)}</figcaption>\n"
+            f"          </figure>"
         )
     stickers_html = "\n".join(sticker_cards)
 
-    tab_buttons = []
-    tab_panels = []
-    for idx, tab in enumerate(data["tabs"]):
-        selected = "true" if idx == 0 else "false"
-        tabindex = "0" if idx == 0 else "-1"
-        tab_buttons.append(
-            f'        <button type="button" role="tab" class="tab-btn" id="tab-{tab["id"]}" '
-            f'aria-selected="{selected}" aria-controls="panel-{tab["id"]}" tabindex="{tabindex}">'
-            f'{body_text(tab["label"], lang)}</button>'
-        )
-        items_html = "\n".join(
-            f'          <li>{body_text(item, lang)}</li>' for item in tab["items"]
-        )
-        tab_panels.append(
-            f'      <div role="tabpanel" class="tabpanel" id="panel-{tab["id"]}" aria-labelledby="tab-{tab["id"]}">\n'
-            f'        <h3>{body_text(tab["heading"], lang)}</h3>\n'
-            f'        <p>{body_text(tab["body"], lang)}</p>\n'
-            f'        <ul class="plain-list">\n{items_html}\n        </ul>\n'
-            f'      </div>'
+    steps_html = "\n".join(
+        f'          <article class="step-card">\n'
+        f'            <span class="step-num" aria-hidden="true">{num}</span>\n'
+        f"            <h3>{body_text(title, lang)}</h3>\n"
+        f"            <p>{body_text(desc, lang)}</p>\n"
+        f"          </article>"
+        for num, title, desc in data["start_steps"]
+    )
+
+    jump_cards = []
+    module_cards = []
+    all_cmd_rows = []
+    details_map = MODULE_DETAILS[lang]
+    desc_map = COMMAND_DESCRIPTIONS[lang]
+
+    for mod in modules_data["modules"]:
+        mid = mod["id"]
+        title = mod["title_ru"] if lang == "ru" else mod["title_en"]
+        short = mod["short_ru"] if lang == "ru" else mod["short_en"]
+        icon = mod["icon"]
+        det = details_map[mid]
+
+        jump_cards.append(
+            f'          <a class="module-jump-card" href="#{mid}">\n'
+            f'            <span class="module-jump-title">{html.escape(icon)} {body_text(title, lang)}</span>\n'
+            f'            <span class="module-jump-desc">{body_text(short, lang)}</span>\n'
+            f"          </a>"
         )
 
+        items_html = "\n".join(
+            f"              <li>{body_text(item, lang)}</li>" for item in det["items"]
+        )
+        admin_block = ""
+        if det["admin_note"]:
+            admin_block = (
+                f'\n            <details class="module-admin-note">\n'
+                f"              <summary>{body_text(data['admin_summary'], lang)}</summary>\n"
+                f"              <p>{body_text(det['admin_note'], lang)}</p>\n"
+                f"            </details>"
+            )
+
+        module_cards.append(
+            f'          <article class="module-card" id="{mid}">\n'
+            f'            <div class="module-head">\n'
+            f"              <h3>{html.escape(icon)} {body_text(title, lang)}</h3>\n"
+            f"            </div>\n"
+            f"            <p>{body_text(det['body'], lang)}</p>\n"
+            f'            <p class="module-try"><strong>{body_text(data["try_label"], lang)}</strong> · {body_text(det["try_now"], lang)}</p>\n'
+            f'            <ul class="plain-list">\n{items_html}\n            </ul>{admin_block}\n'
+            f"          </article>"
+        )
+
+        for cmd_obj in mod["commands"]:
+            cname = cmd_obj["name"]
+            role_label = (
+                data["role_admin"] if cmd_obj["admin_only"] else data["role_all"]
+            )
+            cdesc = desc_map[cname]
+            all_cmd_rows.append(
+                f'                <tr id="cmd-{cname}">\n'
+                f'                  <th scope="row">/{html.escape(cname)}</th>\n'
+                f"                  <td>{body_text(title, lang)}</td>\n"
+                f"                  <td>{body_text(role_label, lang)}</td>\n"
+                f"                  <td>{body_text(cdesc, lang)}</td>\n"
+                f"                </tr>"
+            )
+
     why_html = "\n".join(
-        f'        <article class="card">\n'
-        f'          <h3>{body_text(title, lang)}</h3>\n'
-        f'          <p>{body_text(desc, lang)}</p>\n'
-        f'        </article>'
+        f'          <article class="card">\n'
+        f"            <h3>{body_text(title, lang)}</h3>\n"
+        f"            <p>{body_text(desc, lang)}</p>\n"
+        f"          </article>"
         for title, desc in data["why_cards"]
     )
 
-    cmd_rows = "\n".join(
-        f'            <tr>\n'
-        f'              <th scope="row">{html.escape(cmd)}</th>\n'
-        f'              <td>{body_text(desc, lang)}</td>\n'
-        f'            </tr>'
-        for cmd, desc in data["commands"]
-    )
-
     specs_html = "\n".join(
-        f'            <li>{body_text(item, lang)}</li>' for item in data["specs_items"]
+        f"            <li>{body_text(item, lang)}</li>" for item in data["specs_items"]
     )
     nongoals_html = "\n".join(
-        f'            <li>{body_text(item, lang)}</li>' for item in data["nongoals_items"]
+        f"            <li>{body_text(item, lang)}</li>"
+        for item in data["nongoals_items"]
     )
 
     faq_html = "\n".join(
         f'        <details name="faq">\n'
-        f'          <summary>{body_text(q, lang)}</summary>\n'
-        f'          <p>{body_text(a, lang)}</p>\n'
-        f'        </details>'
+        f"          <summary>{body_text(q, lang)}</summary>\n"
+        f"          <p>{body_text(a, lang)}</p>\n"
+        f"        </details>"
         for q, a in data["faq"]
     )
 
@@ -752,9 +1190,14 @@ def render_page(data: dict) -> str:
         for href, label in data["footer_links"]
     )
 
-    json_ld = build_json_ld(data)
+    lang_notice_html = (
+        f'\n          <p class="lang-notice">{body_text(data["lang_notice"], lang)}</p>'
+        if data["lang_notice"]
+        else ""
+    )
+
+    json_ld = build_json_ld(data, modules_data)
     hero_preload = data["stickers"][0]["src"]
-    lang_label = "Язык" if lang == "ru" else "Language"
     compose_snippet = COMPOSE_SNIPPETS[lang]
 
     return f"""<!DOCTYPE html>
@@ -764,7 +1207,8 @@ def render_page(data: dict) -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="{CSP_CONTENT}">
   <meta name="color-scheme" content="light dark">
-  <meta id="meta-theme-color" name="theme-color" content="#0b1120">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
   <script src="{ab}theme-init.js"></script>
   <title>{html.escape(data["title"])}</title>
   <meta name="description" content="{html.escape(data["description"], quote=True)}">
@@ -804,33 +1248,7 @@ def render_page(data: dict) -> str:
 <body>
   <a class="skip-link" href="#main">{body_text(data["skip"], lang)}</a>
 
-  <header class="topbar">
-    <div class="wrap topbar-inner">
-      <a class="brand" href="./">
-        <img src="{ab}favicon.svg" alt="" width="28" height="28">
-        <span>{body_text(data["brand"], lang)}</span>
-      </a>
-      <nav aria-label="{html.escape(data["brand"], quote=True)}">
-        <ul class="nav-links">
-{nav_html}
-        </ul>
-      </nav>
-      <div class="controls">
-        <div class="lang-switch" role="group" aria-label="{lang_label}">
-{lang_switch}
-        </div>
-        <button type="button" class="theme-btn" id="theme-toggle" aria-label="{html.escape(data["theme_label"], quote=True)}" aria-pressed="false">
-          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
-          </svg>
-          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-            <circle cx="12" cy="12" r="5"/>
-            <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
-          </svg>
-        </button>
-      </div>
-    </div>
-  </header>
+{header_html}
 
   <main id="main">
     <section class="hero">
@@ -846,8 +1264,9 @@ def render_page(data: dict) -> str:
           </div>
           <p class="sub-cta">
             {body_text(data["sub_cta_prefix"], lang)}
-            <a href="#support">{body_text(data["sub_cta_link"], lang)}</a>.
-          </p>
+            <a href="{data["privacy_href"]}">{body_text(data["sub_cta_privacy"], lang)}</a>
+            <a href="#self-host">{body_text(data["sub_cta_selfhost"], lang)}</a>.
+          </p>{lang_notice_html}
         </div>
         <div class="hero-stage">
           <div class="hero-stickers">
@@ -857,43 +1276,44 @@ def render_page(data: dict) -> str:
       </div>
     </section>
 
-    <section class="section" id="features">
+    <section class="section" id="start">
       <div class="wrap">
-        <h2>{body_text(data["features_h2"], lang)}</h2>
-        <p class="section-intro">{body_text(data["features_intro"], lang)}</p>
-        <div class="tablist" role="tablist" aria-label="{html.escape(data["features_h2"], quote=True)}">
-{chr(10).join(tab_buttons)}
-        </div>
-{chr(10).join(tab_panels)}
-      </div>
-    </section>
-
-    <section class="section" id="architecture">
-      <div class="wrap">
-        <h2>{body_text(data["why_h2"], lang)}</h2>
-        <div class="cards-grid">
-{why_html}
+        <h2>{body_text(data["start_h2"], lang)}</h2>
+        <div class="steps-grid">
+{steps_html}
         </div>
       </div>
     </section>
 
-    <section class="section" id="commands">
+    <section class="section" id="modules">
       <div class="wrap">
-        <h2>{body_text(data["commands_h2"], lang)}</h2>
-        <p class="section-intro">{body_text(data["commands_intro"], lang)}</p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{body_text(data["col_cmd"], lang)}</th>
-                <th scope="col">{body_text(data["col_desc"], lang)}</th>
-              </tr>
-            </thead>
-            <tbody>
-{cmd_rows}
-            </tbody>
-          </table>
+        <h2>{body_text(data["modules_h2"], lang)}</h2>
+        <p class="section-intro">{body_text(data["modules_intro"], lang)}</p>
+        <div class="module-jump-grid">
+{chr(10).join(jump_cards)}
         </div>
+        <div class="modules-stack">
+{chr(10).join(module_cards)}
+        </div>
+        <details class="commands-drawer" id="all-commands">
+          <summary>{body_text(data["drawer_summary"], lang)}</summary>
+          <div class="table-wrap" role="region" aria-labelledby="all-cmd-caption" tabindex="0">
+            <table>
+              <caption id="all-cmd-caption">{body_text(data["drawer_caption"], lang)}</caption>
+              <thead>
+                <tr>
+                  <th scope="col">{body_text(data["col_cmd"], lang)}</th>
+                  <th scope="col">{body_text(data["col_module"], lang)}</th>
+                  <th scope="col">{body_text(data["col_role"], lang)}</th>
+                  <th scope="col">{body_text(data["col_desc"], lang)}</th>
+                </tr>
+              </thead>
+              <tbody>
+{chr(10).join(all_cmd_rows)}
+              </tbody>
+            </table>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -901,10 +1321,13 @@ def render_page(data: dict) -> str:
       <div class="wrap">
         <h2>{body_text(data["selfhost_h2"], lang)}</h2>
         <p class="section-intro">{body_text(data["selfhost_intro"], lang)}</p>
+        <div class="cards-grid">
+{why_html}
+        </div>
         <div class="code-card">
           <div class="code-head">
             <span id="compose-caption">{body_text(data["code_label"], lang)}</span>
-            <button type="button" class="copy-btn" data-copy-target="compose-code" data-label-default="{html.escape(data["copy_btn"], quote=True)}" data-label-copied="{html.escape(data["copied_btn"], quote=True)}">{body_text(data["copy_btn"], lang)}</button>
+            <button type="button" class="copy-btn" data-copy-target="compose-code" data-label-default="{html.escape(data["copy_btn"], quote=True)}" data-label-copied="{html.escape(data["copied_btn"], quote=True)}" data-label-error="{html.escape(data["copy_err_btn"], quote=True)}">{body_text(data["copy_btn"], lang)}</button>
           </div>
           <pre role="region" aria-labelledby="compose-caption" tabindex="0"><code id="compose-code">{html.escape(compose_snippet)}</code></pre>
         </div>
@@ -962,7 +1385,7 @@ def render_page(data: dict) -> str:
     </div>
   </footer>
 
-  <dialog class="lightbox" id="sticker-lightbox" aria-labelledby="lightbox-caption">
+  <dialog class="lightbox" id="sticker-lightbox" closedby="any" aria-labelledby="lightbox-caption">
     <div class="lightbox-head">
       <p class="lightbox-caption" id="lightbox-caption"></p>
       <button type="button" class="lightbox-close" id="lightbox-close">{body_text(data["lightbox_close"], lang)}</button>
@@ -971,6 +1394,73 @@ def render_page(data: dict) -> str:
   </dialog>
 
   <div class="sr-only" id="copy-status" role="status" aria-live="polite"></div>
+  <script src="{ab}app.js" defer></script>
+</body>
+</html>
+"""
+
+
+def render_privacy_page(pdata: dict) -> str:
+    lang = pdata["lang"]
+    ab = pdata["asset_base"]
+    en_href = "./" if lang == "en" else "../../privacy-policy/"
+    ru_href = "../ru/privacy-policy/" if lang == "en" else "./"
+
+    header_html = render_header(
+        brand=pdata["brand"],
+        nav_label=pdata["nav_label"],
+        lang_label=pdata["lang_label"],
+        asset_base=ab,
+        home_href=pdata["home_href"],
+        nav_items=[(pdata["home_href"], pdata["back_home"]), (REPO_URL, "GitHub")],
+        lang=lang,
+        en_href=en_href,
+        ru_href=ru_href,
+        theme_dark=pdata["theme_label_dark"],
+        theme_light=pdata["theme_label_light"],
+    )
+
+    sec_blocks = []
+    for heading, paragraphs in pdata["sections"]:
+        p_html = "\n".join(f"      <p>{body_text(p, lang)}</p>" for p in paragraphs)
+        sec_blocks.append(f"      <h2>{body_text(heading, lang)}</h2>\n{p_html}")
+
+    return f"""<!DOCTYPE html>
+<html lang="{lang}" data-asset-base="{ab}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="{CSP_CONTENT}">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
+  <script src="{ab}theme-init.js"></script>
+  <title>{html.escape(pdata["title"])}</title>
+  <meta name="description" content="{html.escape(pdata["description"], quote=True)}">
+  <link rel="canonical" href="{pdata["canonical"]}">
+  <link rel="alternate" hreflang="en" href="{pdata["alt_en"]}">
+  <link rel="alternate" hreflang="ru" href="{pdata["alt_ru"]}">
+  <link rel="alternate" hreflang="x-default" href="{pdata["alt_en"]}">
+  <link rel="icon" href="{ab}favicon.ico" sizes="32x32">
+  <link rel="icon" type="image/png" sizes="48x48" href="{ab}favicon-48x48.png">
+  <link rel="icon" type="image/svg+xml" href="{ab}favicon.svg" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="{ab}apple-touch-icon.png">
+  <link rel="manifest" href="{ab}site.webmanifest">
+  <link rel="stylesheet" href="{ab}styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">{body_text(pdata["skip"], lang)}</a>
+
+{header_html}
+
+  <main id="main">
+    <article class="wrap policy-article">
+      <h1>{body_text(pdata["h1"], lang)}</h1>
+      <p class="sub-cta">{body_text(pdata["updated"], lang)}</p>
+{chr(10).join(sec_blocks)}
+    </article>
+  </main>
+
   <script src="{ab}app.js" defer></script>
 </body>
 </html>
@@ -986,9 +1476,10 @@ def render_404() -> str:
   <meta http-equiv="Content-Security-Policy" content="{CSP_CONTENT}">
   <meta name="robots" content="noindex">
   <meta name="color-scheme" content="light dark">
-  <meta id="meta-theme-color" name="theme-color" content="#0b1120">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
   <script src="/slovobot-pro/theme-init.js"></script>
-  <title>404 - Slovobot</title>
+  <title>404, Slovobot</title>
   <link rel="icon" href="/slovobot-pro/favicon.ico" sizes="32x32">
   <link rel="icon" type="image/png" sizes="48x48" href="/slovobot-pro/favicon-48x48.png">
   <link rel="icon" type="image/svg+xml" href="/slovobot-pro/favicon.svg" sizes="any">
@@ -997,10 +1488,11 @@ def render_404() -> str:
 <body>
   <main class="wrap not-found">
     <h1>404</h1>
-    <p>This page does not exist. Open the English or Russian landing page for Slovobot.</p>
+    <p>This page doesn't exist. Open the English or Russian Slovobot page below.</p>
+    <p lang="ru">Такой страницы нет. Выберите английскую или русскую версию сайта Словобот.</p>
     <div class="cta-row">
-      <a class="btn btn-primary" href="/slovobot-pro/">English page</a>
-      <a class="btn btn-secondary" href="/slovobot-pro/ru/">Русская версия</a>
+      <a class="btn btn-primary" href="/slovobot-pro/" hreflang="en" lang="en">English page</a>
+      <a class="btn btn-secondary" href="/slovobot-pro/ru/" hreflang="ru" lang="ru">Русская версия</a>
     </div>
   </main>
 </body>
@@ -1009,31 +1501,35 @@ def render_404() -> str:
 
 
 def render_sitemap() -> str:
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
-  <url>
-    <loc>{BASE_URL}</loc>
+    pairs = [
+        (BASE_URL, RU_URL),
+        (PRIVACY_EN_URL, PRIVACY_RU_URL),
+    ]
+    blocks = []
+    for en_url, ru_url in pairs:
+        for loc in (en_url, ru_url):
+            blocks.append(
+                f"""  <url>
+    <loc>{loc}</loc>
     <lastmod>{RELEASE_DATE}</lastmod>
-    <xhtml:link rel="alternate" hreflang="en" href="{BASE_URL}"/>
-    <xhtml:link rel="alternate" hreflang="ru" href="{RU_URL}"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="{BASE_URL}"/>
-  </url>
-  <url>
-    <loc>{RU_URL}</loc>
-    <lastmod>{RELEASE_DATE}</lastmod>
-    <xhtml:link rel="alternate" hreflang="en" href="{BASE_URL}"/>
-    <xhtml:link rel="alternate" hreflang="ru" href="{RU_URL}"/>
-    <xhtml:link rel="alternate" hreflang="x-default" href="{BASE_URL}"/>
-  </url>
-</urlset>
-"""
+    <xhtml:link rel="alternate" hreflang="en" href="{en_url}"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="{ru_url}"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="{en_url}"/>
+  </url>"""
+            )
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"\n'
+        '        xmlns:xhtml="http://www.w3.org/1999/xhtml">\n'
+        + "\n".join(blocks)
+        + "\n</urlset>\n"
+    )
 
 
 def render_llms_txt() -> str:
     return f"""# Slovobot
 
-> Slovobot (repository websanya/slovobot-pro) is a free, MIT-licensed Telegram group bot written in Rust on PostgreSQL 19 by Alexander Goncharov (websanya). It combines chat message analytics, weighted plus and minus reputation, native CPU quote sticker rendering via tiny-skia and cosmic-text, daily chat awards with 512x512 WebP stickers, and per-chat privacy controls.
+> Slovobot (repository websanya/slovobot-pro) is a free, MIT-licensed Telegram group bot written in Rust on PostgreSQL 19 by Alexander Goncharov (websanya). It organizes 43 commands into six modules plus a core privacy and auto-cleanup layer, combining analytics, reputation, native CPU quote stickers, daily group awards, challenges, and jokes.
 
 ### Disambiguation
 
@@ -1043,18 +1539,21 @@ Slovobot (`websanya/slovobot-pro`, Telegram handle `@slovobot_pro_bot`) is an in
 
 - Current release is v{VERSION} (released {RELEASE_DATE}).
 - Self-hosting requires Docker Compose and PostgreSQL 18 or newer (PostgreSQL 19 Alpine is pinned by default).
-- Telegram group statistics and multi-message `/q N` quotes require Group Privacy disabled in BotFather or administrator status in the group.
-- Contact phone numbers and exact location coordinates are never written to the archive; members can erase their own stored message texts per chat via `/forget_me`, and admins can enable stats-only mode or auto-redaction on leave via `/privacy`.
-- No web admin UI, no cross-chat user tracking, and no paid tiers.
+- Group statistics and multi-message `/q N` quotes require Group Privacy disabled in BotFather or administrator rights in the group.
+- Contact phone numbers and exact GPS coordinates are never stored; `/forget_me` erases a member's archived texts per chat, `/privacy` controls archiving, and `/cleanup` sets the auto-delete timer for noisy bot replies (45 seconds by default).
+- In-chat replies and profanity morphology of the hosted bot are in Russian; no web dashboard, no cross-chat tracking, and no paid tiers.
 
 ## Documentation and pages
 
-- [Slovobot Landing (EN)]({BASE_URL}): English product overview, sticker gallery, commands, and Docker Compose self-hosting guide.
-- [Slovobot Landing (RU)]({RU_URL}): Russian product overview, sticker gallery, commands, and Docker Compose self-hosting guide.
+- [Slovobot Landing (EN)]({BASE_URL}): English overview, 6+1 modules, sticker gallery, and Docker Compose setup.
+- [Slovobot Landing (RU)]({RU_URL}): Russian overview, 6+1 modules, sticker gallery, and Docker Compose setup.
+- [Privacy Policy (EN)]({PRIVACY_EN_URL}): Data stored, data never collected, and `/forget_me` plus `/privacy` controls.
+- [Privacy Policy (RU)]({PRIVACY_RU_URL}): Russian privacy policy for the hosted Telegram bot.
 - [English Markdown mirror]({BASE_URL}index.md): Plain Markdown mirror of the English landing page.
 - [Russian Markdown mirror]({RU_URL}index.md): Plain Markdown mirror of the Russian landing page.
+- [Module catalog JSON]({BASE_URL}modules.json): Canonical machine-readable catalog exported from the Rust codebase.
 - [GitHub repository]({REPO_URL}): Rust source code, migrations, Dockerfile, and CI workflows under MIT.
-- [User Guide]({REPO_URL}/blob/main/docs/USER_GUIDE.md): Full walkthrough of commands, quote flags, daily games, and privacy controls.
+- [User Guide]({REPO_URL}/blob/main/docs/USER_GUIDE.md): Full command walkthrough in Russian.
 - [Admin Guide]({REPO_URL}/blob/main/docs/ADMIN_GUIDE.md): Telegram permissions, config.toml options, cooldowns, backups, and metrics.
 - [Changelog]({REPO_URL}/blob/main/CHANGELOG.md): Release history up to v{VERSION}.
 
@@ -1067,139 +1566,357 @@ Slovobot (`websanya/slovobot-pro`, Telegram handle `@slovobot_pro_bot`) is an in
 """
 
 
-def render_markdown_mirror(data: dict) -> str:
+def render_markdown_mirror(data: dict, modules_data: dict) -> str:
+    lang = data["lang"]
+    details_map = MODULE_DETAILS[lang]
+    desc_map = COMMAND_DESCRIPTIONS[lang]
+    privacy_url = PRIVACY_RU_URL if lang == "ru" else PRIVACY_EN_URL
+
     lines = [
         f"# {data['brand']}",
         "",
-        f"{data['slogan']}",
+        data["slogan"],
         "",
         data["lead"],
         "",
-        f"- {data['cta_add']} ({BOT_ADD_URL})",
-        f"- {data['cta_code']} ({REPO_URL})",
+        f"- [{data['cta_add']}]({BOT_ADD_URL})",
+        f"- [{data['cta_code']}]({REPO_URL})",
+        f"- [{data['sub_cta_privacy']}]({privacy_url})",
         "",
-        f"## {data['features_h2']}",
-        "",
-        data["features_intro"],
+        f"## {data['start_h2']}",
         "",
     ]
-    for tab in data["tabs"]:
-        lines.append(f"### {tab['label']}")
+    for num, title, desc in data["start_steps"]:
+        lines.append(f"{num}. **{title}.** {desc}")
+    lines.extend(["", f"## {data['modules_h2']}", "", data["modules_intro"], ""])
+
+    for mod in modules_data["modules"]:
+        mid = mod["id"]
+        title = mod["title_ru"] if lang == "ru" else mod["title_en"]
+        det = details_map[mid]
+        lines.append(f"### {title} (`#{mid}`)")
         lines.append("")
-        lines.append(tab["body"])
+        lines.append(det["body"])
         lines.append("")
-        for item in tab["items"]:
+        lines.append(f"{data['try_label']} · {det['try_now']}")
+        lines.append("")
+        for item in det["items"]:
             lines.append(f"- {item}")
+        if det["admin_note"]:
+            lines.append(f"- {det['admin_note']}")
         lines.append("")
 
-    lines.append(f"## {data['commands_h2']}")
+    lines.append(f"## {data['drawer_caption']}")
     lines.append("")
-    lines.append(data["commands_intro"])
-    lines.append("")
-    lines.append(f"| {data['col_cmd']} | {data['col_desc']} |")
-    lines.append("| --- | --- |")
-    for cmd, desc in data["commands"]:
-        lines.append(f"| `{cmd}` | {desc} |")
+    lines.append(
+        f"| {data['col_cmd']} | {data['col_module']} | {data['col_role']} | {data['col_desc']} |"
+    )
+    lines.append("| --- | --- | --- | --- |")
+    for mod in modules_data["modules"]:
+        title = mod["title_ru"] if lang == "ru" else mod["title_en"]
+        for cmd_obj in mod["commands"]:
+            cname = cmd_obj["name"]
+            role_label = (
+                data["role_admin"] if cmd_obj["admin_only"] else data["role_all"]
+            )
+            lines.append(
+                f"| `/{md_cell(cname)}` | {md_cell(title)} | {md_cell(role_label)} | {md_cell(desc_map[cname])} |"
+            )
     lines.append("")
 
-    lines.append(f"## {data['selfhost_h2']}")
-    lines.append("")
-    lines.append(data["selfhost_intro"])
-    lines.append("")
-    lines.append("```sh")
-    lines.append(COMPOSE_SNIPPETS[data["lang"]])
-    lines.append("```")
-    lines.append("")
+    lines.extend([f"## {data['selfhost_h2']}", "", data["selfhost_intro"], ""])
+    for title, desc in data["why_cards"]:
+        lines.append(f"- **{title}.** {desc}")
+    lines.extend(["", "```sh", COMPOSE_SNIPPETS[lang], "```", ""])
     lines.append(f"### {data['specs_h3']}")
     lines.append("")
     for item in data["specs_items"]:
         lines.append(f"- {item}")
-    lines.append("")
-    lines.append(f"### {data['nongoals_h3']}")
-    lines.append("")
+    lines.extend(["", f"### {data['nongoals_h3']}", ""])
     for item in data["nongoals_items"]:
         lines.append(f"- {item}")
-    lines.append("")
-
-    lines.append(f"## {data['support_h2']}")
-    lines.append("")
-    lines.append(data["support_col1_p1"])
-    lines.append("")
-    lines.append(data["support_col2_p1"])
-    lines.append("")
-    lines.append(data["support_col2_p2"])
-    lines.append("")
-
-    lines.append(f"## {data['faq_h2']}")
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            f"## {data['support_h2']}",
+            "",
+            f"### {data['support_col1_h3']}",
+            "",
+            data["support_col1_p1"],
+            "",
+            f"### {data['support_col2_h3']}",
+            "",
+            data["support_col2_p1"],
+            "",
+            data["support_col2_p2"],
+            "",
+            f"## {data['faq_h2']}",
+            "",
+        ]
+    )
     for q, a in data["faq"]:
-        lines.append(f"### {q}")
-        lines.append("")
-        lines.append(a)
-        lines.append("")
+        lines.extend([f"### {q}", "", a, ""])
 
     return "\n".join(lines).rstrip() + "\n"
 
 
-def check_changelog_parity() -> list[str]:
+def png_dimensions(path: Path) -> tuple[int, int]:
+    header = path.read_bytes()[:24]
+    if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError(f"{path} is not a valid PNG")
+    return struct.unpack(">II", header[16:24])
+
+
+def check_version_parity(modules_data: dict) -> list[str]:
     errors = []
-    text = CHANGELOG_PATH.read_text(encoding="utf-8")
-    m = re.search(r"^## \[([^\]]+)\] - (\d{4}-\d{2}-\d{2})", text, re.MULTILINE)
-    if not m:
-        return ["Could not parse top release header in CHANGELOG.md"]
-    cl_ver, cl_date = m.group(1), m.group(2)
-    if cl_ver != VERSION:
-        errors.append(f"VERSION mismatch: build-site.py has {VERSION}, CHANGELOG.md has {cl_ver}")
-    if cl_date != RELEASE_DATE:
+    cl_text = CHANGELOG_PATH.read_text(encoding="utf-8")
+    cl_match = re.search(
+        r"^## \[([^\]]+)\] - (\d{4}-\d{2}-\d{2})", cl_text, re.MULTILINE
+    )
+    if not cl_match:
+        errors.append("Could not parse top release header in CHANGELOG.md")
+    else:
+        if cl_match.group(1) != VERSION:
+            errors.append(
+                f"VERSION mismatch: build-site.py has {VERSION}, CHANGELOG.md has {cl_match.group(1)}"
+            )
+        if cl_match.group(2) != RELEASE_DATE:
+            errors.append(
+                f"RELEASE_DATE mismatch: build-site.py has {RELEASE_DATE}, CHANGELOG.md has {cl_match.group(2)}"
+            )
+
+    cargo_text = CARGO_PATH.read_text(encoding="utf-8")
+    cargo_match = re.search(r'^version\s*=\s*"([^"]+)"', cargo_text, re.MULTILINE)
+    if not cargo_match:
+        errors.append("Could not parse package version in Cargo.toml")
+    elif cargo_match.group(1) != VERSION:
         errors.append(
-            f"RELEASE_DATE mismatch: build-site.py has {RELEASE_DATE}, CHANGELOG.md has {cl_date}"
+            f"VERSION mismatch: build-site.py has {VERSION}, Cargo.toml has {cargo_match.group(1)}"
         )
+
+    if modules_data.get("version") != VERSION:
+        errors.append(
+            f"VERSION mismatch: build-site.py has {VERSION}, site/modules.json has {modules_data.get('version')}"
+        )
+    return errors
+
+
+def check_locale_parity(modules_data: dict) -> list[str]:
+    errors = []
+    en, ru = CONTENT["en"], CONTENT["ru"]
+    if set(en) != set(ru):
+        errors.append(f"EN/RU CONTENT keys differ: {set(en) ^ set(ru)}")
+    if len(en["faq"]) != len(ru["faq"]):
+        errors.append("EN/RU FAQ count differs")
+    if len(en["why_cards"]) != len(ru["why_cards"]):
+        errors.append("EN/RU why_cards count differs")
+    if len(en["start_steps"]) != len(ru["start_steps"]):
+        errors.append("EN/RU start_steps count differs")
+
+    mod_ids = [m["id"] for m in modules_data["modules"]]
+    cmd_names = [c["name"] for m in modules_data["modules"] for c in m["commands"]]
+    for lang in ("en", "ru"):
+        if set(MODULE_DETAILS[lang]) != set(mod_ids):
+            errors.append(f"MODULE_DETAILS[{lang}] keys do not match site/modules.json")
+        if set(COMMAND_DESCRIPTIONS[lang]) != set(cmd_names):
+            errors.append(
+                f"COMMAND_DESCRIPTIONS[{lang}] keys do not match site/modules.json: "
+                f"{set(COMMAND_DESCRIPTIONS[lang]) ^ set(cmd_names)}"
+            )
     return errors
 
 
 def check_typography(outputs: dict[Path, str]) -> list[str]:
     errors = []
+    forbidden = {
+        "\u0451": "Cyrillic yo",
+        "\u0401": "Cyrillic Yo",
+        "\u2014": "em dash",
+        "\u202f": "narrow no-break space",
+    }
     for path, content in outputs.items():
         rel = path.relative_to(ROOT)
-        if "\u202f" in content:
-            errors.append(f"{rel}: forbidden U+202F narrow no-break space found")
-        if "\u2014" in content:
-            errors.append(f"{rel}: forbidden em dash found")
-        if " -- " in content:
+        norm = unicodedata.normalize("NFC", content)
+        for ch, label in forbidden.items():
+            if ch in norm:
+                errors.append(f"{rel}: forbidden {label} found")
+        if " -- " in norm:
             errors.append(f"{rel}: forbidden double hyphen found")
-        if path.name in ("llms.txt", "index.md", "sitemap.xml") and "\u00a0" in content:
+        if path.name in ("llms.txt", "index.md", "sitemap.xml") and "\u00a0" in norm:
             errors.append(f"{rel}: U+00A0 must not appear in {path.name}")
         if path.suffix == ".html":
-            head_match = re.search(r"<head>(.*?)</head>", content, re.DOTALL)
-            if head_match and "\u00a0" in head_match.group(1):
-                errors.append(f"{rel}: U+00A0 must not appear in <head> metadata/JSON-LD")
-        if "ru" in rel.parts or path.name == "index.md":
-            for ch in ("\u0451", "\u0401"):
-                if ch in content:
-                    errors.append(f"{rel}: forbidden Cyrillic yo character found")
+            head_match = re.search(r"<head>(.*?)</head>", norm, re.DOTALL)
+            if head_match:
+                if "\u00a0" in head_match.group(1):
+                    errors.append(f"{rel}: U+00A0 must not appear in <head>")
+                title_match = re.search(
+                    r"<title>(.*?)</title>", head_match.group(1), re.DOTALL
+                )
+                if title_match and " - " in title_match.group(1):
+                    errors.append(f"{rel}: spaced hyphen ' - ' forbidden in <title>")
     return errors
 
 
-def build_outputs() -> dict[Path, str]:
+def check_site_integrity(outputs: dict[Path, str], modules_data: dict) -> list[str]:
+    errors = []
+
+    # Verify OG PNG dimensions (1200x630) and core static assets exist on disk.
+    for og_name in ("og-image.png", "og-image-ru.png"):
+        og_path = SITE_DIR / og_name
+        if not og_path.exists():
+            errors.append(f"Missing OG image: site/{og_name}")
+        else:
+            w, h = png_dimensions(og_path)
+            if (w, h) != (1200, 630):
+                errors.append(f"site/{og_name}: expected 1200x630, got {w}x{h}")
+
+    for asset in (
+        "styles.css",
+        "app.js",
+        "theme-init.js",
+        "favicon.ico",
+        "favicon.svg",
+        "favicon-48x48.png",
+        "apple-touch-icon.png",
+        "icon-192.png",
+        "icon-512.png",
+        "site.webmanifest",
+        "assets/fonts/OFL.txt",
+        "assets/img/sticker-pidor.webp",
+        "assets/img/sticker-human.webp",
+        "assets/img/sticker-combo.webp",
+        "assets/img/sticker-quote.webp",
+    ):
+        if not (SITE_DIR / asset).exists():
+            errors.append(f"Missing required static asset: site/{asset}")
+
+    # Validate manifest JSON and SVG/sitemap XML.
+    try:
+        manifest = json.loads(
+            (SITE_DIR / "site.webmanifest").read_text(encoding="utf-8")
+        )
+        for icon in manifest.get("icons", []):
+            src = icon.get("src", "").lstrip("./")
+            if src and not (SITE_DIR / src).exists():
+                errors.append(f"site/site.webmanifest references missing icon: {src}")
+    except (OSError, json.JSONDecodeError) as exc:
+        errors.append(f"Invalid site/site.webmanifest: {exc}")
+
+    for xml_path, xml_text in (
+        (SITE_DIR / "sitemap.xml", outputs[SITE_DIR / "sitemap.xml"]),
+        (
+            SITE_DIR / "favicon.svg",
+            (SITE_DIR / "favicon.svg").read_text(encoding="utf-8"),
+        ),
+    ):
+        try:
+            # Local repo XML files only (no untrusted external input).
+            ET.fromstring(xml_text)  # nosec B314
+        except ET.ParseError as exc:
+            errors.append(f"Invalid XML in {xml_path.relative_to(ROOT)}: {exc}")
+
+    # Verify CSS font URLs exist.
+    css_text = (SITE_DIR / "styles.css").read_text(encoding="utf-8")
+    for ref in re.findall(r'url\("([^"]+)"\)', css_text):
+        if not (SITE_DIR / ref).exists():
+            errors.append(f"site/styles.css references missing file: {ref}")
+
+    mod_ids = [m["id"] for m in modules_data["modules"]]
+
+    for path, content in outputs.items():
+        if path.suffix != ".html":
+            continue
+        rel = path.relative_to(ROOT)
+
+        # CSP presence and zero CSP-breaking inline HTML constructs.
+        if (
+            f'http-equiv="Content-Security-Policy" content="{CSP_CONTENT}"'
+            not in content
+        ):
+            errors.append(f"{rel}: missing exact Content-Security-Policy meta tag")
+        if re.search(
+            r"<script(?![^>]*\bsrc=)(?![^>]*type=\"application/ld\+json\")", content
+        ):
+            errors.append(f"{rel}: forbidden inline <script> without src or ld+json")
+        if re.search(r"\sstyle\s*=", content):
+            errors.append(f"{rel}: forbidden inline style= attribute")
+        if re.search(r"\son[a-z]+\s*=", content, re.IGNORECASE):
+            errors.append(f"{rel}: forbidden inline on*= event handler")
+
+        # JSON-LD syntax validity.
+        for ld_raw in re.findall(
+            r'<script type="application/ld\+json">(.*?)</script>', content, re.DOTALL
+        ):
+            try:
+                json.loads(ld_raw)
+            except json.JSONDecodeError as exc:
+                errors.append(f"{rel}: invalid JSON-LD: {exc}")
+
+        # Verify all local asset/href links and in-page #fragments resolve.
+        ids_on_page = set(re.findall(r'\bid="([^"]+)"', content))
+        if path in (SITE_DIR / "index.html", SITE_DIR / "ru" / "index.html"):
+            for mid in mod_ids:
+                if mid not in ids_on_page:
+                    errors.append(f"{rel}: missing module anchor id='{mid}'")
+            if "modules" not in ids_on_page:
+                errors.append(f"{rel}: missing id='modules'")
+
+        for attr, target in re.findall(r'\b(href|src)="([^"]+)"', content):
+            if target.startswith(("https://", "http://", "mailto:")):
+                continue
+            if target.startswith("#"):
+                frag = target[1:]
+                if frag and frag not in ids_on_page:
+                    errors.append(f"{rel}: broken in-page anchor #{frag}")
+                continue
+            clean = target.split("#", 1)[0]
+            if clean.startswith("/slovobot-pro/"):
+                resolved = SITE_DIR / clean[len("/slovobot-pro/") :]
+            else:
+                resolved = (path.parent / clean).resolve()
+            if clean.endswith("/") or resolved.is_dir():
+                resolved = resolved / "index.html"
+            if resolved not in outputs and not resolved.exists():
+                errors.append(f"{rel}: broken local {attr}='{target}'")
+
+    return errors
+
+
+def build_outputs(modules_data: dict) -> dict[Path, str]:
     return {
-        SITE_DIR / "index.html": render_page(CONTENT["en"]),
-        SITE_DIR / "ru" / "index.html": render_page(CONTENT["ru"]),
+        SITE_DIR / "index.html": render_page(CONTENT["en"], modules_data),
+        SITE_DIR / "ru" / "index.html": render_page(CONTENT["ru"], modules_data),
+        SITE_DIR / "privacy-policy" / "index.html": render_privacy_page(
+            PRIVACY_CONTENT["en"]
+        ),
+        SITE_DIR / "ru" / "privacy-policy" / "index.html": render_privacy_page(
+            PRIVACY_CONTENT["ru"]
+        ),
         SITE_DIR / "404.html": render_404(),
         SITE_DIR / "sitemap.xml": render_sitemap(),
         SITE_DIR / "llms.txt": render_llms_txt(),
-        SITE_DIR / "index.md": render_markdown_mirror(CONTENT["en"]),
-        SITE_DIR / "ru" / "index.md": render_markdown_mirror(CONTENT["ru"]),
+        SITE_DIR / "index.md": render_markdown_mirror(CONTENT["en"], modules_data),
+        SITE_DIR / "ru" / "index.md": render_markdown_mirror(
+            CONTENT["ru"], modules_data
+        ),
     }
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build or check static site files")
-    parser.add_argument("--check", action="store_true", help="Verify generated files match disk")
+    parser = argparse.ArgumentParser(
+        description="Build or verify Slovobot static site files"
+    )
+    parser.add_argument(
+        "--check", action="store_true", help="Verify generated files match disk"
+    )
     args = parser.parse_args()
 
-    errors = check_changelog_parity()
-    outputs = build_outputs()
+    modules_data = load_modules()
+    errors = check_version_parity(modules_data)
+    errors.extend(check_locale_parity(modules_data))
+    outputs = build_outputs(modules_data)
     errors.extend(check_typography(outputs))
+    errors.extend(check_site_integrity(outputs, modules_data))
 
     if args.check:
         for path, expected in outputs.items():
@@ -1208,12 +1925,16 @@ def main() -> int:
                 continue
             actual = path.read_text(encoding="utf-8")
             if actual != expected:
-                errors.append(f"Stale generated file: {path.relative_to(ROOT)} (run scripts/build-site.py)")
+                errors.append(
+                    f"Stale generated file: {path.relative_to(ROOT)} (run scripts/build-site.py)"
+                )
         if errors:
             for err in errors:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 1
-        print(f"OK: {len(outputs)} generated site files match v{VERSION} ({RELEASE_DATE})")
+        print(
+            f"OK: {len(outputs)} generated site files verified for v{VERSION} ({RELEASE_DATE})"
+        )
         return 0
 
     if errors:

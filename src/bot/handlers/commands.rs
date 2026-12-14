@@ -14,6 +14,7 @@ use crate::bot::cooldowns::{
     CooldownTargetUser, ReplyTargetKind, format_chat_cooldown_notice, format_cooldown_settings,
     parse_cooldown_args,
 };
+use crate::bot::modules::{self, HelpPage};
 use crate::bot::quote_handler::{
     handle_qsettings_command, handle_quote_command, handle_quote_delete, handle_quote_pack_command,
     handle_quote_position, handle_quote_save, handle_sticker_top_command,
@@ -98,79 +99,103 @@ async fn run_command(
 ) -> AppResult<()> {
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
-    let is_group = is_group_chat(&msg.chat);
+    let is_group = msg.chat.is_group() || msg.chat.is_supergroup();
 
     match cmd {
-        BotCommand::Start => {
+        BotCommand::Start | BotCommand::About => {
+            if cmd == BotCommand::About && !acquire_command_cooldown(bot, state, msg, cmd).await? {
+                return Ok(());
+            }
             if is_group {
-                state.outbound.enqueue_html(
+                let bot_is_admin = sqlx::query_scalar::<_, bool>(
+                    "SELECT bot_is_admin FROM chats WHERE chat_id = $1",
+                )
+                .bind(chat_id.0)
+                .fetch_optional(state.db.pool())
+                .await?
+                .unwrap_or(false);
+                let (text, markup) = modules::render_group_welcome(
+                    chat_id.0,
+                    bot_is_admin,
+                    env!("CARGO_PKG_VERSION"),
+                );
+                state.outbound.enqueue_markup_html(
                     bot,
                     state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
-                    "Готов к работе. Статистика, репутация, токсик, цитаты <code>/q</code> и анекдоты уже работают.\nСписок команд: /commands",
+                    text,
+                    markup,
                 );
-            } else if args.eq_ignore_ascii_case("me") {
+            } else if cmd == BotCommand::Start && args.eq_ignore_ascii_case("me") {
                 return handle_me_command(bot, state, msg).await;
             } else {
-                state.outbound.enqueue_html(
+                send_private_help(bot, state, msg);
+            }
+        }
+        BotCommand::Help | BotCommand::Commands | BotCommand::Service => {
+            let messages = &state.cfg.messages;
+            let (page, custom_text) = if cmd == BotCommand::Service {
+                (
+                    HelpPage::AdminHub,
+                    (!messages.uses_default_group_service()).then_some(&messages.group_service),
+                )
+            } else {
+                (
+                    HelpPage::from_arg(args).unwrap_or(HelpPage::Hub),
+                    (!messages.uses_default_group_help()).then_some(&messages.group_help),
+                )
+            };
+            if is_group
+                && (cmd == BotCommand::Service || (custom_text.is_none() && page.requires_admin()))
+                && !is_message_from_chat_admin(bot, &state.metrics, msg).await
+            {
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
-                    None,
+                    thread_id,
                     Some(msg.id),
-                    state.cfg.messages.private_help.as_str(),
+                    "Только для администраторов чата",
                 );
+                return Ok(());
             }
-        }
-        BotCommand::Help | BotCommand::Commands => {
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
             }
             if is_group {
-                state.outbound.enqueue_html(
-                    bot,
-                    state,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    state.cfg.messages.group_help.as_str(),
-                );
+                if let Some(text) = custom_text {
+                    state
+                        .outbound
+                        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+                } else {
+                    let owner = msg.from.as_ref().map_or(0, |user| user.id.0);
+                    modules::enqueue_help_page(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        owner,
+                        page,
+                    );
+                }
+            } else if cmd != BotCommand::Service && messages.uses_default_private_help() {
+                send_private_help(bot, state, msg);
             } else {
-                state.outbound.enqueue_html(
-                    bot,
-                    state,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    state.cfg.messages.private_help.as_str(),
-                );
+                let text = if cmd == BotCommand::Service {
+                    &messages.private_service
+                } else {
+                    &messages.private_help
+                };
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
             }
         }
-        BotCommand::Service => {
-            if !acquire_command_cooldown(bot, state, msg, cmd).await? {
-                return Ok(());
-            }
-            if is_group {
-                state.outbound.enqueue_html(
-                    bot,
-                    state,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    state.cfg.messages.group_service.as_str(),
-                );
-            } else {
-                state.outbound.enqueue_html(
-                    bot,
-                    state,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    state.cfg.messages.private_service.as_str(),
-                );
-            }
+        BotCommand::Cleanup => {
+            handle_cleanup_command(bot, state, msg, args).await?;
         }
         BotCommand::ChangelogPost | BotCommand::ChangelogStatus => {
             let text = if !is_group {
@@ -191,9 +216,14 @@ async fn run_command(
                     None => return Ok(()),
                 }
             };
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                text,
+            );
         }
         BotCommand::Changelog => {
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
@@ -439,7 +469,7 @@ async fn run_command(
                 return Ok(());
             }
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -456,16 +486,21 @@ async fn run_command(
             } else {
                 "Уведомления об изменении репутации выключены 🔕 (баллы продолжают начисляться)."
             };
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                reply,
+            );
         }
         BotCommand::NofuckHardcore => {
             if !is_group {
                 return Ok(());
             }
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -481,9 +516,14 @@ async fn run_command(
             } else {
                 "Хардкор-режим «Без мата» выключен. Правки сообщений, отправленных до начала серии, ее не прерывают."
             };
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                reply,
+            );
         }
         BotCommand::RatingCommands => {
             if !is_group {
@@ -496,7 +536,7 @@ async fn run_command(
                         return Ok(());
                     }
                     let triggers = get_cached_rep_triggers(state, chat_id.0).await?;
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -507,7 +547,7 @@ async fn run_command(
                 }
                 RatingCommandsAction::InvalidUsage => {
                     let triggers = get_cached_rep_triggers(state, chat_id.0).await?;
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -526,7 +566,7 @@ async fn run_command(
                     items,
                 } => {
                     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                        state.outbound.enqueue_html(
+                        state.outbound.enqueue_ephemeral_html(
                             bot,
                             state,
                             chat_id,
@@ -548,7 +588,7 @@ async fn run_command(
                     state
                         .rep_triggers
                         .insert(chat_id.0, Arc::new(updated.clone()));
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -559,7 +599,7 @@ async fn run_command(
                 }
                 RatingCommandsAction::Reset { delta } => {
                     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                        state.outbound.enqueue_html(
+                        state.outbound.enqueue_ephemeral_html(
                             bot,
                             state,
                             chat_id,
@@ -574,7 +614,7 @@ async fn run_command(
                     state
                         .rep_triggers
                         .insert(chat_id.0, Arc::new(updated.clone()));
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -588,7 +628,7 @@ async fn run_command(
         BotCommand::Anek => {
             let request = jokes::parse_anek_request(args);
             if request == AnekRequest::QueryTooLong {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -697,7 +737,7 @@ async fn run_command(
             if let Some(secs) =
                 jokes::llm_cooldown_remaining(&state.llm_cooldowns, &state.cfg.llm, uid)
             {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -806,7 +846,7 @@ async fn run_command(
                     }
                     AiJokeOutcome::Cooldown(secs) => {
                         refund_daily_quota();
-                        state_c.outbound.enqueue_html(
+                        state_c.outbound.enqueue_ephemeral_html(
                             &bot_c,
                             &state_c,
                             chat_id,
@@ -902,7 +942,7 @@ async fn run_command(
                 return Ok(());
             }
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -919,9 +959,14 @@ async fn run_command(
             } else {
                 "Гифки в этом чате отключены 🚫"
             };
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                reply,
+            );
         }
         BotCommand::Sfi | BotCommand::Sif => {
             if !is_group {
@@ -1116,6 +1161,85 @@ async fn run_command(
     Ok(())
 }
 
+fn send_private_help(bot: &AppBot, state: &AppState, msg: &Message) {
+    state.outbound.enqueue_markup_html(
+        bot,
+        state,
+        msg.chat.id,
+        msg.thread_id,
+        Some(msg.id),
+        state.cfg.messages.private_help.as_str(),
+        modules::private_help_keyboard(),
+    );
+}
+
+async fn handle_cleanup_command(
+    bot: &AppBot,
+    state: &AppState,
+    msg: &Message,
+    args: &str,
+) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
+        state.outbound.enqueue_html(
+            bot,
+            state,
+            chat_id,
+            None,
+            Some(msg.id),
+            "Команда /cleanup работает только в группах.",
+        );
+        return Ok(());
+    }
+
+    const USAGE: &str = "Для администраторов: /cleanup 60 задает срок в секундах (от 10 до 3600), /cleanup off выключает, /cleanup reset возвращает значение по умолчанию.";
+    let reply = |text| {
+        state.outbound.enqueue_ephemeral_html(
+            bot,
+            state,
+            chat_id,
+            msg.thread_id,
+            Some(msg.id),
+            text,
+        );
+    };
+    let settings = state.chat_settings();
+    let trimmed = args.trim();
+    if !trimmed.is_empty() {
+        if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
+            reply("Настраивать автоочистку могут только администраторы чата.".to_owned());
+            return Ok(());
+        }
+        let seconds = match trimmed.to_ascii_lowercase().as_str() {
+            "off" => Some(0),
+            "reset" => None,
+            raw => match raw.parse::<i32>() {
+                Ok(seconds @ 10..=3600) => Some(seconds),
+                _ => {
+                    reply(USAGE.to_owned());
+                    return Ok(());
+                }
+            },
+        };
+        settings.set_auto_cleanup_secs(chat_id.0, seconds).await?;
+    }
+    let status = match settings.auto_cleanup_secs(chat_id.0).await? {
+        0 => "выключена".to_owned(),
+        seconds => format!("{seconds} сек"),
+    };
+    let mut text = format!("Автоочистка служебных сообщений: {status}");
+    if trimmed.is_empty() {
+        text.push_str(
+            "
+
+",
+        );
+        text.push_str(USAGE);
+    }
+    reply(text);
+    Ok(())
+}
+
 pub(super) async fn acquire_command_cooldown(
     bot: &AppBot,
     state: &AppState,
@@ -1200,7 +1324,7 @@ async fn handle_cooldown_command(
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
     if !is_group_chat(&msg.chat) {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1229,13 +1353,18 @@ async fn handle_cooldown_command(
             let chat_cd = get_cached_chat_cooldowns(state, chat_id.0).await?;
             let labels = load_cooldown_user_labels(state, &chat_cd).await?;
             let text = format_cooldown_settings(&state.cfg.cooldowns, &chat_cd, &labels, false);
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                text,
+            );
         }
         CooldownCommandAction::UnsupportedReplyTarget => {
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -1245,7 +1374,7 @@ async fn handle_cooldown_command(
                 );
                 return Ok(());
             }
-            state.outbound.enqueue_html(
+            state.outbound.enqueue_ephemeral_html(
                 bot,
                 state,
                 chat_id,
@@ -1255,7 +1384,7 @@ async fn handle_cooldown_command(
             );
         }
         CooldownCommandAction::InvalidUsage => {
-            state.outbound.enqueue_html(
+            state.outbound.enqueue_ephemeral_html(
                 bot,
                 state,
                 chat_id,
@@ -1272,7 +1401,7 @@ async fn handle_cooldown_command(
         }
         edit_action => {
             if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -1289,7 +1418,7 @@ async fn handle_cooldown_command(
                         resolve_cooldown_target(state, msg, chat_id.0, replied_user, target)
                             .await?
                     else {
-                        state.outbound.enqueue_html(
+                        state.outbound.enqueue_ephemeral_html(
                             bot,
                             state,
                             chat_id,
@@ -1383,7 +1512,7 @@ async fn handle_cooldown_command(
                 })
                 .await?;
             if user_limit_exceeded {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -1420,9 +1549,14 @@ async fn handle_cooldown_command(
             }
             let labels = load_cooldown_user_labels(state, &updated).await?;
             let text = format_cooldown_settings(&state.cfg.cooldowns, &updated, &labels, true);
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                text,
+            );
         }
     }
     Ok(())
@@ -1437,7 +1571,7 @@ async fn handle_nofuck_pardon_command(
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
     if !is_group_chat(&msg.chat) {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1448,7 +1582,7 @@ async fn handle_nofuck_pardon_command(
         return Ok(());
     }
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1482,7 +1616,7 @@ async fn handle_nofuck_pardon_command(
     };
 
     let Some(target) = target else {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1639,7 +1773,7 @@ async fn handle_privacy_command(
         } else {
             "бессрочно".to_owned()
         };
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1662,7 +1796,7 @@ async fn handle_privacy_command(
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,

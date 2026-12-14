@@ -5,10 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none';">
   <meta name="color-scheme" content="light dark">
-  <meta id="meta-theme-color" name="theme-color" content="#0b1120">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
   <script src="theme-init.js"></script>
-  <title>Slovobot - Open-Source Telegram Group Bot in Rust</title>
-  <meta name="description" content="Free MIT-licensed Telegram group bot in Rust on PostgreSQL 19. Message analytics, reputation votes, native quote stickers, and daily chat awards.">
+  <title>Slovobot, an Open-Source Telegram Bot for Group Chats</title>
+  <meta name="description" content="Free MIT-licensed Telegram group bot. Modular stats, reputation votes, native quote stickers, daily awards, auto-cleanup, and privacy controls.">
   <link rel="canonical" href="https://websanya.github.io/slovobot-pro/">
   <link rel="alternate" hreflang="en" href="https://websanya.github.io/slovobot-pro/">
   <link rel="alternate" hreflang="ru" href="https://websanya.github.io/slovobot-pro/ru/">
@@ -26,21 +27,21 @@
   <meta property="og:locale" content="en_US">
   <meta property="og:locale:alternate" content="ru_RU">
   <meta property="og:url" content="https://websanya.github.io/slovobot-pro/">
-  <meta property="og:title" content="Slovobot - Open-Source Telegram Group Bot in Rust">
-  <meta property="og:description" content="Free MIT-licensed Telegram group bot in Rust on PostgreSQL 19. Message analytics, reputation votes, native quote stickers, and daily chat awards.">
+  <meta property="og:title" content="Slovobot, an Open-Source Telegram Bot for Group Chats">
+  <meta property="og:description" content="Free MIT-licensed Telegram group bot. Modular stats, reputation votes, native quote stickers, daily awards, auto-cleanup, and privacy controls.">
   <meta property="og:image" content="https://websanya.github.io/slovobot-pro/og-image.png">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="Slovobot open-source Telegram group bot on Rust and PostgreSQL 19 with sample daily award stickers">
+  <meta property="og:image:alt" content="Slovobot open-source Telegram group bot with sample quote and daily award stickers">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Slovobot - Open-Source Telegram Group Bot in Rust">
-  <meta name="twitter:description" content="Free MIT-licensed Telegram group bot in Rust on PostgreSQL 19. Message analytics, reputation votes, native quote stickers, and daily chat awards.">
+  <meta name="twitter:title" content="Slovobot, an Open-Source Telegram Bot for Group Chats">
+  <meta name="twitter:description" content="Free MIT-licensed Telegram group bot. Modular stats, reputation votes, native quote stickers, daily awards, auto-cleanup, and privacy controls.">
   <meta name="twitter:image" content="https://websanya.github.io/slovobot-pro/og-image.png">
-  <meta name="twitter:image:alt" content="Slovobot open-source Telegram group bot on Rust and PostgreSQL 19 with sample daily award stickers">
-  <link rel="preload" as="image" href="assets/img/sticker-pidor.webp" fetchpriority="high">
+  <meta name="twitter:image:alt" content="Slovobot open-source Telegram group bot with sample quote and daily award stickers">
+  <link rel="preload" as="image" href="assets/img/sticker-quote.webp" fetchpriority="high">
   <link rel="stylesheet" href="styles.css">
-  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117","url":"https://websanya.ru/","name":"Alexander Goncharov","alternateName":["websanya","Александр Гончаров","Вебсаня"],"sameAs":["https://github.com/websanya","https://t.me/websanya","https://habr.com/ru/users/websanya/","https://contacts.usetech.ru/websanya/"]},{"@type":"WebPage","@id":"https://websanya.github.io/slovobot-pro/#webpage","url":"https://websanya.github.io/slovobot-pro/","name":"Slovobot - Open-Source Telegram Group Bot in Rust","description":"Free MIT-licensed Telegram group bot in Rust on PostgreSQL 19. Message analytics, reputation votes, native quote stickers, and daily chat awards.","inLanguage":"en","isPartOf":{"@id":"https://websanya.github.io/#website"},"about":{"@id":"https://websanya.github.io/slovobot-pro/#software"},"mainEntity":{"@id":"https://websanya.github.io/slovobot-pro/#software"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://websanya.github.io/slovobot-pro/og-image.png","width":1200,"height":630},"datePublished":"2026-12-06","dateModified":"2026-12-14","relatedLink":["https://websanya.github.io/muos-observer/","https://websanya.ru/"],"breadcrumb":{"@id":"https://websanya.github.io/slovobot-pro/#breadcrumb"}},{"@type":"BreadcrumbList","@id":"https://websanya.github.io/slovobot-pro/#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"websanya OSS Projects","item":"https://websanya.github.io/"},{"@type":"ListItem","position":2,"name":"Slovobot","item":"https://websanya.github.io/slovobot-pro/"}]},{"@type":["SoftwareApplication","SoftwareSourceCode"],"@id":"https://websanya.github.io/slovobot-pro/#software","name":"Slovobot","alternateName":"slovobot-pro","description":"Free MIT-licensed Telegram group bot in Rust on PostgreSQL 19. Message analytics, reputation votes, native quote stickers, and daily chat awards.","url":"https://websanya.github.io/slovobot-pro/","applicationCategory":"CommunicationApplication","operatingSystem":"Linux, Docker","programmingLanguage":"Rust","codeRepository":"https://github.com/websanya/slovobot-pro","softwareVersion":"1.4.1","datePublished":"2026-12-06","dateModified":"2026-12-14","license":"https://github.com/websanya/slovobot-pro/blob/main/LICENSE","downloadUrl":"https://github.com/websanya/slovobot-pro/releases/tag/v1.4.1","installUrl":"https://t.me/slovobot_pro_bot?startgroup=true","softwareRequirements":"Docker Compose and PostgreSQL 18 or newer (PostgreSQL 19 default) for self-hosting, or any Telegram group for the hosted bot","softwareHelp":"https://github.com/websanya/slovobot-pro/blob/main/docs/USER_GUIDE.md","featureList":["Group message analytics, personal contribution, and top-20 word stats on PostgreSQL 19","Weighted +/- reputation, explicit scores, custom triggers, and native Telegram reactions","Native CPU quote sticker rendering (WebP, PNG, backdrop photo, 9:16 Stories) via tiny-skia and cosmic-text","Group sticker pack lifecycle management and usage-based sticker leaderboards","Daily group awards (/pidor and /human) with 512x512 die-cut WebP winner stickers","Per-chat privacy controls (/privacy, /forget_me), cooldowns, Toxic game, and profanity streaks"],"screenshot":["https://websanya.github.io/slovobot-pro/assets/img/sticker-pidor.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-human.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-combo.webp"],"author":{"@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}},{"@type":"FAQPage","@id":"https://websanya.github.io/slovobot-pro/#faq","inLanguage":"en","mainEntity":[{"@type":"Question","name":"Why does the bot ask for administrator rights in a group?","acceptedAnswer":{"@type":"Answer","text":"Telegram restricts regular bots from receiving ordinary group messages unless Group Privacy is disabled or the bot is an admin. Admin status is also required for native message reaction updates and auto-deleting short cooldown notices."}},{"@type":"Question","name":"Can a chat member delete their stored messages?","acceptedAnswer":{"@type":"Answer","text":"Yes. Running /forget_me inside a group immediately redacts all archived message texts for that member in that chat while keeping aggregate message counters intact. Admins can also switch the entire group to stats-only mode via /privacy."}},{"@type":"Question","name":"Is Slovobot really free, or are some commands paid?","acceptedAnswer":{"@type":"Answer","text":"Every command is free, and the entire codebase is open source under the MIT license. Future Boosty or Patreon support tiers will never lock bot features behind a subscription."}},{"@type":"Question","name":"How do the daily /pidor and /human games avoid spam and spoilers?","acceptedAnswer":{"@type":"Answer","text":"Each game rolls at most once per local calendar day in the chat's configured timezone. Repeat calls on the same day reply quietly without pinging the winner, stats hide unrevealed rolls mid-suspense, and an explicit /unreg opt-out is never overwritten."}},{"@type":"Question","name":"Can I self-host Slovobot on my own server?","acceptedAnswer":{"@type":"Answer","text":"Yes. Clone the repository, set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env, and run docker compose up -d. Prebuilt amd64 and arm64 images are also published on GHCR for every SemVer tag."}}]}]}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"Person","@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117","url":"https://websanya.ru/","name":"Alexander Goncharov","alternateName":["websanya","Александр Гончаров","Вебсаня"],"sameAs":["https://github.com/websanya","https://t.me/websanya","https://habr.com/ru/users/websanya/","https://contacts.usetech.ru/websanya/"]},{"@type":"WebPage","@id":"https://websanya.github.io/slovobot-pro/#webpage","url":"https://websanya.github.io/slovobot-pro/","name":"Slovobot, an Open-Source Telegram Bot for Group Chats","description":"Free MIT-licensed Telegram group bot. Modular stats, reputation votes, native quote stickers, daily awards, auto-cleanup, and privacy controls.","inLanguage":"en","isPartOf":{"@id":"https://websanya.github.io/#website"},"about":{"@id":"https://websanya.github.io/slovobot-pro/#software"},"mainEntity":{"@id":"https://websanya.github.io/slovobot-pro/#software"},"primaryImageOfPage":{"@type":"ImageObject","url":"https://websanya.github.io/slovobot-pro/og-image.png","width":1200,"height":630},"datePublished":"2026-12-06","dateModified":"2026-12-14","relatedLink":["https://websanya.github.io/muos-observer/","https://websanya.ru/"],"breadcrumb":{"@id":"https://websanya.github.io/slovobot-pro/#breadcrumb"}},{"@type":"BreadcrumbList","@id":"https://websanya.github.io/slovobot-pro/#breadcrumb","itemListElement":[{"@type":"ListItem","position":1,"name":"websanya OSS Projects","item":"https://websanya.github.io/"},{"@type":"ListItem","position":2,"name":"Slovobot","item":"https://websanya.github.io/slovobot-pro/"}]},{"@type":["SoftwareApplication","SoftwareSourceCode"],"@id":"https://websanya.github.io/slovobot-pro/#software","name":"Slovobot","alternateName":"slovobot-pro","description":"Free MIT-licensed Telegram group bot. Modular stats, reputation votes, native quote stickers, daily awards, auto-cleanup, and privacy controls.","url":"https://websanya.github.io/slovobot-pro/","sameAs":"https://github.com/websanya/slovobot-pro","inLanguage":"en","applicationCategory":"CommunicationApplication","operatingSystem":"Linux, Docker","programmingLanguage":"Rust","codeRepository":"https://github.com/websanya/slovobot-pro","softwareVersion":"1.4.1","datePublished":"2026-12-06","dateModified":"2026-12-14","license":"https://github.com/websanya/slovobot-pro/blob/main/LICENSE","downloadUrl":"https://github.com/websanya/slovobot-pro/releases/tag/v1.4.1","installUrl":"https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages","softwareRequirements":"Docker Compose and PostgreSQL 18 or newer for self-hosting, or any Telegram group for the hosted bot","softwareHelp":{"@type":"CreativeWork","url":"https://github.com/websanya/slovobot-pro/blob/main/docs/USER_GUIDE.md","inLanguage":"ru"},"featureList":["Stats: Chat activity, personal stats and frequent words.","Reputation: Message votes, reactions and member rankings.","Quotes & Stickers: Quote cards, stickers and chat sticker packs.","Daily Games: Daily draws and player records.","Challenges: The toxic crown and swear-free streaks.","Jokes & Memes: Jokes, GIFs and stickers to vote on.","Bot & Privacy: Help, data settings, auto-cleanup and releases."],"screenshot":["https://websanya.github.io/slovobot-pro/assets/img/sticker-quote.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-human.webp","https://websanya.github.io/slovobot-pro/assets/img/sticker-combo.webp"],"author":{"@id":"https://websanya.ru/#/schema/person/d2396e7429f1981ab0b746873ae3a117"},"offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}},{"@type":"FAQPage","@id":"https://websanya.github.io/slovobot-pro/#faq","inLanguage":"en","mainEntity":[{"@type":"Question","name":"Why does the bot ask for admin rights when added?","acceptedAnswer":{"@type":"Answer","text":"Telegram hides ordinary group messages from regular bots unless Group Privacy is off or the bot is an admin. Admin status also enables reaction tracking and automatic cleanup of noisy bot replies."}},{"@type":"Question","name":"Does the bot spam the chat with reputation and menu messages?","acceptedAnswer":{"@type":"Answer","text":"No. Noisy replies like reputation confirmations, hints, cooldown notices, and idle menus auto-delete after 45 seconds by default. Admins can tune or disable the timer with /cleanup."}},{"@type":"Question","name":"Can a member erase their own archived messages?","acceptedAnswer":{"@type":"Answer","text":"Yes. Running /forget_me inside a group immediately wipes that member's archived message texts in that chat while keeping overall counters intact. Admins can also enable stats-only mode in /privacy."}},{"@type":"Question","name":"How do `/pidor` and `/human` avoid spam and spoilers?","acceptedAnswer":{"@type":"Answer","text":"Each game rolls at most once per calendar day in the group's timezone. Repeat calls on the same day reply quietly without pinging, stats hide unrevealed rolls, and /unreg opt-outs stick."}},{"@type":"Question","name":"Can I run Slovobot on my own server?","acceptedAnswer":{"@type":"Answer","text":"Yes. Clone the repo, set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env, and run docker compose up -d. Multi-arch GHCR images are published on every tagged release."}}]}]}</script>
 </head>
 <body>
   <a class="skip-link" href="#main">Skip to main content</a>
@@ -51,10 +52,10 @@
         <img src="favicon.svg" alt="" width="28" height="28">
         <span>Slovobot</span>
       </a>
-      <nav aria-label="Slovobot">
+      <nav aria-label="Primary navigation">
         <ul class="nav-links">
-          <li><a href="#features">Features</a></li>
-          <li><a href="#commands">Commands</a></li>
+          <li><a href="#start">Quick start</a></li>
+          <li><a href="#modules">Modules</a></li>
           <li><a href="#self-host">Self-host</a></li>
           <li><a href="#support">Open source</a></li>
           <li><a href="#faq">FAQ</a></li>
@@ -65,7 +66,7 @@
           <a href="./" hreflang="en" lang="en" aria-current="page">EN</a>
           <a href="ru/" hreflang="ru" lang="ru">RU</a>
         </div>
-        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Toggle color scheme" aria-pressed="false">
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Switch to dark theme" data-label-dark="Switch to dark theme" data-label-light="Switch to light theme" aria-pressed="false">
           <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
@@ -82,204 +83,543 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div>
-          <p class="eyebrow">MIT · Rust · PostgreSQL 19 · v1.4.1</p>
+          <p class="eyebrow">Free · MIT · Open Source · v1.4.1</p>
           <h1>Slovobot</h1>
           <p class="slogan">You chat, I count.</p>
-          <p class="lead">An open-source Telegram bot for group chats written in Rust. It counts chat activity and top words, tracks plus and minus reputation, renders quote stickers natively without headless browsers, and runs daily group awards.</p>
+          <p class="lead">One open-source Telegram bot replaces five separate chat bots. It groups everything into six clear modules, cleans up its own noisy replies automatically, and stays free under MIT.</p>
           <div class="cta-row">
-            <a class="btn btn-primary" href="https://t.me/slovobot_pro_bot?startgroup=true">Add to Telegram group</a>
+            <a class="btn btn-primary" href="https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages">Add to Telegram group</a>
             <a class="btn btn-secondary" href="https://github.com/websanya/slovobot-pro">Source code on GitHub</a>
           </div>
           <p class="sub-cta">
-            Every feature is free under the MIT license. Want to back development or run your own copy?
-            <a href="#support">See open-source and support options</a>.
+            Phone numbers and GPS coordinates are never stored. Any member can erase their texts with <code>/forget_me</code>.
+            <a href="privacy-policy/">Read the privacy policy</a>
+            <a href="#self-host">or run your own copy</a>.
           </p>
+          <p class="lang-notice">Heads up: the hosted bot&#x27;s in-chat replies, jokes, and profanity rules are written in Russian. Quote stickers, counters, and self-hosted forks work in any group.</p>
         </div>
         <div class="hero-stage">
           <div class="hero-stickers">
           <figure class="sticker-card sticker-card--wide">
-            <button type="button" class="sticker-btn" data-lightbox-src="assets/img/sticker-pidor.webp" data-lightbox-alt="Sample die-cut WebP sticker for the daily Pidor of the Day chat roll with winner avatar and streak badge" data-lightbox-caption="/pidor daily roll sticker">
-              <img src="assets/img/sticker-pidor.webp" alt="Sample die-cut WebP sticker for the daily Pidor of the Day chat roll with winner avatar and streak badge" width="512" height="512" fetchpriority="high">
+            <button type="button" class="sticker-btn" aria-haspopup="dialog" aria-label="Enlarge image (Native /q glass quote sticker)" data-lightbox-src="assets/img/sticker-quote.webp" data-lightbox-alt="Native Rust glass-style multi-message quote sticker with admin badge and forum topic pill" data-lightbox-caption="Native /q glass quote sticker">
+              <img src="assets/img/sticker-quote.webp" alt="Native Rust glass-style multi-message quote sticker with admin badge and forum topic pill" width="512" height="246" fetchpriority="high">
             </button>
-            <figcaption>/pidor daily roll sticker</figcaption>
+            <figcaption>Native <code>/q</code> glass quote sticker</figcaption>
           </figure>
           <figure class="sticker-card">
-            <button type="button" class="sticker-btn" data-lightbox-src="assets/img/sticker-human.webp" data-lightbox-alt="Sample die-cut WebP sticker for the daily Human of the Day chat roll with zip-tied golden halo" data-lightbox-caption="/human daily award">
-              <img src="assets/img/sticker-human.webp" alt="Sample die-cut WebP sticker for the daily Human of the Day chat roll with zip-tied golden halo" width="512" height="512">
+            <button type="button" class="sticker-btn" aria-haspopup="dialog" aria-label="Enlarge image (/human daily award sticker)" data-lightbox-src="assets/img/sticker-human.webp" data-lightbox-alt="Die-cut WebP sticker for the daily Human of the Day award with winner avatar and streak banner" data-lightbox-caption="/human daily award sticker">
+              <img src="assets/img/sticker-human.webp" alt="Die-cut WebP sticker for the daily Human of the Day award with winner avatar and streak banner" width="512" height="512">
             </button>
-            <figcaption>/human daily award</figcaption>
+            <figcaption><code>/human</code> daily award sticker</figcaption>
           </figure>
           <figure class="sticker-card">
-            <button type="button" class="sticker-btn" data-lightbox-src="assets/img/sticker-combo.webp" data-lightbox-alt="Sample die-cut WebP sticker awarded when the same chat member wins both daily games on the same date" data-lightbox-caption="Same-day double title combo">
-              <img src="assets/img/sticker-combo.webp" alt="Sample die-cut WebP sticker awarded when the same chat member wins both daily games on the same date" width="512" height="512">
+            <button type="button" class="sticker-btn" aria-haspopup="dialog" aria-label="Enlarge image (Same-day combo award)" data-lightbox-src="assets/img/sticker-combo.webp" data-lightbox-alt="Die-cut WebP sticker awarded when one member wins both daily chat games on the same date" data-lightbox-caption="Same-day combo award">
+              <img src="assets/img/sticker-combo.webp" alt="Die-cut WebP sticker awarded when one member wins both daily chat games on the same date" width="512" height="512">
             </button>
-            <figcaption>Same-day double title combo</figcaption>
+            <figcaption>Same-day combo award</figcaption>
           </figure>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section" id="features">
+    <section class="section" id="start">
       <div class="wrap">
-        <h2>What the bot does inside a group</h2>
-        <p class="section-intro">One container replaces three or four separate bots. Everything runs in a single static Rust binary (~40 MB distroless image) backed by PostgreSQL 19.</p>
-        <div class="tablist" role="tablist" aria-label="What the bot does inside a group">
-        <button type="button" role="tab" class="tab-btn" id="tab-daily" aria-selected="true" aria-controls="panel-daily" tabindex="0">Daily games</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-quotes" aria-selected="false" aria-controls="panel-quotes" tabindex="-1">Quote stickers</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-stats" aria-selected="false" aria-controls="panel-stats" tabindex="-1">Stats and karma</button>
-        <button type="button" role="tab" class="tab-btn" id="tab-privacy" aria-selected="false" aria-controls="panel-privacy" tabindex="-1">Privacy and control</button>
-        </div>
-      <div role="tabpanel" class="tabpanel" id="panel-daily" aria-labelledby="tab-daily">
-        <h3>Two daily rolls, one shared pool, custom WebP stickers</h3>
-        <p>Members join once with /reg and can opt out permanently with /unreg (admins can also switch the pool to recent active writers via /day_settings). Both games roll independently once per chat day in the group&#x27;s own IANA timezone.</p>
-        <ul class="plain-list">
-          <li>Three suspense lines followed by a real Telegram ping on the initial draw (repeat calls remind quietly without pinging).</li>
-          <li>On-the-fly 512x512 transparent WebP badge sticker composited with the winner&#x27;s avatar, display name, win count, and streak badge.</li>
-          <li>Consecutive streak tracking (double, hat-trick, 4+ runs) and a dedicated combo badge when one person takes both titles on the same day.</li>
-          <li>Inline stats panels (/pidor_stats, /human_stats) switching between month, year, all time, and group records.</li>
-        </ul>
-      </div>
-      <div role="tabpanel" class="tabpanel" id="panel-quotes" aria-labelledby="tab-quotes">
-        <h3>Native Rust quote renderer and group sticker packs</h3>
-        <p>Reply with /q to turn one message or a range (/q 3, /q -3) into a WebP sticker, transparent PNG, backdrop photo, or 9:16 Stories card. Rendering uses tiny-skia and cosmic-text directly on CPU with no Chrome or Node.js sidecar.</p>
-        <ul class="plain-list">
-          <li>Glass and classic bubble styles, Telegram partial quotes in an accent frame, admin role badges, and Forum topic pills.</li>
-          <li>Visual cards for polls, voice waveforms, video notes, documents, audio tracks, albums, and custom emoji plus Twemoji.</li>
-          <li>Group sticker pack management (/qs, /qd, /qpos, /qpack) matching QuotLy behavior, including 1-click import of existing static packs.</li>
-          <li>Usage leaderboard (/qtop) ranked strictly by actual sends in the chat over 7 days, 30 days, or all time.</li>
-        </ul>
-      </div>
-      <div role="tabpanel" class="tabpanel" id="panel-stats" aria-labelledby="tab-stats">
-        <h3>Activity stats, weighted reputation, Toxic, and profanity streaks</h3>
-        <p>The bot indexes group messages in PostgreSQL 19 so /stat, /me, and /top answer in milliseconds. Forwards and private chats stay out of word counts, and edits replace previous word counts cleanly.</p>
-        <ul class="plain-list">
-          <li>Reputation works through +, -, custom admin triggers, native Telegram reactions, and explicit scores from -10/10 to 10/10.</li>
-          <li>Multi-point votes spend the same amount from the giver&#x27;s balance and multiply the personal cooldown, preventing score inflation.</li>
-          <li>Toxic crown game (/toxic) with configurable backfire, passive contagion on reputation drops, and knockoff odds.</li>
-          <li>Anti-profanity streak challenge (/nofuck_challenge) with Russian morphology and obfuscation rules, hardcore mode, and 48-hour admin /nofuck_pardon.</li>
-        </ul>
-      </div>
-      <div role="tabpanel" class="tabpanel" id="panel-privacy" aria-labelledby="tab-privacy">
-        <h3>Per-chat privacy controls and predictable resource limits</h3>
-        <p>Group chats hold real conversations, so data handling is explicit. Phone numbers from shared contacts and exact GPS coordinates from locations are never stored in the archive.</p>
-        <ul class="plain-list">
-          <li>Any member can wipe their own stored message texts in a chat with /forget_me while keeping aggregate counters intact.</li>
-          <li>Admins can switch a group to stats-only mode, wipe archived texts on demand, or auto-redact on bot removal via /privacy.</li>
-          <li>Per-chat, per-command, and per-user cooldowns (/cooldown) stop media and command floods without silencing other chats.</li>
-          <li>All outbound sends pass through bounded per-chat queues with priority isolation so one busy group cannot stall another.</li>
-        </ul>
-      </div>
-      </div>
-    </section>
-
-    <section class="section" id="architecture">
-      <div class="wrap">
-        <h2>Why one Rust binary instead of five bots</h2>
-        <div class="cards-grid">
-        <article class="card">
-          <h3>No paid tiers</h3>
-          <p>Every command, sticker pack tool, and daily game is free under the MIT license. Nothing sits behind a paywall.</p>
-        </article>
-        <article class="card">
-          <h3>Small runtime footprint</h3>
-          <p>Static musl binary in a ~40 MB distroless Debian 13 container running as non-root UID 10001 with a read-only root filesystem.</p>
-        </article>
-        <article class="card">
-          <h3>Built for PostgreSQL 19</h3>
-          <p>Atomic advisory-locked rolls, idempotent message ingest, chunked backfills, and streaming encrypted backups via pg_dump and age.</p>
-        </article>
-        <article class="card">
-          <h3>Observable in production</h3>
-          <p>JSON logs without secrets, Prometheus /metrics plus /livez and /readyz health probes, and optional OTLP/HTTP trace export.</p>
-        </article>
+        <h2>Up and running in 30 seconds</h2>
+        <div class="steps-grid">
+          <article class="step-card">
+            <span class="step-num" aria-hidden="true">1</span>
+            <h3>Add to your group</h3>
+            <p>Use the button above. Telegram prompts you for admin rights right away so the bot can count messages and clean up noisy notices.</p>
+          </article>
+          <article class="step-card">
+            <span class="step-num" aria-hidden="true">2</span>
+            <h3>Try one command</h3>
+            <p>Reply <code>/q</code> to any funny message for an instant sticker, reply <code>+</code> to rate someone, or check <code>/stat</code>.</p>
+          </article>
+          <article class="step-card">
+            <span class="step-num" aria-hidden="true">3</span>
+            <h3>Explore on demand</h3>
+            <p>The <code>/</code> menu stays short (7 commands). Tap <code>/commands</code> whenever you want to browse a module, or <code>/about</code> to replay the overview.</p>
+          </article>
         </div>
       </div>
     </section>
 
-    <section class="section" id="commands">
+    <section class="section" id="modules">
       <div class="wrap">
-        <h2>Core commands</h2>
-        <p class="section-intro">Commands work in groups (and /me, /top, /q work in private chats too). Admin controls are separated under /service.</p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Command</th>
-                <th scope="col">What it does</th>
-              </tr>
-            </thead>
-            <tbody>
-            <tr>
-              <th scope="row">/stat, /me, /top</th>
-              <td>Group activity overview, personal contribution, and top 20 group words.</td>
-            </tr>
-            <tr>
-              <th scope="row">+ / - / 5/10</th>
-              <td>Reply to a message (or react with a configured emoji) to adjust reputation; /rating shows the table.</td>
-            </tr>
-            <tr>
-              <th scope="row">/q [N|-N|t|nr|p|i|s]</th>
-              <td>Render a quote sticker, PNG, backdrop image, or 9:16 Stories card; /qs and /qpack manage group sticker packs.</td>
-            </tr>
-            <tr>
-              <th scope="row">/pidor, /human, /reg</th>
-              <td>Run daily chat awards with suspense, winner ping, and a 512x512 WebP badge sticker; /pidor_stats and /human_stats show history.</td>
-            </tr>
-            <tr>
-              <th scope="row">/toxic, /nofuck_challenge</th>
-              <td>Pass the Toxic crown or track personal and group profanity-free streaks (admins can pardon false hits with /nofuck_pardon).</td>
-            </tr>
-            <tr>
-              <th scope="row">/anek, /ia, /gif, /sfi</th>
-              <td>Fetch Russian jokes by category or search, optional OpenAI-compatible AI jokes, and per-chat rated GIF and sticker pools.</td>
-            </tr>
-            <tr>
-              <th scope="row">/privacy, /forget_me</th>
-              <td>Control message text archiving, enable wipe-on-leave, or erase your own archived texts in the current chat.</td>
-            </tr>
-            <tr>
-              <th scope="row">/cooldown, /day_settings</th>
-              <td>Admin controls for per-chat rate limits, daily game timezone, pool mode, and sticker toggle.</td>
-            </tr>
-            </tbody>
-          </table>
+        <h2>Six modules plus built-in privacy</h2>
+        <p class="section-intro">Commands stay out of your way until you need them. Pick a module below to see what it does, or expand the full command list at the bottom.</p>
+        <div class="module-jump-grid">
+          <a class="module-jump-card" href="#stats">
+            <span class="module-jump-title">📊 Stats</span>
+            <span class="module-jump-desc">Chat activity, personal stats and frequent words.</span>
+          </a>
+          <a class="module-jump-card" href="#reputation">
+            <span class="module-jump-title">👍 Reputation</span>
+            <span class="module-jump-desc">Message votes, reactions and member rankings.</span>
+          </a>
+          <a class="module-jump-card" href="#quotes">
+            <span class="module-jump-title">🖼 Quotes &amp; Stickers</span>
+            <span class="module-jump-desc">Quote cards, stickers and chat sticker packs.</span>
+          </a>
+          <a class="module-jump-card" href="#daily">
+            <span class="module-jump-title">🌈 Daily Games</span>
+            <span class="module-jump-desc">Daily draws and player records.</span>
+          </a>
+          <a class="module-jump-card" href="#challenges">
+            <span class="module-jump-title">🔥 Challenges</span>
+            <span class="module-jump-desc">The toxic crown and swear-free streaks.</span>
+          </a>
+          <a class="module-jump-card" href="#fun">
+            <span class="module-jump-title">😂 Jokes &amp; Memes</span>
+            <span class="module-jump-desc">Jokes, GIFs and stickers to vote on.</span>
+          </a>
+          <a class="module-jump-card" href="#core">
+            <span class="module-jump-title">⚙️ Bot &amp; Privacy</span>
+            <span class="module-jump-desc">Help, data settings, auto-cleanup and releases.</span>
+          </a>
         </div>
+        <div class="modules-stack">
+          <article class="module-card" id="stats">
+            <div class="module-head">
+              <h3>📊 Stats</h3>
+            </div>
+            <p>Slovobot indexes group messages in PostgreSQL 19 so chat summaries load fast. Forwards and DMs stay out of group word counts. Edits update counts cleanly without duplicates.</p>
+            <p class="module-try"><strong>Try it</strong> · Send <code>/stat</code> for the group summary, <code>/me</code> for your own contribution, or <code>/top</code> for the 20 most frequent chat words.</p>
+            <ul class="plain-list">
+              <li>Tracks total messages, photos, stickers, GIFs, videos, voice notes, and files per group.</li>
+              <li>In a DM with the bot, <code>/me</code> aggregates your stats across shared groups.</li>
+              <li>Word counts skip commands, links, and short filler words so <code>/top</code> stays readable.</li>
+            </ul>
+          </article>
+          <article class="module-card" id="reputation">
+            <div class="module-head">
+              <h3>👍 Reputation</h3>
+            </div>
+            <p>Reputation rewards helpful replies without turning into score inflation. Admins can add custom words or emojis via <code>/rating_commands</code>, and emoji triggers also work as native Telegram reactions.</p>
+            <p class="module-try"><strong>Try it</strong> · Reply to any message with <code>+</code>, <code>-</code>, or a score like <code>5/10</code>, then check <code>/rating</code>.</p>
+            <ul class="plain-list">
+              <li>Single <code>+</code> and <code>-</code> votes are free. Multi-point votes (<code>2/10</code> to <code>10/10</code>) spend the same points from the giver and multiply their cooldown.</li>
+              <li>A member&#x27;s balance never drops below zero.</li>
+              <li>Admins can silence reputation reply notices with <code>/rating_switch</code> while keeping scores counted.</li>
+            </ul>
+            <details class="module-admin-note">
+              <summary>Admin controls for this module</summary>
+              <p>Admins manage custom words and emoji reactions with <code>/rating_commands</code> and toggle notices with <code>/rating_switch</code>.</p>
+            </details>
+          </article>
+          <article class="module-card" id="quotes">
+            <div class="module-head">
+              <h3>🖼 Quotes &amp; Stickers</h3>
+            </div>
+            <p>Quote stickers render directly on CPU with tiny-skia and cosmic-text. There&#x27;s no Chrome or Node.js sidecar, so memory stays low and rendering stays fast.</p>
+            <p class="module-try"><strong>Try it</strong> · Reply <code>/q</code> to any message (or <code>/q 3</code> to chain three messages) to get a crisp WebP sticker.</p>
+            <ul class="plain-list">
+              <li>Supports glass and classic bubbles, Telegram partial quotes in an accent frame, admin badges, and Forum topic pills.</li>
+              <li>Renders polls, voice waveforms, video notes, documents, audio tracks, albums, custom emoji, and Twemoji.</li>
+              <li>Switch output with <code>/q p</code> (transparent PNG), <code>/q i</code> (backdrop image), <code>/q s</code> (9:16 Stories), <code>/q t</code> (text only), or <code>/q nr</code> (no reply header).</li>
+              <li>Check the chat&#x27;s most-sent stickers with <code>/qtop</code> over 7 days, 30 days, or all time. No voting required.</li>
+            </ul>
+            <details class="module-admin-note">
+              <summary>Admin controls for this module</summary>
+              <p>Admins customize style and backdrop in <code>/qsettings</code> and manage group sticker packs with <code>/qs</code>, <code>/qd</code>, <code>/qpos</code>, and <code>/qpack</code> (including 1-click import of static packs).</p>
+            </details>
+          </article>
+          <article class="module-card" id="daily">
+            <div class="module-head">
+              <h3>🌈 Daily Games</h3>
+            </div>
+            <p>Two independent daily rolls share one chat pool and respect the group&#x27;s own IANA timezone. Anyone can opt out permanently with <code>/unreg</code>.</p>
+            <p class="module-try"><strong>Try it</strong> · Join the chat pool once with <code>/reg</code>, then roll <code>/pidor</code> or <code>/human</code> once a day.</p>
+            <ul class="plain-list">
+              <li>The first draw plays three suspense lines and pings the winner. Repeat calls on the same day answer quietly without a ping.</li>
+              <li>Generates a 512x512 die-cut WebP badge sticker on the fly with the winner&#x27;s avatar, win count, and streak banner.</li>
+              <li>Tracks doubles, hat-tricks, and longer streaks. Win both titles on the same day and the bot awards a dedicated Combo sticker.</li>
+              <li>Browse group history and records in <code>/pidor_stats</code> and <code>/human_stats</code> by month, year, or all time.</li>
+            </ul>
+            <details class="module-admin-note">
+              <summary>Admin controls for this module</summary>
+              <p>Admins configure timezone, active-writer vs opt-in pool mode, stickers, and enabled games in <code>/day_settings</code>.</p>
+            </details>
+          </article>
+          <article class="module-card" id="challenges">
+            <div class="module-head">
+              <h3>🔥 Challenges</h3>
+            </div>
+            <p>Two lightweight social games add friendly pressure without spamming the chat. Every streak and crown stays strictly scoped to that group.</p>
+            <p class="module-try"><strong>Try it</strong> · Check who holds the crown with <code>/toxic</code>, or start a profanity-free streak with <code>/nofuck_challenge</code>.</p>
+            <ul class="plain-list">
+              <li>Reply with the Toxic trigger to pass the crown. Backfire, contagion on downvoting the current Toxic, and crown-drop odds are configurable.</li>
+              <li>The profanity-free challenge checks both new messages and edits against Russian morphology, transliteration, masks, and split words.</li>
+              <li>Hardcore mode catches edits to older messages too, and admins can undo a false reset within 48 hours via <code>/nofuck_pardon</code>.</li>
+            </ul>
+            <details class="module-admin-note">
+              <summary>Admin controls for this module</summary>
+              <p>Admins toggle hardcore checking with <code>/nofuck_hardcore</code> and pardon false hits with <code>/nofuck_pardon</code>.</p>
+            </details>
+          </article>
+          <article class="module-card" id="fun">
+            <div class="module-head">
+              <h3>😂 Jokes &amp; Memes</h3>
+            </div>
+            <p>When chat slows down, grab a fresh joke from anekdot.ru, an optional AI joke, or a community-rated GIF or sticker from your own group.</p>
+            <p class="module-try"><strong>Try it</strong> · Fetch a Russian joke with <code>/anek</code> (or <code>/anek best</code>), or pull a rated chat GIF with <code>/gif</code>.</p>
+            <ul class="plain-list">
+              <li><code>/anek</code> supports <code>fresh</code>, <code>best</code>, <code>old</code>, <code>month</code>, <code>year</code>, specific years like <code>2004</code>, and keyword search.</li>
+              <li><code>/ia</code> generates a joke on your topic when an OpenAI-compatible API key is configured. Everything else works with zero external AI keys.</li>
+              <li><code>/gif</code>, <code>/gfi</code>, <code>/sfi</code>, and <code>/sif</code> pull from the group&#x27;s own isolated GIF and sticker pool with <code>+</code> and <code>-</code> rating.</li>
+            </ul>
+            <details class="module-admin-note">
+              <summary>Admin controls for this module</summary>
+              <p>Admins can turn group GIF commands off or back on at any time with <code>/gif_off</code>.</p>
+            </details>
+          </article>
+          <article class="module-card" id="core">
+            <div class="module-head">
+              <h3>⚙️ Bot &amp; Privacy</h3>
+            </div>
+            <p>Built-in controls keep chats clean and data handling explicit. Phone numbers from contacts and exact GPS coordinates from shared locations are never written to the database.</p>
+            <p class="module-try"><strong>Try it</strong> · Open <code>/commands</code> for the interactive module hub, <code>/about</code> for the welcome card, or <code>/privacy</code> to inspect data rules.</p>
+            <ul class="plain-list">
+              <li>Any member can wipe all of their archived message texts in a chat with <code>/forget_me</code> while keeping aggregate counters intact.</li>
+              <li>Admins can switch a chat to stats-only mode, wipe archived texts, or enable auto-redaction when the bot leaves via <code>/privacy</code>.</li>
+              <li>Noisy bot replies (reputation notices, hints, idle menus) auto-delete after 45 seconds by default. Change or disable the timer per chat with <code>/cleanup</code>.</li>
+              <li>Per-chat, per-command, and per-user rate limits live in <code>/cooldown</code>, and release notes are available via <code>/changelog</code>.</li>
+            </ul>
+            <details class="module-admin-note">
+              <summary>Admin controls for this module</summary>
+              <p>Admins open all control panels from <code>/service</code>, configure <code>/cooldown</code>, <code>/cleanup</code>, <code>/privacy</code>, and toggle release announcements with <code>/changelog_post</code>.</p>
+            </details>
+          </article>
+        </div>
+        <details class="commands-drawer" id="all-commands">
+          <summary>Show complete reference (all 43 commands)</summary>
+          <div class="table-wrap" role="region" aria-labelledby="all-cmd-caption" tabindex="0">
+            <table>
+              <caption id="all-cmd-caption">Complete command reference grouped by module</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Command</th>
+                  <th scope="col">Module</th>
+                  <th scope="col">Who</th>
+                  <th scope="col">What it does</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr id="cmd-stat">
+                  <th scope="row">/stat</th>
+                  <td>Stats</td>
+                  <td>Everyone</td>
+                  <td>Group activity summary (messages, media counts, active authors).</td>
+                </tr>
+                <tr id="cmd-me">
+                  <th scope="row">/me</th>
+                  <td>Stats</td>
+                  <td>Everyone</td>
+                  <td>Your personal stats in this group, or across shared groups in DM.</td>
+                </tr>
+                <tr id="cmd-top">
+                  <th scope="row">/top</th>
+                  <td>Stats</td>
+                  <td>Everyone</td>
+                  <td>Top 20 frequent words in the group (or your lexicon in DM).</td>
+                </tr>
+                <tr id="cmd-rating">
+                  <th scope="row">/rating</th>
+                  <td>Reputation</td>
+                  <td>Everyone</td>
+                  <td>Group reputation leaderboard.</td>
+                </tr>
+                <tr id="cmd-rating_commands">
+                  <th scope="row">/rating_commands</th>
+                  <td>Reputation</td>
+                  <td>Everyone</td>
+                  <td>View or configure custom reputation words and emoji reactions.</td>
+                </tr>
+                <tr id="cmd-rating_switch">
+                  <th scope="row">/rating_switch</th>
+                  <td>Reputation</td>
+                  <td>Admin</td>
+                  <td>Toggle reputation reply notifications in the chat.</td>
+                </tr>
+                <tr id="cmd-q">
+                  <th scope="row">/q</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Everyone</td>
+                  <td>Render a quote WebP sticker, PNG (<code>/q p</code>), backdrop photo (<code>/q i</code>), or 9:16 Story (<code>/q s</code>).</td>
+                </tr>
+                <tr id="cmd-qs">
+                  <th scope="row">/qs</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Admin</td>
+                  <td>Save a sticker, photo, or quote into the group sticker pack.</td>
+                </tr>
+                <tr id="cmd-qd">
+                  <th scope="row">/qd</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Admin</td>
+                  <td>Remove a sticker from the group sticker pack.</td>
+                </tr>
+                <tr id="cmd-qpack">
+                  <th scope="row">/qpack</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Admin</td>
+                  <td>List, create, rename, switch, link, or import group sticker packs.</td>
+                </tr>
+                <tr id="cmd-qpos">
+                  <th scope="row">/qpos</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Admin</td>
+                  <td>Move a sticker to a specific position inside the pack.</td>
+                </tr>
+                <tr id="cmd-qtop">
+                  <th scope="row">/qtop</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Everyone</td>
+                  <td>Most-sent stickers and packs in the chat over 7 days, 30 days, or all time.</td>
+                </tr>
+                <tr id="cmd-qsettings">
+                  <th scope="row">/qsettings</th>
+                  <td>Quotes &amp; Stickers</td>
+                  <td>Admin</td>
+                  <td>Configure quote bubble style, backdrop, partial quote, reply, and media options.</td>
+                </tr>
+                <tr id="cmd-pidor">
+                  <th scope="row">/pidor</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>Run the daily Pidor of the Day roll (once per chat calendar day).</td>
+                </tr>
+                <tr id="cmd-human">
+                  <th scope="row">/human</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>Run the daily Human of the Day roll (once per chat calendar day).</td>
+                </tr>
+                <tr id="cmd-reg">
+                  <th scope="row">/reg</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>Join the chat&#x27;s daily games participant pool.</td>
+                </tr>
+                <tr id="cmd-unreg">
+                  <th scope="row">/unreg</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>Opt out permanently from the chat&#x27;s daily games pool.</td>
+                </tr>
+                <tr id="cmd-pidor_stats">
+                  <th scope="row">/pidor_stats</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>Leaderboard and records for <code>/pidor</code> (month, year, all time).</td>
+                </tr>
+                <tr id="cmd-human_stats">
+                  <th scope="row">/human_stats</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>Leaderboard and records for <code>/human</code> (month, year, all time).</td>
+                </tr>
+                <tr id="cmd-day_settings">
+                  <th scope="row">/day_settings</th>
+                  <td>Daily Games</td>
+                  <td>Everyone</td>
+                  <td>View or configure daily games timezone, pool mode, and stickers.</td>
+                </tr>
+                <tr id="cmd-toxic">
+                  <th scope="row">/toxic</th>
+                  <td>Challenges</td>
+                  <td>Everyone</td>
+                  <td>Show who holds the Toxic crown in the chat.</td>
+                </tr>
+                <tr id="cmd-nofuck_challenge">
+                  <th scope="row">/nofuck_challenge</th>
+                  <td>Challenges</td>
+                  <td>Everyone</td>
+                  <td>Start or check your profanity-free streak and group records.</td>
+                </tr>
+                <tr id="cmd-nofuck_hardcore">
+                  <th scope="row">/nofuck_hardcore</th>
+                  <td>Challenges</td>
+                  <td>Admin</td>
+                  <td>Toggle hardcore checking for edits of older messages.</td>
+                </tr>
+                <tr id="cmd-nofuck_pardon">
+                  <th scope="row">/nofuck_pardon</th>
+                  <td>Challenges</td>
+                  <td>Admin</td>
+                  <td>Undo a false profanity reset within 48 hours.</td>
+                </tr>
+                <tr id="cmd-anek">
+                  <th scope="row">/anek</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Everyone</td>
+                  <td>Fetch a Russian joke from anekdot.ru by category, year, or search.</td>
+                </tr>
+                <tr id="cmd-ia">
+                  <th scope="row">/ia</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Everyone</td>
+                  <td>Generate a joke with an optional OpenAI-compatible API.</td>
+                </tr>
+                <tr id="cmd-gif">
+                  <th scope="row">/gif</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Everyone</td>
+                  <td>Send an approved GIF from the chat&#x27;s rated pool.</td>
+                </tr>
+                <tr id="cmd-gfi">
+                  <th scope="row">/gfi</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Everyone</td>
+                  <td>Send an unrated chat GIF for <code>+</code>/<code>-</code> voting.</td>
+                </tr>
+                <tr id="cmd-gif_off">
+                  <th scope="row">/gif_off</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Admin</td>
+                  <td>Disable or re-enable GIF commands in the group.</td>
+                </tr>
+                <tr id="cmd-sfi">
+                  <th scope="row">/sfi</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Everyone</td>
+                  <td>Send an unrated sticker from the chat pool.</td>
+                </tr>
+                <tr id="cmd-sif">
+                  <th scope="row">/sif</th>
+                  <td>Jokes &amp; Memes</td>
+                  <td>Everyone</td>
+                  <td>Send a frequently used sticker from the chat pool.</td>
+                </tr>
+                <tr id="cmd-start">
+                  <th scope="row">/start</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Show the welcome card in a group or quick guide in DM.</td>
+                </tr>
+                <tr id="cmd-help">
+                  <th scope="row">/help</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Open the interactive module menu (alias for <code>/commands</code>).</td>
+                </tr>
+                <tr id="cmd-commands">
+                  <th scope="row">/commands</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Open the interactive module hub or jump directly to a module (<code>/commands quotes</code>).</td>
+                </tr>
+                <tr id="cmd-service">
+                  <th scope="row">/service</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Admin</td>
+                  <td>Open the compact admin control hub.</td>
+                </tr>
+                <tr id="cmd-changelog">
+                  <th scope="row">/changelog</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Show recent release notes inside Telegram.</td>
+                </tr>
+                <tr id="cmd-changelog_post">
+                  <th scope="row">/changelog_post</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Admin</td>
+                  <td>Enable or disable automatic release posts in the chat.</td>
+                </tr>
+                <tr id="cmd-changelog_status">
+                  <th scope="row">/changelog_status</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Check whether release announcements are enabled for this chat.</td>
+                </tr>
+                <tr id="cmd-cooldown">
+                  <th scope="row">/cooldown</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Inspect or configure per-chat, per-command, and per-user rate limits.</td>
+                </tr>
+                <tr id="cmd-privacy">
+                  <th scope="row">/privacy</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Inspect or change text archiving, stats-only mode, and wipe-on-leave.</td>
+                </tr>
+                <tr id="cmd-forget_me">
+                  <th scope="row">/forget_me</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Immediately erase all of your archived message texts in the current chat.</td>
+                </tr>
+                <tr id="cmd-about">
+                  <th scope="row">/about</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Replay the current release overview card with module buttons.</td>
+                </tr>
+                <tr id="cmd-cleanup">
+                  <th scope="row">/cleanup</th>
+                  <td>Bot &amp; Privacy</td>
+                  <td>Everyone</td>
+                  <td>Inspect or configure the auto-delete timer for noisy bot replies.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
       </div>
     </section>
 
     <section class="section" id="self-host">
       <div class="wrap">
-        <h2>Self-hosting and boundaries</h2>
-        <p class="section-intro">Run the public bot in two clicks, or deploy your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.</p>
+        <h2>Self-hosting and technical stack</h2>
+        <p class="section-intro">You don&#x27;t have to rely on the public instance. Run your own copy on any Linux VPS with Docker Compose and PostgreSQL 18 or 19.</p>
+        <div class="cards-grid">
+          <article class="card">
+            <h3>Single Rust binary</h3>
+            <p>Static musl binary in a ~40 MB distroless Debian 13 image. Runs as non-root UID 10001 with a read-only root filesystem.</p>
+          </article>
+          <article class="card">
+            <h3>PostgreSQL 19 core</h3>
+            <p>Atomic advisory-locked daily draws, idempotent ingest, durable restart-safe cleanup queue, and streaming <code>pg_dump</code> backups.</p>
+          </article>
+          <article class="card">
+            <h3>Observable in production</h3>
+            <p>Structured JSON logs without secrets, Prometheus <code>/metrics</code>, <code>/livez</code> and <code>/readyz</code> probes, and optional OTLP/HTTP traces.</p>
+          </article>
+          <article class="card">
+            <h3>Verified supply chain</h3>
+            <p>Multi-arch amd64 and arm64 GHCR images gated by Trivy, CycloneDX SBOM artifacts, and SLSA build provenance attestations.</p>
+          </article>
+        </div>
         <div class="code-card">
           <div class="code-head">
             <span id="compose-caption">Docker Compose quick start</span>
-            <button type="button" class="copy-btn" data-copy-target="compose-code" data-label-default="Copy" data-label-copied="Copied">Copy</button>
+            <button type="button" class="copy-btn" data-copy-target="compose-code" data-label-default="Copy" data-label-copied="Copied" data-label-error="Copy failed">Copy</button>
           </div>
           <pre role="region" aria-labelledby="compose-caption" tabindex="0"><code id="compose-code">git clone https://github.com/websanya/slovobot-pro.git
 cd slovobot-pro
 cp .env.example .env
-# Fill in POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env
+# Set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env
 docker compose up -d --build</code></pre>
         </div>
         <div class="two-col">
           <div class="note-box">
-            <h3>What it needs to run</h3>
+            <h3>Requirements</h3>
             <ul class="plain-list">
-            <li>PostgreSQL 18 or newer (the default stack pins PostgreSQL 19 Alpine).</li>
-            <li>Group Privacy disabled in BotFather (or admin rights in the group) so Telegram delivers regular messages for /stat and multi-message /q N.</li>
-            <li>Optional OpenAI-compatible API key only if you want /ia enabled; everything else works without external AI keys.</li>
-            <li>Multi-arch signed GHCR images (amd64 and arm64) with Trivy gates, CycloneDX SBOM, and SLSA build provenance.</li>
+            <li>PostgreSQL 18 or newer (the default Compose stack pins PostgreSQL 19 Alpine).</li>
+            <li>Group Privacy disabled in BotFather (or admin rights in the group) so Telegram delivers ordinary messages for <code>/stat</code> and <code>/q N</code>.</li>
+            <li>Optional OpenAI-compatible API key only if you want <code>/ia</code>. Every other module works offline from external AI providers.</li>
             </ul>
           </div>
           <div class="note-box">
-            <h3>Honest limits and non-goals</h3>
+            <h3>Honest boundaries</h3>
             <ul class="plain-list">
-            <li>No web admin dashboard or multi-tenant SaaS billing. Configuration lives in config.toml, environment variables, and Telegram admin commands.</li>
-            <li>No cross-chat user tracking. Daily pools, profanity streaks, media pools, and privacy rules stay strictly scoped to each chat.</li>
-            <li>Media files are not bulk-mirrored to disk; the archive keeps Telegram file IDs and metadata while quote rendering fetches assets on demand.</li>
-            <li>Built and copy-tuned primarily for Russian-speaking Telegram groups (UI messages and profanity morphology are in Russian).</li>
+            <li>No web dashboard or paid tiers. Configuration lives in <code>config.toml</code>, env vars, and Telegram admin commands.</li>
+            <li>No cross-chat tracking. Pools, streaks, auto-cleanup timers, and privacy settings stay scoped per chat.</li>
+            <li>Media files aren&#x27;t bulk-copied to disk. The archive keeps Telegram file IDs and fetches assets on demand for quotes.</li>
             </ul>
           </div>
         </div>
@@ -288,17 +628,17 @@ docker compose up -d --build</code></pre>
 
     <section class="section" id="support">
       <div class="wrap">
-        <h2>Open source and supporting the author</h2>
+        <h2>Open source and contributing</h2>
         <div class="two-col">
           <div class="note-box">
             <h3>Contribute on GitHub</h3>
-            <p>Found a bug, a false positive in the profanity rules, or an idea for a new command? Open an issue or send a pull request in the repository. Stars also help other chat admins discover the project.</p>
+            <p>Spotted a bug, a false positive in the profanity rules, or have an idea for a new command? Open an issue or send a pull request. Stars also help other group admins find the bot.</p>
             <p><a class="btn btn-secondary" href="https://github.com/websanya/slovobot-pro">Open repository</a></p>
           </div>
           <div class="note-box">
-            <h3>Support development</h3>
-            <p>I am Alexander Goncharov (websanya). I write and maintain Slovobot in my own time, and every feature stays free under MIT.</p>
-            <p>Boosty and Patreon pages for voluntary support (helping cover server bills and evening coding time, with zero feature paywalls) are being set up and will appear here and in GitHub Sponsors once live.</p>
+            <h3>Maintained by websanya</h3>
+            <p>I&#x27;m Alexander Goncharov (websanya). I build and maintain Slovobot in my own time under the MIT license.</p>
+            <p>Every module stays free and open. Check the changelog on GitHub or open <code>/changelog</code> inside Telegram to follow releases.</p>
           </div>
         </div>
       </div>
@@ -309,24 +649,24 @@ docker compose up -d --build</code></pre>
         <h2>Frequently asked questions</h2>
         <div class="faq-list">
         <details name="faq">
-          <summary>Why does the bot ask for administrator rights in a group?</summary>
-          <p>Telegram restricts regular bots from receiving ordinary group messages unless Group Privacy is disabled or the bot is an admin. Admin status is also required for native message reaction updates and auto-deleting short cooldown notices.</p>
+          <summary>Why does the bot ask for admin rights when added?</summary>
+          <p>Telegram hides ordinary group messages from regular bots unless Group Privacy is off or the bot is an admin. Admin status also enables reaction tracking and automatic cleanup of noisy bot replies.</p>
         </details>
         <details name="faq">
-          <summary>Can a chat member delete their stored messages?</summary>
-          <p>Yes. Running /forget_me inside a group immediately redacts all archived message texts for that member in that chat while keeping aggregate message counters intact. Admins can also switch the entire group to stats-only mode via /privacy.</p>
+          <summary>Does the bot spam the chat with reputation and menu messages?</summary>
+          <p>No. Noisy replies like reputation confirmations, hints, cooldown notices, and idle menus auto-delete after 45 seconds by default. Admins can tune or disable the timer with <code>/cleanup</code>.</p>
         </details>
         <details name="faq">
-          <summary>Is Slovobot really free, or are some commands paid?</summary>
-          <p>Every command is free, and the entire codebase is open source under the MIT license. Future Boosty or Patreon support tiers will never lock bot features behind a subscription.</p>
+          <summary>Can a member erase their own archived messages?</summary>
+          <p>Yes. Running <code>/forget_me</code> inside a group immediately wipes that member&#x27;s archived message texts in that chat while keeping overall counters intact. Admins can also enable stats-only mode in <code>/privacy</code>.</p>
         </details>
         <details name="faq">
-          <summary>How do the daily /pidor and /human games avoid spam and spoilers?</summary>
-          <p>Each game rolls at most once per local calendar day in the chat&#x27;s configured timezone. Repeat calls on the same day reply quietly without pinging the winner, stats hide unrevealed rolls mid-suspense, and an explicit /unreg opt-out is never overwritten.</p>
+          <summary>How do <code>/pidor</code> and <code>/human</code> avoid spam and spoilers?</summary>
+          <p>Each game rolls at most once per calendar day in the group&#x27;s timezone. Repeat calls on the same day reply quietly without pinging, stats hide unrevealed rolls, and <code>/unreg</code> opt-outs stick.</p>
         </details>
         <details name="faq">
-          <summary>Can I self-host Slovobot on my own server?</summary>
-          <p>Yes. Clone the repository, set POSTGRES_PASSWORD and TELOXIDE_TOKEN in .env, and run docker compose up -d. Prebuilt amd64 and arm64 images are also published on GHCR for every SemVer tag.</p>
+          <summary>Can I run Slovobot on my own server?</summary>
+          <p>Yes. Clone the repo, set <code>POSTGRES_PASSWORD</code> and <code>TELOXIDE_TOKEN</code> in <code>.env</code>, and run <code>docker compose up -d</code>. Multi-arch GHCR images are published on every tagged release.</p>
         </details>
         </div>
       </div>
@@ -335,10 +675,11 @@ docker compose up -d --build</code></pre>
 
   <footer class="footer">
     <div class="wrap footer-grid">
-      <p>MIT License · Made by Alexander Goncharov (websanya) · v1.4.1</p>
+      <p>MIT License · Alexander Goncharov (websanya) · v1.4.1</p>
       <ul class="footer-links">
           <li><a href="https://github.com/websanya/slovobot-pro">GitHub</a></li>
           <li><a href="https://github.com/websanya/slovobot-pro/releases">Releases</a></li>
+          <li><a href="privacy-policy/">Privacy</a></li>
           <li><a href="https://websanya.github.io/">OSS Hub</a></li>
           <li><a href="https://websanya.ru/">websanya.ru</a></li>
           <li><a href="llms.txt">llms.txt</a></li>
@@ -347,7 +688,7 @@ docker compose up -d --build</code></pre>
     </div>
   </footer>
 
-  <dialog class="lightbox" id="sticker-lightbox" aria-labelledby="lightbox-caption">
+  <dialog class="lightbox" id="sticker-lightbox" closedby="any" aria-labelledby="lightbox-caption">
     <div class="lightbox-head">
       <p class="lightbox-caption" id="lightbox-caption"></p>
       <button type="button" class="lightbox-close" id="lightbox-close">Close</button>

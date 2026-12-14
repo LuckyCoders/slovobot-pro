@@ -1,0 +1,61 @@
+name: Site Checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  site-checks:
+    name: Static Landing, Python & HTML/CSS Gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify generated site parity, modules, assets, JSON-LD, XML & CSP hygiene
+        run: python3 scripts/build-site.py --check
+
+      - name: Check JS syntax & forbid unsafe DOM sinks
+        run: |
+          node --check site/app.js
+          node --check site/theme-init.js
+          if grep -rnE '(innerHTML|outerHTML|insertAdjacentHTML|document\.write\(|setHTMLUnsafe|\beval\(|new Function\()' site/; then
+            echo "::error::Forbidden DOM sink or dynamic eval found in site/"
+            exit 1
+          fi
+
+      - name: Validate landing HTML5 & CSS with Nu HTML Checker (vnu)
+        run: |
+          IMAGE="ghcr.io/validator/validator@sha256:2dd4135ca29ec0ebf40d8cc34041214f43a516396384283ea92c98e67a3cd5e2"
+          docker run --rm -v "${GITHUB_WORKSPACE}/site:/site:ro" "$IMAGE" \
+            java -jar /vnu.jar --errors-only --skip-non-html /site
+          docker run --rm -v "${GITHUB_WORKSPACE}/site:/site:ro" "$IMAGE" \
+            java -jar /vnu.jar --errors-only --skip-non-css /site
+
+      - name: Lint Python site & diagram scripts (Ruff check)
+        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
+        with:
+          args: check
+          src: scripts/ docs/diagrams/build_diagrams.py
+
+      - name: Check Python formatting (Ruff format)
+        uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
+        with:
+          args: format --check
+          src: scripts/ docs/diagrams/build_diagrams.py
+
+      - name: Verify offline internal links & fragments (lychee)
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: >-
+            --offline --include-fragments --no-progress
+            --root-dir "${{ github.workspace }}/site"
+            --remap "https://websanya.github.io/slovobot-pro/ file://${{ github.workspace }}/site/"
+            --remap "^/slovobot-pro/ file://${{ github.workspace }}/site/"
+            site/index.html site/ru/index.html
+            site/privacy-policy/index.html site/ru/privacy-policy/index.html
+            site/404.html site/index.md site/ru/index.md
+          fail: true

@@ -2,6 +2,7 @@ pub mod commands;
 pub mod cooldowns;
 mod gif_cleanup;
 pub mod handlers;
+pub mod modules;
 pub mod outbound;
 pub mod quote_handler;
 pub mod releases;
@@ -78,6 +79,9 @@ pub struct AppState {
     pub active_nofuck: Arc<DashSet<(i64, i64)>>,
     pub daily_rolls_in_progress: Arc<DashSet<(i64, &'static str)>>,
     pub daily_suspense_delay: Duration,
+    pub help_debounce: SyncCache<(i64, i32), Instant>,
+    pub active_help_hubs: Arc<DashMap<i64, i32>>,
+    pub auto_cleanup_secs: SyncCache<i64, u64>,
     pub daystats_debounce: SyncCache<(i64, i32, &'static str), Instant>,
     pub pending_bot_memberships: Arc<DashMap<i64, handlers::PendingBotMembership>>,
     pub known_chats: SyncCache<i64, ChatMeta>,

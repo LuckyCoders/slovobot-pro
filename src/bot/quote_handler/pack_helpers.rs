@@ -11,13 +11,11 @@ use crate::db::archive;
 use crate::db::quotes::{QuoteSettings, StickerPackRow};
 use crate::error::AppResult;
 use crate::features::text::escape_html;
-use crate::observability::Metrics;
 use crate::render::assets::decode_rgba_bounded_async;
 use crate::render::{QuoteBubbleStyle, QuoteOutputFormat, QuoteRenderJob};
 
 use super::packs::MAX_REGULAR_STICKERS_PER_PACK;
 use super::render::{HydrateOptions, collect_twemoji_texts, hydrate_bubbles, message_to_archived};
-use super::send_html_with_kb;
 
 const MAX_STICKER_EMOJIS: usize = 20;
 pub(super) const MAX_PACK_TITLE_CHARS: usize = 64;
@@ -160,7 +158,7 @@ pub(super) async fn prepare_sticker_source(
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn send_pack_full_prompt(
     bot: &AppBot,
-    metrics: &Metrics,
+    state: &AppState,
     chat_id: ChatId,
     thread_id: Option<ThreadId>,
     reply_to: Option<teloxide::types::MessageId>,
@@ -184,13 +182,16 @@ pub(super) async fn send_pack_full_prompt(
         format!("➕ Создать стикерпак #{next_idx}"),
         format!("qpack:new:{token}"),
     )]]);
-    send_html_with_kb(bot, metrics, chat_id, thread_id, reply_to, &html, kb).await
+    state
+        .outbound
+        .enqueue_ephemeral_markup_html(bot, state, chat_id, thread_id, reply_to, html, kb);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn send_deleted_pack_prompt(
     bot: &AppBot,
-    metrics: &Metrics,
+    state: &AppState,
     chat_id: ChatId,
     thread_id: Option<ThreadId>,
     reply_to: Option<teloxide::types::MessageId>,
@@ -208,13 +209,16 @@ pub(super) async fn send_deleted_pack_prompt(
         format!("➕ Создать стикерпак #{next_idx}"),
         format!("qpack:new:{token}"),
     )]]);
-    send_html_with_kb(bot, metrics, chat_id, thread_id, reply_to, &html, kb).await
+    state
+        .outbound
+        .enqueue_ephemeral_markup_html(bot, state, chat_id, thread_id, reply_to, html, kb);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn send_owner_unreachable_prompt(
     bot: &AppBot,
-    metrics: &Metrics,
+    state: &AppState,
     chat_id: ChatId,
     thread_id: Option<ThreadId>,
     reply_to: Option<teloxide::types::MessageId>,
@@ -233,7 +237,10 @@ pub(super) async fn send_owner_unreachable_prompt(
         format!("➕ Создать стикерпак #{next_idx}"),
         format!("qpack:new:{token}"),
     )]]);
-    send_html_with_kb(bot, metrics, chat_id, thread_id, reply_to, &html, kb).await
+    state
+        .outbound
+        .enqueue_ephemeral_markup_html(bot, state, chat_id, thread_id, reply_to, html, kb);
+    Ok(())
 }
 
 pub(super) fn is_stickerset_full(err_text: &str) -> bool {
@@ -341,7 +348,7 @@ pub(super) fn build_default_pack_title(
         clean_chat.as_str()
     };
 
-    let long_suffix = format!(" — цитаты #{pack_index} (@{bot_username})");
+    let long_suffix = format!(" · цитаты #{pack_index} (@{bot_username})");
     let suffix = if long_suffix.chars().count() <= MAX_PACK_TITLE_CHARS - 8 {
         long_suffix
     } else {

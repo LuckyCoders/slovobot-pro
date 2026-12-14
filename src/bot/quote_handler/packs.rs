@@ -28,8 +28,8 @@ use super::pack_import::{
     PackImportError, PendingPackImport, format_import_success_html, import_external_pack_locked,
     store_pending_import,
 };
+use super::send_html_returning;
 use super::settings::cycle_pack_emoji;
-use super::{send_html_returning, send_html_with_kb};
 
 /// Short-lived encoded sticker payload awaiting explicit admin confirmation to create pack #N+1.
 #[derive(Clone)]
@@ -77,9 +77,9 @@ pub async fn handle_quote_pack_command(
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        send_html(
+        crate::bot::telegram::send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -122,16 +122,15 @@ pub async fn handle_quote_pack_command(
             )
             .await?;
             let (html, kb) = render_qpack_list_ui(chat_id.0, &packs, &settings.sticker_emoji);
-            send_html_with_kb(
+            state.outbound.enqueue_ephemeral_markup_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
-                &html,
+                html,
                 kb,
-            )
-            .await?;
+            );
         }
         "rename" | "title" => {
             let (explicit_index, raw_title) = parse_rename_args(rest);
@@ -490,16 +489,15 @@ pub async fn handle_quote_pack_command(
                          Откройте ЛС с @{}, нажмите /start и подтвердите создание кнопкой ниже.",
                         escape_html(&state.bot_username),
                     );
-                    send_html_with_kb(
+                    state.outbound.enqueue_ephemeral_markup_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
-                        &html,
+                        html,
                         kb,
-                    )
-                    .await?;
+                    );
                 }
                 Err(PackCreateError::NeedsPrivateStart) => {
                     drop(_pack_guard);
@@ -695,16 +693,15 @@ pub async fn handle_quote_pack_command(
                                     format!("qpack:import:{token}"),
                                 ),
                             ]]);
-                            send_html_with_kb(
+                            state.outbound.enqueue_ephemeral_markup_html(
                                 bot,
-                                &state.metrics,
+                                state,
                                 chat_id,
                                 thread_id,
                                 Some(msg.id),
-                                &html,
+                                html,
                                 kb,
-                            )
-                            .await?;
+                            );
                         } else {
                             send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), &html)
                                 .await?;
@@ -773,16 +770,15 @@ pub async fn handle_quote_pack_command(
                     format!("📥 Импортировать {import_cnt} стик. в пак чата"),
                     format!("qpack:import:{token}"),
                 )]]);
-                send_html_with_kb(
+                state.outbound.enqueue_ephemeral_markup_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
-                    &html,
+                    html,
                     kb,
-                )
-                .await?;
+                );
             }
         }
         "import" | "clone" => {
@@ -1526,7 +1522,7 @@ fn render_qpack_list_ui(
         };
         let marker = if p.is_active { "✅" } else { "▫️" };
         text.push_str(&format!(
-            "{marker} <b>#{}</b> <a href=\"https://t.me/addstickers/{}\">{}</a> — {}/{MAX_REGULAR_STICKERS_PER_PACK}{status_badge}\n",
+            "{marker} <b>#{}</b> <a href=\"https://t.me/addstickers/{}\">{}</a> · {}/{MAX_REGULAR_STICKERS_PER_PACK}{status_badge}\n",
             p.pack_index,
             escape_html(&p.pack_name),
             escape_html(&p.pack_title),

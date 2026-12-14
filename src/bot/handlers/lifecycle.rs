@@ -6,7 +6,7 @@ use teloxide::types::{ChatMemberKind, ChatMemberUpdated};
 use tracing::{Instrument, info, warn};
 
 use crate::bot::telegram::{chat_type_str, is_forum_chat, is_group_chat};
-use crate::bot::{AppBot, AppState};
+use crate::bot::{AppBot, AppState, modules};
 use crate::db::archive;
 use crate::db::nofuck;
 use crate::error::AppResult;
@@ -129,7 +129,7 @@ async fn process_my_chat_member(
         return Ok(());
     }
     let (old_status, _) = classify_bot_membership(&update.old_chat_member.kind);
-    let (new_status, _) = classify_bot_membership(&update.new_chat_member.kind);
+    let (new_status, new_bot_is_admin) = classify_bot_membership(&update.new_chat_member.kind);
     let inactive = is_inactive_bot_status(new_status);
     // Introduce the bot only when it genuinely joins a group (was absent, now present),
     // never on promotion/demotion of an already active bot.
@@ -153,14 +153,31 @@ async fn process_my_chat_member(
         match retry_bot_membership_with_lock(&state, chat_id, Some(seq)).await {
             Ok(()) => {
                 if let Some(welcome_chat) = welcome_target {
-                    state.outbound.enqueue_html(
-                        &bot,
-                        &state,
-                        welcome_chat,
-                        None,
-                        None,
-                        state.cfg.messages.group_welcome.as_str(),
-                    );
+                    if state.cfg.messages.uses_default_group_welcome() {
+                        let (text, markup) = modules::render_group_welcome(
+                            welcome_chat.0,
+                            new_bot_is_admin,
+                            env!("CARGO_PKG_VERSION"),
+                        );
+                        state.outbound.enqueue_markup_html(
+                            &bot,
+                            &state,
+                            welcome_chat,
+                            None,
+                            None,
+                            text,
+                            markup,
+                        );
+                    } else {
+                        state.outbound.enqueue_html(
+                            &bot,
+                            &state,
+                            welcome_chat,
+                            None,
+                            None,
+                            state.cfg.messages.group_welcome.as_str(),
+                        );
+                    }
                 }
                 return Ok(());
             }

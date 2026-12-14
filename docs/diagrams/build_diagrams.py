@@ -44,7 +44,14 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
 
     # Zones
     p.zone(30, 115, 240, 515, "Telegram", role="zone")
-    p.zone(340, 115, 600, 515, "Контейнер bot (Distroless 13, read_only, UID 10001)", role="zone")
+    p.zone(
+        340,
+        115,
+        600,
+        515,
+        "Контейнер bot (Distroless 13, read_only, UID 10001)",
+        role="zone",
+    )
     p.zone(985, 115, 305, 295, "Сеть internal (без интернета)", role="zone")
     p.zone(985, 430, 305, 200, "Внешние API (сеть egress)", role="zone")
 
@@ -55,7 +62,11 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         200,
         118,
         "Группы и форумы",
-        ["Сообщения, ответы, медиа", "Команды /stat, /q, /rating", "Поддержка тем Forum"],
+        [
+            "Сообщения, ответы, медиа",
+            "Команды /stat, /q, /rating",
+            "Поддержка тем Forum",
+        ],
         role="purple",
         title_size=15,
         body_size=12,
@@ -78,7 +89,12 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         454,
         200,
         122,
-        ["Telegram Bot API", "TLS 1.3 (aws-lc-rs), HTTP/2", "Опц. HTTP/SOCKS5 прокси", "Throttle<Bot> (teloxide 0.17)"],
+        [
+            "Telegram Bot API",
+            "TLS 1.3 (aws-lc-rs), HTTP/2",
+            "Опц. HTTP/SOCKS5 прокси",
+            "Throttle<Bot> (teloxide 0.17)",
+        ],
         role="purple",
         font_size=12,
         padding=10,
@@ -101,7 +117,12 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         280,
         215,
         104,
-        ["Архив и аналитика", "1-RTT multi-CTE (идемпотентно)", "Кэш moka + активный nofuck,", "TaskTracker для тяжелых задач"],
+        [
+            "Архив и аналитика",
+            "1-RTT multi-CTE (идемпотентно)",
+            "Кэш moka + активный nofuck,",
+            "TaskTracker для тяжелых задач",
+        ],
         role="blue",
         font_size=12,
         padding=10,
@@ -111,7 +132,14 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         476,
         215,
         124,
-        ["Мониторинг и остановка", "127.0.0.1:9095", "/livez, /readyz, /metrics", "OTLP/HTTP → Alloy → Tempo", "Сбор цитаты в ЛС до 6с", "SIGTERM завершает задачи"],
+        [
+            "Мониторинг и остановка",
+            "127.0.0.1:9095",
+            "/livez, /readyz, /metrics",
+            "OTLP/HTTP → Alloy → Tempo",
+            "Сбор цитаты в ЛС до 6с",
+            "SIGTERM завершает задачи",
+        ],
         role="slate",
         font_size=12,
         padding=10,
@@ -133,7 +161,11 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         262,
         295,
         86,
-        ["Репутация и токсик", "Ответы +/-, -10..10, слова,", "эмодзи, корона, заражение"],
+        [
+            "Репутация и токсик",
+            "Ответы +/-, -10..10, слова,",
+            "эмодзи, корона, заражение",
+        ],
         role="blue",
         font_size=13,
         padding=10,
@@ -143,7 +175,12 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         364,
         295,
         120,
-        ["Нативный рендер QuotLy", "Пул FontSystem + SwashCache", "tiny-skia + SIMD resize + webp", "10 TTF (4,1 МБ), Semaphore"],
+        [
+            "Нативный рендер QuotLy",
+            "Пул FontSystem + SwashCache",
+            "tiny-skia + SIMD resize + webp",
+            "10 TTF (4,1 МБ), Semaphore",
+        ],
         role="blue",
         font_size=12,
         padding=10,
@@ -153,7 +190,11 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         502,
         295,
         98,
-        ["Анекдоты и пул медиа", "/anek [fresh|best|old|2004|тема]", "/ia (LLM), /gif, /gfi, /sfi, /sif"],
+        [
+            "Анекдоты и пул медиа",
+            "/anek [fresh|best|old|2004|тема]",
+            "/ia (LLM), /gif, /gfi, /sfi, /sif",
+        ],
         role="blue",
         font_size=13,
         padding=10,
@@ -165,7 +206,12 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         160,
         265,
         126,
-        ["PostgreSQL 19 (read_only)", "io_method=worker, zstd WAL,", "бессрочный архив, рейтинг,", "токсик, пул медиа, кэш"],
+        [
+            "PostgreSQL 19 (read_only)",
+            "io_method=worker, zstd WAL,",
+            "бессрочный архив, рейтинг,",
+            "токсик, пул медиа, кэш",
+        ],
         role="teal",
         shape="cylinder",
         font_size=13,
@@ -176,7 +222,11 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         306,
         265,
         86,
-        ["Кэш (RAM <= 24 МБ + том)", "Аватары (24ч), Twemoji,", "Custom Emoji, GC раз в 24ч"],
+        [
+            "Кэш (RAM <= 24 МБ + том)",
+            "Аватары (24ч), Twemoji,",
+            "Custom Emoji, GC раз в 24ч",
+        ],
         role="teal",
         font_size=13,
         padding=10,
@@ -224,19 +274,63 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         entry_port=(0.0, 0.5),
         points=[(305, 509), (305, 206)],
     )
-    p.edge_label(["Апдейты", "и ответы"], 305, 360, side="center", color="#6D28D9", font_size=11, italic=False)
+    p.edge_label(
+        ["Апдейты", "и ответы"],
+        305,
+        360,
+        side="center",
+        color="#6D28D9",
+        font_size=11,
+        italic=False,
+    )
 
     # Bot internal flow
     p.edge(dispatcher, ingest, kind="blue", exit_port=(0.5, 1.0), entry_port=(0.5, 0.0))
 
     # Non-crossing fan-out from ingest to 4 modules (corridors x=592, 606)
-    p.edge(ingest, mod_stats, kind="blue", exit_port=(1.0, 0.2), entry_port=(0.0, 0.5), points=[(592, 301), (592, 203)])
-    p.edge(ingest, mod_social, kind="blue", exit_port=(1.0, 0.4), entry_port=(0.0, 0.5), points=[(606, 322), (606, 305)])
-    p.edge(ingest, mod_quote, kind="blue", exit_port=(1.0, 0.65), entry_port=(0.0, 0.5), points=[(606, 348), (606, 424)])
-    p.edge(ingest, mod_fun, kind="blue", exit_port=(1.0, 0.85), entry_port=(0.0, 0.5), points=[(592, 368), (592, 551)])
+    p.edge(
+        ingest,
+        mod_stats,
+        kind="blue",
+        exit_port=(1.0, 0.2),
+        entry_port=(0.0, 0.5),
+        points=[(592, 301), (592, 203)],
+    )
+    p.edge(
+        ingest,
+        mod_social,
+        kind="blue",
+        exit_port=(1.0, 0.4),
+        entry_port=(0.0, 0.5),
+        points=[(606, 322), (606, 305)],
+    )
+    p.edge(
+        ingest,
+        mod_quote,
+        kind="blue",
+        exit_port=(1.0, 0.65),
+        entry_port=(0.0, 0.5),
+        points=[(606, 348), (606, 424)],
+    )
+    p.edge(
+        ingest,
+        mod_fun,
+        kind="blue",
+        exit_port=(1.0, 0.85),
+        entry_port=(0.0, 0.5),
+        points=[(592, 368), (592, 551)],
+    )
 
     # Non-crossing storage & external edges (monotonic top-to-bottom order!)
-    p.edge(mod_stats, pg, kind="teal", start="block", end="block", exit_port=(1.0, 0.5), entry_port=(0.0, 0.34))
+    p.edge(
+        mod_stats,
+        pg,
+        kind="teal",
+        start="block",
+        end="block",
+        exit_port=(1.0, 0.5),
+        entry_port=(0.0, 0.34),
+    )
     p.edge(
         mod_social,
         pg,
@@ -275,7 +369,14 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         entry_port=(0.0, 0.72),
         points=[(962, 527), (962, 514)],
     )
-    p.edge(mod_fun, ext_llm, kind="amber", dashed=True, exit_port=(1.0, 0.8), entry_port=(0.0, 0.5))
+    p.edge(
+        mod_fun,
+        ext_llm,
+        kind="amber",
+        dashed=True,
+        exit_port=(1.0, 0.8),
+        entry_port=(0.0, 0.5),
+    )
 
     # Healthcheck probe obs -> pg along outer bottom/right perimeter (zero crossings)
     p.edge(
@@ -286,7 +387,15 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         entry_port=(1.0, 0.5),
         points=[(467, 650), (1304, 650), (1304, 223)],
     )
-    p.edge_label(["SELECT 1 для /readyz и /healthz"], 860, 650, side="above", color="#475569", font_size=12, italic=False)
+    p.edge_label(
+        ["SELECT 1 для /readyz и /healthz"],
+        860,
+        650,
+        side="above",
+        color="#475569",
+        font_size=12,
+        italic=False,
+    )
 
     # Legend
     p.legend(
@@ -294,10 +403,19 @@ def build_page_architecture(presets_file: Path | None) -> DiagramPage:
         676,
         1260,
         [
-            ("purple", "Двусторонний обмен с Telegram Bot API (long polling, ответы, стикеры, PNG)"),
+            (
+                "purple",
+                "Двусторонний обмен с Telegram Bot API (long polling, ответы, стикеры, PNG)",
+            ),
             ("blue", "Внутренний конвейер обработки сообщений и доменные модули Rust"),
-            ("teal", "Чтение и запись в PostgreSQL 19 и дисковый кэш (только внутренняя сеть)"),
-            ("amber", "Исходящие вызовы к внешним сервисам (Twemoji CDN, anekdot.ru, LLM /ia)"),
+            (
+                "teal",
+                "Чтение и запись в PostgreSQL 19 и дисковый кэш (только внутренняя сеть)",
+            ),
+            (
+                "amber",
+                "Исходящие вызовы к внешним сервисам (Twemoji CDN, anekdot.ru, LLM /ia)",
+            ),
         ],
         title="Обозначения потоков",
     )
@@ -319,14 +437,24 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
     )
 
     # Left half: Reputation
-    p.zone(30, 115, 600, 560, "Репутация (ответ или реакция на чужое сообщение)", role="zone")
+    p.zone(
+        30,
+        115,
+        600,
+        560,
+        "Репутация (ответ или реакция на чужое сообщение)",
+        role="zone",
+    )
 
     rep_in = p.box(
         60,
         155,
         540,
         74,
-        ["Ответ или реакция в группе (не боту, не себе)", "Триггер: + / -, N/10 (-10/10..10/10), слово или эмодзи (/rating_commands)"],
+        [
+            "Ответ или реакция в группе (не боту, не себе)",
+            "Триггер: + / -, N/10 (-10/10..10/10), слово или эмодзи (/rating_commands)",
+        ],
         role="purple",
         font_size=13,
         padding=10,
@@ -336,7 +464,11 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         255,
         540,
         76,
-        ["Проверка кулдауна (транзакция FOR UPDATE)", "Формула: 15 * |delta| сек (линейно)", "+/-1: 15с | +/-3: 45с | +/-5: 1м 15с | +/-10: 2м 30с"],
+        [
+            "Проверка кулдауна (транзакция FOR UPDATE)",
+            "Формула: 15 * |delta| сек (линейно)",
+            "+/-1: 15с | +/-3: 45с | +/-5: 1м 15с | +/-10: 2м 30с",
+        ],
         role="blue",
         font_size=13,
         padding=10,
@@ -347,7 +479,11 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         255,
         138,
         "Повышение (delta > 0)",
-        ["Цель получает +delta", "При delta >= 2 списывается у вас", "Пишется запись в rep_ledger"],
+        [
+            "Цель получает +delta",
+            "При delta >= 2 списывается у вас",
+            "Пишется запись в rep_ledger",
+        ],
         role="teal",
         title_size=15,
         body_size=13,
@@ -359,7 +495,11 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         255,
         138,
         "Понижение (delta < 0)",
-        ["Цель теряет |delta| (пол >= 0)", "При |delta| >= 2 списывается у вас", "Отклоняется, если у цели < 0"],
+        [
+            "Цель теряет |delta| (пол >= 0)",
+            "При |delta| >= 2 списывается у вас",
+            "Отклоняется, если у цели < 0",
+        ],
         role="amber",
         title_size=15,
         body_size=13,
@@ -387,8 +527,12 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
     p.edge(rep_in, rep_cd, kind="purple", exit_port=(0.5, 1.0), entry_port=(0.5, 0.0))
     p.edge(rep_cd, rep_pos, kind="teal", exit_port=(0.236, 1.0), entry_port=(0.5, 0.0))
     p.edge(rep_cd, rep_neg, kind="amber", exit_port=(0.764, 1.0), entry_port=(0.5, 0.0))
-    p.edge(rep_pos, rep_notify, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.236, 0.0))
-    p.edge(rep_neg, rep_notify, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.764, 0.0))
+    p.edge(
+        rep_pos, rep_notify, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.236, 0.0)
+    )
+    p.edge(
+        rep_neg, rep_notify, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.764, 0.0)
+    )
 
     # Right half top: Toxic
     p.zone(660, 115, 630, 355, "Токсик (/toxic и ответ «Токсик»)", role="zone")
@@ -398,7 +542,11 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         155,
         280,
         82,
-        ["Ручная номинация", "Ответ «Токсик» или /toxic", "Кулдаун 60с; сам токсик не может"],
+        [
+            "Ручная номинация",
+            "Ответ «Токсик» или /toxic",
+            "Кулдаун 60с; сам токсик не может",
+        ],
         role="purple",
         font_size=13,
         padding=10,
@@ -460,7 +608,10 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         378,
         580,
         72,
-        ["Журнал toxic_state, toxic_events и toxic_user_stats", "Считается время удержания, перехваты, осечки, заражения и сбросы короны"],
+        [
+            "Журнал toxic_state, toxic_events и toxic_user_stats",
+            "Считается время удержания, перехваты, осечки, заражения и сбросы короны",
+        ],
         role="slate",
         font_size=13,
         padding=10,
@@ -470,13 +621,21 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
     # tox_ok cx=751 -> (751-685)/280=0.236, tox_back cx=899 -> (899-685)/280=0.764
     # tox_db width=580 from 685: 751->0.114, 899->0.369, 1051->0.631, 1199->0.886
     p.edge(tox_nom, tox_ok, kind="blue", exit_port=(0.236, 1.0), entry_port=(0.5, 0.0))
-    p.edge(tox_nom, tox_back, kind="amber", exit_port=(0.764, 1.0), entry_port=(0.5, 0.0))
-    p.edge(tox_pass, tox_knock, kind="teal", exit_port=(0.236, 1.0), entry_port=(0.5, 0.0))
-    p.edge(tox_pass, tox_inf, kind="amber", exit_port=(0.764, 1.0), entry_port=(0.5, 0.0))
+    p.edge(
+        tox_nom, tox_back, kind="amber", exit_port=(0.764, 1.0), entry_port=(0.5, 0.0)
+    )
+    p.edge(
+        tox_pass, tox_knock, kind="teal", exit_port=(0.236, 1.0), entry_port=(0.5, 0.0)
+    )
+    p.edge(
+        tox_pass, tox_inf, kind="amber", exit_port=(0.764, 1.0), entry_port=(0.5, 0.0)
+    )
 
     p.edge(tox_ok, tox_db, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.114, 0.0))
     p.edge(tox_back, tox_db, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.369, 0.0))
-    p.edge(tox_knock, tox_db, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.631, 0.0))
+    p.edge(
+        tox_knock, tox_db, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.631, 0.0)
+    )
     p.edge(tox_inf, tox_db, kind="flow", exit_port=(0.5, 1.0), entry_port=(0.886, 0.0))
 
     # Right half bottom: Nofuck challenge
@@ -487,7 +646,13 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         530,
         165,
         120,
-        ["Старт серии", "/nofuck_challenge", "Повторный вызов:", "текущий статус", "и топ-15 чата"],
+        [
+            "Старт серии",
+            "/nofuck_challenge",
+            "Повторный вызов:",
+            "текущий статус",
+            "и топ-15 чата",
+        ],
         role="purple",
         font_size=12,
         padding=8,
@@ -497,7 +662,13 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         530,
         190,
         120,
-        ["Детектор мата", "Пропуск /команд, URL,", "@упоминаний, code/pre", "Unicode, транслит, маски", "Разбитые слова, белый список"],
+        [
+            "Детектор мата",
+            "Пропуск /команд, URL,",
+            "@упоминаний, code/pre",
+            "Unicode, транслит, маски",
+            "Разбитые слова, белый список",
+        ],
         role="blue",
         font_size=12,
         padding=8,
@@ -507,14 +678,22 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         530,
         155,
         120,
-        ["Нарушение", "Сброс серии,", "запись рекорда,", "алерт строго", "в группу (0 ЛС)"],
+        [
+            "Нарушение",
+            "Сброс серии,",
+            "запись рекорда,",
+            "алерт строго",
+            "в группу (0 ЛС)",
+        ],
         role="amber",
         font_size=12,
         padding=8,
     )
 
     p.edge(nf_start, nf_check, kind="blue", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5))
-    p.edge(nf_check, nf_alert, kind="amber", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5))
+    p.edge(
+        nf_check, nf_alert, kind="amber", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5)
+    )
 
     p.legend(
         30,
@@ -523,8 +702,14 @@ def build_page_social(presets_file: Path | None) -> DiagramPage:
         [
             ("purple", "Входящее действие участника (ответ в группе или команда)"),
             ("blue", "Стандартный путь обработки и проверки правил"),
-            ("teal", "Позитивный исход (начисление репутации или снятие короны токсика)"),
-            ("amber", "Штрафной или рисковый исход (самосписание, осечка 15%, заражение 10%, срыв серии)"),
+            (
+                "teal",
+                "Позитивный исход (начисление репутации или снятие короны токсика)",
+            ),
+            (
+                "amber",
+                "Штрафной или рисковый исход (самосписание, осечка 15%, заражение 10%, срыв серии)",
+            ),
         ],
         title="Семантика веток",
     )
@@ -546,14 +731,26 @@ def build_page_quotes_media(presets_file: Path | None) -> DiagramPage:
     )
 
     # Top zone: QuotLy pipeline
-    p.zone(30, 115, 1260, 315, "Конвейер цитат (/q, ЛС, /qtop, /qs, /qd, /qpos, /qpack, /qsettings)", role="zone")
+    p.zone(
+        30,
+        115,
+        1260,
+        315,
+        "Конвейер цитат (/q, ЛС, /qtop, /qs, /qd, /qpos, /qpack, /qsettings)",
+        role="zone",
+    )
 
     q_grp = p.box(
         55,
         158,
         225,
         108,
-        ["Группа: ответ /q", "Флаги: N / -N, r, m, t, c,", "p (PNG), i (фон), s (9:16),", "частичная цитата в рамке"],
+        [
+            "Группа: ответ /q",
+            "Флаги: N / -N, r, m, t, c,",
+            "p (PNG), i (фон), s (9:16),",
+            "частичная цитата в рамке",
+        ],
         role="purple",
         font_size=12,
         padding=10,
@@ -563,7 +760,12 @@ def build_page_quotes_media(presets_file: Path | None) -> DiagramPage:
         286,
         225,
         118,
-        ["ЛС: пересылка 1..10", "Окно склейки 650 мс", "(до 6с или 10 сообщений)", "Авто-медиа и альбомы"],
+        [
+            "ЛС: пересылка 1..10",
+            "Окно склейки 650 мс",
+            "(до 6с или 10 сообщений)",
+            "Авто-медиа и альбомы",
+        ],
         role="purple",
         font_size=12,
         padding=10,
@@ -609,7 +811,12 @@ def build_page_quotes_media(presets_file: Path | None) -> DiagramPage:
         158,
         305,
         108,
-        ["Выдача в чат / ЛС и /qtop", "Стикер WebP, PNG (/q p),", "фото на фоне (/q i), 9:16 (/q s)", "/qtop: топ стикеров по usage"],
+        [
+            "Выдача в чат / ЛС и /qtop",
+            "Стикер WebP, PNG (/q p),",
+            "фото на фоне (/q i), 9:16 (/q s)",
+            "/qtop: топ стикеров по usage",
+        ],
         role="teal",
         font_size=12,
         padding=10,
@@ -619,27 +826,73 @@ def build_page_quotes_media(presets_file: Path | None) -> DiagramPage:
         286,
         305,
         118,
-        ["Стикерпаки (/qs, /qd, /qpos, /qpack)", "Строгий 512px, только админы", "120/120: /qd или кнопка #2/#3", "link, import (до 120), rename, use"],
+        [
+            "Стикерпаки (/qs, /qd, /qpos, /qpack)",
+            "Строгий 512px, только админы",
+            "120/120: /qd или кнопка #2/#3",
+            "link, import (до 120), rename, use",
+        ],
         role="teal",
         font_size=12,
         padding=10,
     )
 
-    p.edge(q_grp, q_hyd, kind="purple", exit_port=(1.0, 0.5), entry_port=(0.0, 0.28), points=[(305, 210), (305, 235)])
-    p.edge(q_dm, q_hyd, kind="purple", exit_port=(1.0, 0.5), entry_port=(0.0, 0.72), points=[(305, 345), (305, 321)])
+    p.edge(
+        q_grp,
+        q_hyd,
+        kind="purple",
+        exit_port=(1.0, 0.5),
+        entry_port=(0.0, 0.28),
+        points=[(305, 210), (305, 235)],
+    )
+    p.edge(
+        q_dm,
+        q_hyd,
+        kind="purple",
+        exit_port=(1.0, 0.5),
+        entry_port=(0.0, 0.72),
+        points=[(305, 345), (305, 321)],
+    )
     p.edge(q_hyd, q_paint, kind="blue", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5))
-    p.edge(q_paint, q_out_msg, kind="teal", exit_port=(1.0, 0.28), entry_port=(0.0, 0.5), points=[(935, 235), (935, 208)])
-    p.edge(q_paint, q_out_pack, kind="teal", exit_port=(1.0, 0.72), entry_port=(0.0, 0.5), points=[(935, 321), (935, 345)])
+    p.edge(
+        q_paint,
+        q_out_msg,
+        kind="teal",
+        exit_port=(1.0, 0.28),
+        entry_port=(0.0, 0.5),
+        points=[(935, 235), (935, 208)],
+    )
+    p.edge(
+        q_paint,
+        q_out_pack,
+        kind="teal",
+        exit_port=(1.0, 0.72),
+        entry_port=(0.0, 0.5),
+        points=[(935, 321), (935, 345)],
+    )
 
     # Bottom zone: Media pool
-    p.zone(30, 455, 1260, 225, "Курируемый пул гифок и стикеров (MEDIA_POOL_SCOPE=chat по умолчанию)", role="zone")
+    p.zone(
+        30,
+        455,
+        1260,
+        225,
+        "Курируемый пул гифок и стикеров (MEDIA_POOL_SCOPE=chat по умолчанию)",
+        role="zone",
+    )
 
     m_in = p.box(
         55,
         502,
         245,
         152,
-        ["Автоиндексация в группе", "Каждая GIF и стикер", "UNIQUE (chat_id, file_unique)", "Начальный статус:", "unreviewed (score = 0)"],
+        [
+            "Автоиндексация в группе",
+            "Каждая GIF и стикер",
+            "UNIQUE (chat_id, file_unique)",
+            "Начальный статус:",
+            "unreviewed (score = 0)",
+        ],
         role="purple",
         font_size=13,
         padding=10,
@@ -666,7 +919,13 @@ def build_page_quotes_media(presets_file: Path | None) -> DiagramPage:
         502,
         235,
         152,
-        ["Голосование в чате", "Ответ + / 👍 или - / 👎", "на медиа от бота", "1 голос на участника", "(можно переголосовать)"],
+        [
+            "Голосование в чате",
+            "Ответ + / 👍 или - / 👎",
+            "на медиа от бота",
+            "1 голос на участника",
+            "(можно переголосовать)",
+        ],
         role="purple",
         font_size=13,
         padding=10,
@@ -703,7 +962,10 @@ def build_page_quotes_media(presets_file: Path | None) -> DiagramPage:
         700,
         1260,
         [
-            ("purple", "Точки входа пользователя (команды, пересылка в ЛС, голосование ответом)"),
+            (
+                "purple",
+                "Точки входа пользователя (команды, пересылка в ЛС, голосование ответом)",
+            ),
             ("blue", "Внутренняя подготовка данных, рендеринг и выборка из пула"),
             ("teal", "Успешный выход (стикер/PNG, стикерпак, одобренное медиа)"),
             ("amber", "Скрытие медиа из пула и админский рубильник /gif_off"),
@@ -728,7 +990,14 @@ def build_page_admin_deploy(presets_file: Path | None) -> DiagramPage:
     )
 
     # Top zone: Telegram Permissions (100px gap between guard and admin for clean label)
-    p.zone(30, 115, 1260, 235, "Модель прав в группе (fail-closed проверка getChatMember)", role="zone")
+    p.zone(
+        30,
+        115,
+        1260,
+        235,
+        "Модель прав в группе (fail-closed проверка getChatMember)",
+        role="zone",
+    )
 
     perm_user = p.card(
         50,
@@ -781,12 +1050,31 @@ def build_page_admin_deploy(presets_file: Path | None) -> DiagramPage:
         padding=12,
     )
 
-    p.edge(perm_user, perm_guard, kind="amber", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5))
-    p.edge(perm_guard, perm_admin, kind="blue", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5))
-    p.edge_label(["Owner / Admin"], 812, 236, side="above", color="#1D4ED8", font_size=11, italic=False)
+    p.edge(
+        perm_user, perm_guard, kind="amber", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5)
+    )
+    p.edge(
+        perm_guard, perm_admin, kind="blue", exit_port=(1.0, 0.5), entry_port=(0.0, 0.5)
+    )
+    p.edge_label(
+        ["Owner / Admin"],
+        812,
+        236,
+        side="above",
+        color="#1D4ED8",
+        font_size=11,
+        italic=False,
+    )
 
     # Bottom zone: CI/CD & Production VPS
-    p.zone(30, 375, 1260, 310, "Конвейер CI/CD и защищенный контур на VPS (compose.prod.yml)", role="zone")
+    p.zone(
+        30,
+        375,
+        1260,
+        310,
+        "Конвейер CI/CD и защищенный контур на VPS (compose.prod.yml)",
+        role="zone",
+    )
 
     ci_step = p.box(
         55,
@@ -885,9 +1173,18 @@ def build_page_admin_deploy(presets_file: Path | None) -> DiagramPage:
         1260,
         [
             ("purple", "Действия обычных участников группы"),
-            ("amber", "Точки контроля доступа (админ-проверки, ручное подтверждение релиза, секреты)"),
-            ("blue", "Автоматическая проверка кода, сканеры и привилегированные команды админов"),
-            ("teal", "Проверенные артефакты (digest GHCR) и изолированный продакшн-контур на VPS"),
+            (
+                "amber",
+                "Точки контроля доступа (админ-проверки, ручное подтверждение релиза, секреты)",
+            ),
+            (
+                "blue",
+                "Автоматическая проверка кода, сканеры и привилегированные команды админов",
+            ),
+            (
+                "teal",
+                "Проверенные артефакты (digest GHCR) и изолированный продакшн-контур на VPS",
+            ),
         ],
         title="Обозначения безопасности и доставки",
     )

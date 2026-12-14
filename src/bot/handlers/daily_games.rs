@@ -221,9 +221,14 @@ async fn run_daily_roll(
                     rec.is_combo,
                     rec.roll_date,
                 );
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(reply_to), text);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    text,
+                );
                 return Ok(());
             }
             PrepareRollOutcome::InProgress => {
@@ -363,9 +368,14 @@ async fn run_daily_roll(
                     rec.is_combo,
                     rec.roll_date,
                 );
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(reply_to), text);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    text,
+                );
                 return Ok(());
             }
             CommitRollOutcome::RetryNeeded if attempt == 0 => {
@@ -857,7 +867,7 @@ pub(super) async fn handle_reg_command(
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
     if !is_group_chat(&msg.chat) {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -896,7 +906,7 @@ pub(super) async fn handle_reg_command(
     };
     state
         .outbound
-        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+        .enqueue_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), text);
     Ok(())
 }
 
@@ -908,7 +918,7 @@ pub(super) async fn handle_unreg_command(
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
     if !is_group_chat(&msg.chat) {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -939,7 +949,7 @@ pub(super) async fn handle_unreg_command(
     };
     state
         .outbound
-        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+        .enqueue_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), text);
     Ok(())
 }
 
@@ -1142,7 +1152,7 @@ pub(super) async fn handle_day_settings_command(
     let chat_id = msg.chat.id;
     let thread_id = msg.thread_id;
     if !is_group_chat(&msg.chat) {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1163,12 +1173,12 @@ pub(super) async fn handle_day_settings_command(
         let text = format_settings_summary(&settings, registered);
         state
             .outbound
-            .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+            .enqueue_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), text);
         return Ok(());
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1189,7 +1199,7 @@ pub(super) async fn handle_day_settings_command(
     match tokens.as_slice() {
         [sub, val] | [sub, val, _] if sub.eq_ignore_ascii_case("mode") => {
             let Some(mode) = DailyPoolMode::parse_arg(val) else {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -1203,7 +1213,7 @@ pub(super) async fn handle_day_settings_command(
                 match raw_days.parse::<i32>() {
                     Ok(d) if (1..=365).contains(&d) => Some(d),
                     _ => {
-                        state.outbound.enqueue_html(
+                        state.outbound.enqueue_ephemeral_html(
                             bot,
                             state,
                             chat_id,
@@ -1228,9 +1238,14 @@ pub(super) async fn handle_day_settings_command(
                     updated.active_days
                 ),
             };
-            state
-                .outbound
-                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                reply,
+            );
             return Ok(());
         }
         [sub, raw_tz] if sub.eq_ignore_ascii_case("tz") || sub.eq_ignore_ascii_case("timezone") => {
@@ -1238,7 +1253,7 @@ pub(super) async fn handle_day_settings_command(
             match db_daily::set_timezone(state.db.pool(), chat_id.0, &normalized).await? {
                 Some(updated) => {
                     let tz_label = format_timezone_label(&updated.timezone);
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -1251,7 +1266,7 @@ pub(super) async fn handle_day_settings_command(
                     );
                 }
                 None => {
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -1271,9 +1286,14 @@ pub(super) async fn handle_day_settings_command(
                 } else {
                     "✅ Фирменный стикер-бейдж отключен (останется только текстовый розыгрыш)."
                 };
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    reply,
+                );
                 return Ok(());
             }
         }
@@ -1291,9 +1311,14 @@ pub(super) async fn handle_day_settings_command(
                 } else {
                     "✅ Игра «Пидор дня» (/pidor) отключена в этом чате."
                 };
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    reply,
+                );
                 return Ok(());
             }
         }
@@ -1311,16 +1336,21 @@ pub(super) async fn handle_day_settings_command(
                 } else {
                     "✅ Игра «Человек дня» (/human) отключена в этом чате."
                 };
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    reply,
+                );
                 return Ok(());
             }
         }
         _ => {}
     }
 
-    state.outbound.enqueue_html(
+    state.outbound.enqueue_ephemeral_html(
         bot,
         state,
         chat_id,

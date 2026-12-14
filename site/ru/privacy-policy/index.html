@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ru" data-asset-base="../../">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
+  <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
+  <script src="../../theme-init.js"></script>
+  <title>Политика приватности Telegram-бота Словобот</title>
+  <meta name="description" content="Какие данные хранит публичный бот Словобот, что он никогда не записывает, как работают команды /forget_me и /privacy и как связаться с автором.">
+  <link rel="canonical" href="https://websanya.github.io/slovobot-pro/ru/privacy-policy/">
+  <link rel="alternate" hreflang="en" href="https://websanya.github.io/slovobot-pro/privacy-policy/">
+  <link rel="alternate" hreflang="ru" href="https://websanya.github.io/slovobot-pro/ru/privacy-policy/">
+  <link rel="alternate" hreflang="x-default" href="https://websanya.github.io/slovobot-pro/privacy-policy/">
+  <link rel="icon" href="../../favicon.ico" sizes="32x32">
+  <link rel="icon" type="image/png" sizes="48x48" href="../../favicon-48x48.png">
+  <link rel="icon" type="image/svg+xml" href="../../favicon.svg" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="../../apple-touch-icon.png">
+  <link rel="manifest" href="../../site.webmanifest">
+  <link rel="stylesheet" href="../../styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Перейти к основному содержанию</a>
+
+  <header class="topbar">
+    <div class="wrap topbar-inner">
+      <a class="brand" href="../">
+        <img src="../../favicon.svg" alt="" width="28" height="28">
+        <span>Словобот</span>
+      </a>
+      <nav aria-label="Основная навигация">
+        <ul class="nav-links">
+          <li><a href="../">На главную Словобот</a></li>
+          <li><a href="https://github.com/websanya/slovobot-pro">GitHub</a></li>
+        </ul>
+      </nav>
+      <div class="controls">
+        <div class="lang-switch" role="group" aria-label="Язык">
+          <a href="../../privacy-policy/" hreflang="en" lang="en">EN</a>
+          <a href="./" hreflang="ru" lang="ru" aria-current="page">RU</a>
+        </div>
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Включить темную тему" data-label-dark="Включить темную тему" data-label-light="Включить светлую тему" aria-pressed="false">
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="12" cy="12" r="5"/>
+            <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <article class="wrap policy-article">
+      <h1>Политика приватности</h1>
+      <p class="sub-cta">Обновлено 2026-12-14 (Словобот v1.4.1)</p>
+      <h2>1. Область действия и оператор</h2>
+      <p>Эта политика относится к публичному Telegram-боту <code>@slovobot_pro_bot</code>, который поддерживает Александр Гончаров (<code>websanya</code>). Если вы запускаете собственный экземпляр из репозитория на GitHub, за хранение данных отвечает владелец вашего сервера.</p>
+      <p>По вопросам приватности и удаления данных можно написать оператору в Telegram (<code>https://t.me/websanya</code>) или через раздел безопасности на GitHub (<code>https://github.com/websanya/slovobot-pro/security</code>).</p>
+      <h2>2. Какие данные бот хранит</h2>
+      <p>Для работы статистики, топа слов, репутации, игр дня и цитат <code>/q</code> бот сохраняет идентификаторы чата и пользователей Telegram, отображаемые имена и юзернеймы, метаданные сообщений, тексты сообщений (если в группе включен архив) и идентификаторы <code>file_id</code> в Telegram.</p>
+      <p>Медиафайлы целиком на диск не скачиваются. Картинки для цитат подтягиваются из Telegram по запросу и лежат только в ограниченном кэше.</p>
+      <h2>3. Что бот никогда не записывает</h2>
+      <p>Номера телефонов из пересланных контактов и точные GPS-координаты геолокаций отбрасываются и в базу PostgreSQL не попадают.</p>
+      <p>Бот не продает данные, не использует рекламные трекеры и не строит сквозной профиль участника между разными группами.</p>
+      <h2>4. Управление данными прямо в Telegram</h2>
+      <p>Любой участник может выполнить <code>/forget_me</code> в группе и сразу стереть все свои сохраненные тексты в этом чате, сохранив общие счетчики активности.</p>
+      <p>Администратор чата может через <code>/privacy</code> перевести группу в режим только статистики (без сохранения текстов), очистить архив текстов по запросу или включить автоматическую очистку архива при удалении бота из группы.</p>
+      <p>Время жизни шумных служебных сообщений бота в чате регулируется командой <code>/cleanup</code>.</p>
+      <h2>5. Сроки хранения и безопасность</h2>
+      <p>Данные хранятся в PostgreSQL, пока чат пользуется ботом или пока их не удалят через <code>/forget_me</code>, <code>/privacy</code> либо удаление бота с включенной автоочисткой. Шифрованные бэкапы используются только для восстановления после сбоев.</p>
+      <p>О найденных уязвимостях сообщайте через GitHub Private Vulnerability Reporting в репозитории <code>websanya/slovobot-pro</code>.</p>
+    </article>
+  </main>
+
+  <script src="../../app.js" defer></script>
+</body>
+</html>

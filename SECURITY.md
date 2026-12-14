@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.2.x` (`main`) | Yes |
+| `1.4.x` (`main`) | Yes |
 
 ## Reporting a Vulnerability
 
@@ -22,4 +22,5 @@ We aim to acknowledge reports within 72 hours and coordinate a fix before public
 - **Least-privilege runtime:** Non-root container (`10001:10001`), read-only root filesystem, `cap_drop: [ALL]`, `no-new-privileges:true`, loopback-only `/healthz` and `/metrics` (`127.0.0.1:9095`).
 - **Fail-closed admin authorization:** Group admin commands reject messages without verified administrator membership; `/qsettings` callbacks validate both origin chat and scope ownership.
 - **Bounded parsing & rendering:** Telegram downloads (10 MiB), HTTP reads (512 KiB–2 MiB), image decoding (`4096x4096`, 64 MiB alloc cap on blocking pool), and quote canvas dimensions (`<= 8192px` height / `16M` pixels) are strictly bounded.
-- **Supply chain:** All GitHub Actions are pinned to 40-character commit SHAs, base container images are pinned by SHA-256 digest, and CI gates releases with `BetterLeaks`, `cargo-audit`, `cargo-deny`, `OSV-Scanner`, `CodeQL`, `Semgrep`, `Hadolint`, `actionlint`, `shellcheck`, `Trivy`, CycloneDX SBOM, and SLSA build provenance.
+- **Supply chain:** All GitHub Actions are pinned to 40-character commit SHAs, base container images are pinned by SHA-256 digest, and CI gates releases with `BetterLeaks`, `cargo-audit`, `cargo-deny`, `OSV-Scanner`, `CodeQL` (`rust`, `actions`, `javascript-typescript`, `python`), `Semgrep`, `Bandit`, `Ruff`, `zizmor`, `Hadolint`, `actionlint`, `shellcheck`, `vnu`, `lychee`, `Trivy`, CycloneDX SBOM, and SLSA build provenance.
+- **Static GitHub Pages site:** The documentation landing page (`site/`) enforces a strict `<meta http-equiv="Content-Security-Policy">` (`default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; form-action 'none'`), hosts all fonts locally, and contains zero forms or user accounts. Because GitHub Pages does not allow custom HTTP response headers, `frame-ancestors` cannot be enforced via `<meta>`; clickjacking risk on a static read-only landing page with no authenticated actions is accepted.

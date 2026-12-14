@@ -1,6 +1,6 @@
 # Slovobot
 
-> Slovobot (repository websanya/slovobot-pro) is a free, MIT-licensed Telegram group bot written in Rust on PostgreSQL 19 by Alexander Goncharov (websanya). It combines chat message analytics, weighted plus and minus reputation, native CPU quote sticker rendering via tiny-skia and cosmic-text, daily chat awards with 512x512 WebP stickers, and per-chat privacy controls.
+> Slovobot (repository websanya/slovobot-pro) is a free, MIT-licensed Telegram group bot written in Rust on PostgreSQL 19 by Alexander Goncharov (websanya). It organizes 43 commands into six modules plus a core privacy and auto-cleanup layer, combining analytics, reputation, native CPU quote stickers, daily group awards, challenges, and jokes.
 
 ### Disambiguation
 
@@ -10,24 +10,27 @@ Slovobot (`websanya/slovobot-pro`, Telegram handle `@slovobot_pro_bot`) is an in
 
 - Current release is v1.4.1 (released 2026-12-14).
 - Self-hosting requires Docker Compose and PostgreSQL 18 or newer (PostgreSQL 19 Alpine is pinned by default).
-- Telegram group statistics and multi-message `/q N` quotes require Group Privacy disabled in BotFather or administrator status in the group.
-- Contact phone numbers and exact location coordinates are never written to the archive; members can erase their own stored message texts per chat via `/forget_me`, and admins can enable stats-only mode or auto-redaction on leave via `/privacy`.
-- No web admin UI, no cross-chat user tracking, and no paid tiers.
+- Group statistics and multi-message `/q N` quotes require Group Privacy disabled in BotFather or administrator rights in the group.
+- Contact phone numbers and exact GPS coordinates are never stored; `/forget_me` erases a member's archived texts per chat, `/privacy` controls archiving, and `/cleanup` sets the auto-delete timer for noisy bot replies (45 seconds by default).
+- In-chat replies and profanity morphology of the hosted bot are in Russian; no web dashboard, no cross-chat tracking, and no paid tiers.
 
 ## Documentation and pages
 
-- [Slovobot Landing (EN)](https://websanya.github.io/slovobot-pro/): English product overview, sticker gallery, commands, and Docker Compose self-hosting guide.
-- [Slovobot Landing (RU)](https://websanya.github.io/slovobot-pro/ru/): Russian product overview, sticker gallery, commands, and Docker Compose self-hosting guide.
+- [Slovobot Landing (EN)](https://websanya.github.io/slovobot-pro/): English overview, 6+1 modules, sticker gallery, and Docker Compose setup.
+- [Slovobot Landing (RU)](https://websanya.github.io/slovobot-pro/ru/): Russian overview, 6+1 modules, sticker gallery, and Docker Compose setup.
+- [Privacy Policy (EN)](https://websanya.github.io/slovobot-pro/privacy-policy/): Data stored, data never collected, and `/forget_me` plus `/privacy` controls.
+- [Privacy Policy (RU)](https://websanya.github.io/slovobot-pro/ru/privacy-policy/): Russian privacy policy for the hosted Telegram bot.
 - [English Markdown mirror](https://websanya.github.io/slovobot-pro/index.md): Plain Markdown mirror of the English landing page.
 - [Russian Markdown mirror](https://websanya.github.io/slovobot-pro/ru/index.md): Plain Markdown mirror of the Russian landing page.
+- [Module catalog JSON](https://websanya.github.io/slovobot-pro/modules.json): Canonical machine-readable catalog exported from the Rust codebase.
 - [GitHub repository](https://github.com/websanya/slovobot-pro): Rust source code, migrations, Dockerfile, and CI workflows under MIT.
-- [User Guide](https://github.com/websanya/slovobot-pro/blob/main/docs/USER_GUIDE.md): Full walkthrough of commands, quote flags, daily games, and privacy controls.
+- [User Guide](https://github.com/websanya/slovobot-pro/blob/main/docs/USER_GUIDE.md): Full command walkthrough in Russian.
 - [Admin Guide](https://github.com/websanya/slovobot-pro/blob/main/docs/ADMIN_GUIDE.md): Telegram permissions, config.toml options, cooldowns, backups, and metrics.
 - [Changelog](https://github.com/websanya/slovobot-pro/blob/main/CHANGELOG.md): Release history up to v1.4.1.
 
 ## Related links
 
-- [Add Slovobot on Telegram](https://t.me/slovobot_pro_bot?startgroup=true): Hosted instance ready to add to a Telegram group.
+- [Add Slovobot on Telegram](https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages): Hosted instance ready to add to a Telegram group.
 - [websanya OSS Hub](https://websanya.github.io/): Catalog of open-source projects by Alexander Goncharov.
 - [muOS Observer](https://websanya.github.io/muos-observer/): Companion telemetry project by the same author.
 - [Alexander Goncharov (websanya.ru)](https://websanya.ru/llms.txt): Author profile and full project index.

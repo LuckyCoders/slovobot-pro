@@ -7,7 +7,7 @@ use teloxide::types::{
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
-use crate::bot::telegram::{is_message_from_chat_admin, send_html};
+use crate::bot::telegram::{is_message_from_chat_admin, send_ephemeral_html};
 use crate::bot::{AppBot, AppState};
 use crate::db::quotes;
 use crate::error::AppResult;
@@ -23,7 +23,6 @@ use super::packs::{
     MAX_REGULAR_STICKERS_PER_PACK, PackCreateError, PendingPackCreation, create_next_pack_locked,
     resolve_alternate_pack_owners, store_pending_pack,
 };
-use super::send_html_with_kb;
 
 const RECONCILE_STICKER_THRESHOLD: i32 = 118;
 
@@ -42,9 +41,9 @@ pub async fn handle_quote_save(
     let thread_id = msg.thread_id;
 
     if chat_id.0 > 0 {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -55,9 +54,9 @@ pub async fn handle_quote_save(
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -68,9 +67,9 @@ pub async fn handle_quote_save(
     }
 
     let Some(replied) = msg.reply_to_message() else {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -89,15 +88,8 @@ pub async fn handle_quote_save(
         match prepare_sticker_source(bot, state, chat_id, replied, &settings).await {
             Ok(v) => v,
             Err(friendly) => {
-                send_html(
-                    bot,
-                    &state.metrics,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    &friendly,
-                )
-                .await?;
+                send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), &friendly)
+                    .await?;
                 return Ok(());
             }
         };
@@ -131,7 +123,7 @@ pub async fn handle_quote_save(
             drop(_pack_guard);
             send_owner_unreachable_prompt(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -182,7 +174,7 @@ pub async fn handle_quote_save(
                     drop(_pack_guard);
                     send_deleted_pack_prompt(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -223,7 +215,7 @@ pub async fn handle_quote_save(
             drop(_pack_guard);
             send_pack_full_prompt(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -285,9 +277,9 @@ pub async fn handle_quote_save(
                 }
                 drop(_pack_guard);
                 let emoji_preview = emoji_list.join("");
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -343,7 +335,7 @@ pub async fn handle_quote_save(
                     drop(_pack_guard);
                     send_pack_full_prompt(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -383,7 +375,7 @@ pub async fn handle_quote_save(
                             drop(_pack_guard);
                             send_deleted_pack_prompt(
                                 bot,
-                                &state.metrics,
+                                state,
                                 chat_id,
                                 thread_id,
                                 Some(msg.id),
@@ -473,9 +465,9 @@ pub async fn handle_quote_save(
                                     }
                                     drop(_pack_guard);
                                     let emoji_preview = emoji_list.join("");
-                                    send_html(
+                                    send_ephemeral_html(
                                         bot,
-                                        &state.metrics,
+                                        state,
                                         chat_id,
                                         thread_id,
                                         Some(msg.id),
@@ -513,7 +505,7 @@ pub async fn handle_quote_save(
                             drop(_pack_guard);
                             send_owner_unreachable_prompt(
                                 bot,
-                                &state.metrics,
+                                state,
                                 chat_id,
                                 thread_id,
                                 Some(msg.id),
@@ -537,9 +529,9 @@ pub async fn handle_quote_save(
                     "addStickerToSet failed"
                 );
                 drop(_pack_guard);
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -569,9 +561,9 @@ pub async fn handle_quote_save(
         Ok(pack) => {
             drop(_pack_guard);
             let emoji_preview = emoji_list.join("");
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -608,22 +600,21 @@ pub async fn handle_quote_save(
                  Откройте ЛС с @{}, нажмите /start и подтвердите создание кнопкой ниже.",
                 escape_html(&state.bot_username),
             );
-            send_html_with_kb(
+            state.outbound.enqueue_ephemeral_markup_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
-                &html,
+                html,
                 kb,
-            )
-            .await?;
+            );
         }
         Err(PackCreateError::NeedsPrivateStart) => {
             drop(_pack_guard);
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -642,9 +633,9 @@ pub async fn handle_quote_save(
                 "createNewStickerSet failed"
             );
             drop(_pack_guard);
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -663,9 +654,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
     let thread_id = msg.thread_id;
 
     if chat_id.0 > 0 {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -676,9 +667,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -689,9 +680,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
     }
 
     let Some(sticker) = msg.reply_to_message().and_then(|m| m.sticker()) else {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -702,9 +693,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
     };
 
     let Some(set_name) = sticker.set_name.as_deref() else {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -723,9 +714,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
 
     let Some(pack) = quotes::get_pack_by_name(state.db.pool(), chat_id.0, set_name).await? else {
         drop(_pack_guard);
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -765,9 +756,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
                     let _ = quotes::mark_pack_deleted(state.db.pool(), pack.id).await;
                 }
                 drop(_pack_guard);
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -784,9 +775,9 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
                 "deleteStickerFromSet failed"
             );
             drop(_pack_guard);
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -843,15 +834,7 @@ pub async fn handle_quote_delete(bot: &AppBot, state: &AppState, msg: &Message) 
     };
 
     drop(_pack_guard);
-    send_html(
-        bot,
-        &state.metrics,
-        chat_id,
-        thread_id,
-        Some(msg.id),
-        &reply_text,
-    )
-    .await?;
+    send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), &reply_text).await?;
     Ok(())
 }
 
@@ -867,9 +850,9 @@ pub async fn handle_quote_position(
     let thread_id = msg.thread_id;
 
     if chat_id.0 > 0 {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -880,9 +863,9 @@ pub async fn handle_quote_position(
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -895,9 +878,9 @@ pub async fn handle_quote_position(
     let pos: u32 = match args.split_whitespace().next().and_then(|s| s.parse().ok()) {
         Some(n) if (1..=MAX_REGULAR_STICKERS_PER_PACK as u32).contains(&n) => n,
         _ => {
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -909,9 +892,9 @@ pub async fn handle_quote_position(
     };
 
     let Some(sticker) = msg.reply_to_message().and_then(|m| m.sticker()) else {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -922,9 +905,9 @@ pub async fn handle_quote_position(
     };
 
     let Some(set_name) = sticker.set_name.as_deref() else {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -935,9 +918,9 @@ pub async fn handle_quote_position(
     };
 
     let Some(pack) = quotes::get_pack_by_name(state.db.pool(), chat_id.0, set_name).await? else {
-        send_html(
+        send_ephemeral_html(
             bot,
-            &state.metrics,
+            state,
             chat_id,
             thread_id,
             Some(msg.id),
@@ -955,9 +938,9 @@ pub async fn handle_quote_position(
             state
                 .metrics
                 .record_sticker_pack_op(StickerPackOp::Reorder, StickerPackOutcome::Ok);
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -981,9 +964,9 @@ pub async fn handle_quote_position(
                 pack_name = %pack.pack_name,
                 "setStickerPositionInSet failed"
             );
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),

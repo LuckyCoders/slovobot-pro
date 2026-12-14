@@ -15,4 +15,18 @@
     <xhtml:link rel="alternate" hreflang="ru" href="https://websanya.github.io/slovobot-pro/ru/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://websanya.github.io/slovobot-pro/"/>
   </url>
+  <url>
+    <loc>https://websanya.github.io/slovobot-pro/privacy-policy/</loc>
+    <lastmod>2026-12-14</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://websanya.github.io/slovobot-pro/privacy-policy/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://websanya.github.io/slovobot-pro/ru/privacy-policy/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://websanya.github.io/slovobot-pro/privacy-policy/"/>
+  </url>
+  <url>
+    <loc>https://websanya.github.io/slovobot-pro/ru/privacy-policy/</loc>
+    <lastmod>2026-12-14</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://websanya.github.io/slovobot-pro/privacy-policy/"/>
+    <xhtml:link rel="alternate" hreflang="ru" href="https://websanya.github.io/slovobot-pro/ru/privacy-policy/"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://websanya.github.io/slovobot-pro/privacy-policy/"/>
+  </url>
 </urlset>

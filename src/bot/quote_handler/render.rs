@@ -155,7 +155,15 @@ pub async fn handle_quote_command(
             &messages.quote_group_intro
         };
         let hint = format!("{intro}\n{}", messages.quote_examples);
-        send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), &hint).await?;
+        crate::bot::telegram::send_ephemeral_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            Some(msg.id),
+            &hint,
+        )
+        .await?;
         return Ok(());
     };
 

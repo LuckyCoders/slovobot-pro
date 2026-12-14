@@ -13,6 +13,9 @@ token = "<telegram-bot-token>"
 # Remove unengaged GIFs after a batch. 0 disables cleanup, 60 waits one minute.
 # The bot needs administrator status to receive reaction updates.
 gif_batch_cleanup_secs = 0
+# Remove short group replies after this many seconds. 0 disables cleanup.
+# Chat admins can override this with /cleanup.
+auto_cleanup_secs = 45
 # Collapse long command replies (jokes, tops, stats, ratings, changelog) into <blockquote expandable>.
 # Set either value to 0 to disable that threshold (both 0 disables collapsing).
 collapse_max_chars = 250

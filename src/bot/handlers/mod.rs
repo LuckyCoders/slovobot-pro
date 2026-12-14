@@ -22,7 +22,7 @@ use crate::bot::quote_handler::{
     handle_qpack_callback, handle_qsettings_callback, handle_qtop_callback,
 };
 use crate::bot::telegram::{chat_type_str, is_forum_chat};
-use crate::bot::{AppBot, AppState};
+use crate::bot::{AppBot, AppState, modules};
 use crate::config::ChatCooldownSettings;
 use crate::db::rep::ChatRepTriggers;
 use crate::error::{AppError, AppResult};
@@ -41,7 +41,9 @@ pub async fn handle_callback_query(
     let span = update_span("callback_query", q.regular_message().map(|msg| &msg.chat));
     async {
         let data = q.data.as_deref().unwrap_or("");
-        let res = if data.starts_with("qpack:") {
+        let res = if data.starts_with("h1:") {
+            modules::handle_help_callback(&bot, &state, &q).await
+        } else if data.starts_with("qpack:") {
             handle_qpack_callback(&bot, &state, &q).await
         } else if data.starts_with("qtop:") {
             handle_qtop_callback(&bot, &state, &q).await

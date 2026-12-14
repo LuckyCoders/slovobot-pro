@@ -308,7 +308,7 @@ pub fn format_leaderboard(chat_title: &str, entries: &[RatingEntry]) -> String {
     let mut out = format!("<b>Рейтинг {}</b>\n\n", escape_html(chat_title));
     for (idx, e) in entries.iter().enumerate() {
         out.push_str(&format!(
-            "{}. {} — {}\n",
+            "{}. {}: {}\n",
             idx + 1,
             escape_html(&e.display_name()),
             e.balance

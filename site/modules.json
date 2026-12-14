@@ -1,0 +1,261 @@
+{
+  "version": "1.4.1",
+  "modules": [
+    {
+      "id": "stats",
+      "icon": "📊",
+      "title_ru": "Статистика",
+      "title_en": "Stats",
+      "short_ru": "/stat, /me и /top показывают активность и частые слова.",
+      "short_en": "Chat activity, personal stats and frequent words.",
+      "toggleable": true,
+      "anchor": "#stats",
+      "commands": [
+        {
+          "name": "stat",
+          "admin_only": false
+        },
+        {
+          "name": "me",
+          "admin_only": false
+        },
+        {
+          "name": "top",
+          "admin_only": false
+        }
+      ]
+    },
+    {
+      "id": "reputation",
+      "icon": "👍",
+      "title_ru": "Репутация",
+      "title_en": "Reputation",
+      "short_ru": "Оценки сообщений, реакции и рейтинг участников.",
+      "short_en": "Message votes, reactions and member rankings.",
+      "toggleable": true,
+      "anchor": "#reputation",
+      "commands": [
+        {
+          "name": "rating",
+          "admin_only": false
+        },
+        {
+          "name": "rating_commands",
+          "admin_only": false
+        },
+        {
+          "name": "rating_switch",
+          "admin_only": true
+        }
+      ]
+    },
+    {
+      "id": "quotes",
+      "icon": "🖼",
+      "title_ru": "Цитаты и стикеры",
+      "title_en": "Quotes & Stickers",
+      "short_ru": "Цитаты из сообщений, стикеры и паки чата.",
+      "short_en": "Quote cards, stickers and chat sticker packs.",
+      "toggleable": true,
+      "anchor": "#quotes",
+      "commands": [
+        {
+          "name": "q",
+          "admin_only": false
+        },
+        {
+          "name": "qs",
+          "admin_only": true
+        },
+        {
+          "name": "qd",
+          "admin_only": true
+        },
+        {
+          "name": "qpack",
+          "admin_only": true
+        },
+        {
+          "name": "qpos",
+          "admin_only": true
+        },
+        {
+          "name": "qtop",
+          "admin_only": false
+        },
+        {
+          "name": "qsettings",
+          "admin_only": true
+        }
+      ]
+    },
+    {
+      "id": "daily",
+      "icon": "🌈",
+      "title_ru": "Игры дня",
+      "title_en": "Daily Games",
+      "short_ru": "Ежедневные розыгрыши и рекорды участников.",
+      "short_en": "Daily draws and player records.",
+      "toggleable": true,
+      "anchor": "#daily",
+      "commands": [
+        {
+          "name": "pidor",
+          "admin_only": false
+        },
+        {
+          "name": "human",
+          "admin_only": false
+        },
+        {
+          "name": "reg",
+          "admin_only": false
+        },
+        {
+          "name": "unreg",
+          "admin_only": false
+        },
+        {
+          "name": "pidor_stats",
+          "admin_only": false
+        },
+        {
+          "name": "human_stats",
+          "admin_only": false
+        },
+        {
+          "name": "day_settings",
+          "admin_only": false
+        }
+      ]
+    },
+    {
+      "id": "challenges",
+      "icon": "🔥",
+      "title_ru": "Челленджи",
+      "title_en": "Challenges",
+      "short_ru": "Корона токсика и серии «Без мата».",
+      "short_en": "The toxic crown and swear-free streaks.",
+      "toggleable": true,
+      "anchor": "#challenges",
+      "commands": [
+        {
+          "name": "toxic",
+          "admin_only": false
+        },
+        {
+          "name": "nofuck_challenge",
+          "admin_only": false
+        },
+        {
+          "name": "nofuck_hardcore",
+          "admin_only": true
+        },
+        {
+          "name": "nofuck_pardon",
+          "admin_only": true
+        }
+      ]
+    },
+    {
+      "id": "fun",
+      "icon": "😂",
+      "title_ru": "Анекдоты и мемы",
+      "title_en": "Jokes & Memes",
+      "short_ru": "Анекдоты, гифки и стикеры для голосования.",
+      "short_en": "Jokes, GIFs and stickers to vote on.",
+      "toggleable": true,
+      "anchor": "#fun",
+      "commands": [
+        {
+          "name": "anek",
+          "admin_only": false
+        },
+        {
+          "name": "ia",
+          "admin_only": false
+        },
+        {
+          "name": "gif",
+          "admin_only": false
+        },
+        {
+          "name": "gfi",
+          "admin_only": false
+        },
+        {
+          "name": "gif_off",
+          "admin_only": true
+        },
+        {
+          "name": "sfi",
+          "admin_only": false
+        },
+        {
+          "name": "sif",
+          "admin_only": false
+        }
+      ]
+    },
+    {
+      "id": "core",
+      "icon": "⚙️",
+      "title_ru": "Бот и приватность",
+      "title_en": "Bot & Privacy",
+      "short_ru": "Справка, настройки данных, автоочистка и релизы.",
+      "short_en": "Help, data settings, auto-cleanup and releases.",
+      "toggleable": false,
+      "anchor": "#core",
+      "commands": [
+        {
+          "name": "start",
+          "admin_only": false
+        },
+        {
+          "name": "help",
+          "admin_only": false
+        },
+        {
+          "name": "commands",
+          "admin_only": false
+        },
+        {
+          "name": "service",
+          "admin_only": true
+        },
+        {
+          "name": "changelog",
+          "admin_only": false
+        },
+        {
+          "name": "changelog_post",
+          "admin_only": true
+        },
+        {
+          "name": "changelog_status",
+          "admin_only": false
+        },
+        {
+          "name": "cooldown",
+          "admin_only": false
+        },
+        {
+          "name": "privacy",
+          "admin_only": false
+        },
+        {
+          "name": "forget_me",
+          "admin_only": false
+        },
+        {
+          "name": "about",
+          "admin_only": false
+        },
+        {
+          "name": "cleanup",
+          "admin_only": false
+        }
+      ]
+    }
+  ]
+}

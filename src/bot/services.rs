@@ -60,6 +60,39 @@ impl<'a> ChatSettingsService<'a> {
         Ok(loaded)
     }
 
+    pub async fn auto_cleanup_secs(&self, chat_id: i64) -> AppResult<u64> {
+        if let Some(cached) = self.state.auto_cleanup_secs.get(&chat_id) {
+            return Ok(cached);
+        }
+        let default = self.state.cfg.telegram.auto_cleanup_secs;
+        let mut tx = self.state.db.pool().begin().await?;
+        let stored = sqlx::query_scalar::<_, Option<i32>>(
+            "SELECT auto_cleanup_secs FROM chats WHERE chat_id = $1 FOR SHARE",
+        )
+        .bind(chat_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let seconds = stored.flatten().map_or(default, |seconds| seconds as u64);
+        // Keep the row locked through cache fill so a concurrent write can always invalidate it.
+        if stored.is_some() {
+            self.state.auto_cleanup_secs.insert(chat_id, seconds);
+        }
+        tx.commit().await?;
+        Ok(seconds)
+    }
+
+    pub async fn set_auto_cleanup_secs(&self, chat_id: i64, seconds: Option<i32>) -> AppResult<()> {
+        sqlx::query(
+            "UPDATE chats SET auto_cleanup_secs = $2, updated_at = NOW() WHERE chat_id = $1",
+        )
+        .bind(chat_id)
+        .bind(seconds)
+        .execute(self.state.db.pool())
+        .await?;
+        self.state.auto_cleanup_secs.invalidate(&chat_id);
+        Ok(())
+    }
+
     pub async fn archive_texts_enabled(&self, chat_id: i64) -> AppResult<bool> {
         if let Some(cached) = self.state.archive_texts.get(&chat_id) {
             return Ok(cached);
@@ -82,6 +115,8 @@ impl<'a> ChatSettingsService<'a> {
         self.state.toxic_holders.invalidate(&chat_id);
         self.state.chat_ranks.invalidate(&chat_id);
         self.state.archive_texts.invalidate(&chat_id);
+        self.state.auto_cleanup_secs.invalidate(&chat_id);
+        self.state.active_help_hubs.remove(&chat_id);
     }
 }
 

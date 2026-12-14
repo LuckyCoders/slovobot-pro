@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use chrono::Utc;
 use moka::sync::Cache;
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -68,6 +69,7 @@ impl TestContext {
 
         let mut cfg = AppConfig::default();
         cfg.quotes.dm_forward_debounce_ms = 60_000;
+        cfg.telegram.auto_cleanup_secs = 0;
         cfg.storage.cache_dir = std::env::temp_dir().join(format!(
             "slovobot-test-{}-{}",
             std::process::id(),
@@ -116,6 +118,9 @@ impl TestContext {
             known_users: Cache::new(100),
             rep_triggers: Cache::new(100),
             chat_cooldowns: Cache::new(100),
+            auto_cleanup_secs: Cache::new(100),
+            help_debounce: Cache::new(100),
+            active_help_hubs: Default::default(),
             rating_enabled: Cache::new(100),
             gif_enabled: Cache::new(100),
             archive_texts: Cache::new(100),
@@ -916,7 +921,9 @@ async fn bot_membership_evicts_and_reloads_active_challenges() {
         .collect();
     assert_eq!(welcomes.len(), 2, "welcome must be sent on each join only");
     let text = welcomes[0].fields["text"].as_str().unwrap();
-    assert!(text.contains("github.com/websanya/slovobot-pro"));
+    assert!(text.contains("/stat"));
+    assert!(text.contains("⚠️ Дайте права администратора, чтобы я видел все сообщения и реакции."));
+    assert!(welcomes[0].fields["reply_markup"]["inline_keyboard"].is_array());
     assert!(!text.contains('\u{0451}') && !text.contains('\u{2014}'));
 }
 
@@ -1278,21 +1285,14 @@ async fn changelog_returns_two_releases_without_appearing_in_help() {
     let normal = commands.fields["text"].as_str().unwrap();
     assert!(normal.contains("/service"));
     ctx.mock.take_requests();
+    ctx.mock
+        .set_response("getChatMember", member(USER, "administrator"));
     ctx.send(message(GROUP, 3, USER, "/service")).await;
     let service = only_request(&ctx.mock, "sendMessage");
     let service = service.fields["text"].as_str().unwrap();
-    for cmd in [
-        "changelog",
-        "changelog_post",
-        "changelog_status",
-        "rating_commands",
-        "qsettings",
-        "gif_off",
-        "qpack",
-    ] {
-        let cmd = format!("/{cmd} ");
-        assert!(!normal.contains(&cmd), "{cmd}");
-        assert!(service.contains(&cmd), "{cmd}");
+    assert!(service.contains("/privacy"));
+    for cmd in ["changelog_post", "qsettings", "qpack"] {
+        assert!(!normal.contains(&format!("/{cmd} ")), "{cmd}");
     }
 }
 
@@ -2142,7 +2142,7 @@ async fn reputation_media_toxic_and_edited_nofuck() {
     ctx.send(message(CHAT, 6, BOB, "/rating")).await;
     let leaderboard = only_request(&ctx.mock, "sendMessage");
     let text = leaderboard.fields["text"].as_str().unwrap();
-    assert!(text.contains("Рейтинг") && text.contains("1. Алиса — 2"));
+    assert!(text.contains("Рейтинг") && text.contains("1. Алиса: 2"));
 
     for (n, kind, vote, status, expected, score) in [
         (
@@ -2994,6 +2994,11 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
         "group /help must not collapse into a blockquote"
     );
     ctx.mock.take_requests();
+    ctx.state
+        .chat_settings()
+        .set_auto_cleanup_secs(GROUP, Some(10))
+        .await
+        .unwrap();
     let mut spam = message(GROUP, 22, USER_B, "/help");
     spam["from"]["username"] = json!("user_b_nick");
     ctx.send(spam).await;
@@ -3013,6 +3018,12 @@ async fn command_cooldowns_are_admin_only_post_validation_and_chat_scoped() {
     ctx.send(message(GROUP, 23, USER_B, "/help")).await;
     ctx.drain().await;
     assert!(ctx.mock.take_requests().is_empty());
+
+    ctx.state
+        .chat_settings()
+        .set_auto_cleanup_secs(GROUP, None)
+        .await
+        .unwrap();
 
     // 10. `/cooldown reset` must immediately clear active timers so re-enabling does not block.
     ctx.send(message(GROUP, 24, ADMIN, "/cooldown reset")).await;
@@ -3582,4 +3593,380 @@ async fn daily_games_full_lifecycle_e2e() {
             .unwrap()
             .contains("снова в игре")
     );
+}
+
+#[tokio::test]
+async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not() {
+    const GROUP: i64 = -100_880_940;
+    const USER: i64 = 880_940;
+    let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    let mut cfg = (*ctx.state.cfg).clone();
+    cfg.telegram.auto_cleanup_secs = 45;
+    ctx.state.cfg = Arc::new(cfg);
+    ctx.send(message(GROUP, 1, USER, "Сообщение для статистики"))
+        .await;
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 901, BOT_ID, "Notice"));
+    ctx.send(message(GROUP, 2, USER, "/reg")).await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("теперь в списке")
+    );
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 904, BOT_ID, "Reputation"));
+    slovobot_pro::bot::telegram::send_event_notice(
+        &ctx.bot,
+        &ctx.state,
+        ChatId(GROUP),
+        None,
+        None,
+        slovobot_pro::bot::telegram::EventNotice::Reputation,
+        "Reputation",
+    )
+    .await
+    .unwrap();
+    let scheduled: Vec<i32> = sqlx::query_scalar(
+        "SELECT message_id FROM bot_event_notice_deletions WHERE chat_id = $1 ORDER BY message_id",
+    )
+    .bind(GROUP)
+    .fetch_all(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(scheduled, vec![901, 904]);
+    for (id, command) in [(902, "/stat"), (903, "/about")] {
+        ctx.mock
+            .set_response("sendMessage", message(GROUP, id, BOT_ID, "Reply"));
+        ctx.mock.take_requests();
+        ctx.send(message(GROUP, id + 100, USER, command)).await;
+        ctx.state.command_tasks.close();
+        ctx.state.command_tasks.wait().await;
+        ctx.state.command_tasks.reopen();
+        ctx.state.outbound.drain().await;
+        assert!(!ctx.mock.requests("sendMessage").is_empty(), "{command}");
+    }
+    ctx.mock
+        .set_response("sendSticker", message(GROUP, 905, BOT_ID, ""));
+    ctx.mock.take_requests();
+    ctx.send(reply(
+        message(GROUP, 1005, USER, "/q"),
+        message(GROUP, 1, USER, "Сообщение для статистики"),
+    ))
+    .await;
+    ctx.state.command_tasks.close();
+    ctx.state.command_tasks.wait().await;
+    ctx.state.command_tasks.reopen();
+    ctx.state.outbound.drain().await;
+    assert!(!ctx.mock.requests("sendSticker").is_empty());
+    let scheduled: Vec<i32> = sqlx::query_scalar(
+        "SELECT message_id FROM bot_event_notice_deletions WHERE chat_id = $1 ORDER BY message_id",
+    )
+    .bind(GROUP)
+    .fetch_all(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(scheduled, vec![901, 904]);
+    ctx.state.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn cleanup_settings_are_admin_only_and_persisted() {
+    const GROUP: i64 = -100_880_941;
+    const ADMIN: i64 = 880_941;
+    const USER: i64 = 880_942;
+    let Some(mut ctx) = TestContext::new(&[GROUP], &[ADMIN, USER]).await else {
+        return;
+    };
+    let mut cfg = (*ctx.state.cfg).clone();
+    cfg.telegram.auto_cleanup_secs = 45;
+    ctx.state.cfg = Arc::new(cfg);
+    ctx.mock
+        .set_response("getChatMember", member(ADMIN, "administrator"));
+    for (id, command, expected, stored) in [
+        (
+            1,
+            "/cleanup",
+            "Автоочистка служебных сообщений: 45 сек",
+            None,
+        ),
+        (
+            2,
+            "/cleanup 120",
+            "Автоочистка служебных сообщений: 120 сек",
+            Some(120_i32),
+        ),
+        (
+            3,
+            "/cleanup",
+            "Автоочистка служебных сообщений: 120 сек",
+            Some(120),
+        ),
+        (
+            4,
+            "/cleanup off",
+            "Автоочистка служебных сообщений: выключена",
+            Some(0),
+        ),
+        (
+            5,
+            "/cleanup reset",
+            "Автоочистка служебных сообщений: 45 сек",
+            None,
+        ),
+    ] {
+        ctx.mock.take_requests();
+        ctx.send(message(GROUP, id, ADMIN, command)).await;
+        let response = only_request(&ctx.mock, "sendMessage");
+        assert!(
+            response.fields["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(expected),
+            "{command}: {}",
+            response.fields["text"]
+        );
+        let actual: Option<i32> =
+            sqlx::query_scalar("SELECT auto_cleanup_secs FROM chats WHERE chat_id = $1")
+                .bind(GROUP)
+                .fetch_one(ctx.pool())
+                .await
+                .unwrap();
+        assert_eq!(actual, stored, "{command}");
+    }
+    ctx.mock
+        .set_response("getChatMember", member(USER, "member"));
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 6, USER, "/cleanup 120")).await;
+    assert!(
+        only_request(&ctx.mock, "sendMessage").fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Настраивать автоочистку могут только администраторы чата.")
+    );
+    let actual: Option<i32> =
+        sqlx::query_scalar("SELECT auto_cleanup_secs FROM chats WHERE chat_id = $1")
+            .bind(GROUP)
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    assert_eq!(actual, None);
+    ctx.state.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn help_hub_navigation_and_callback_boundaries() {
+    const GROUP: i64 = -100_880_943;
+    const OTHER_GROUP: i64 = -100_880_944;
+    const OWNER: i64 = 880_943;
+    const OTHER: i64 = 880_944;
+    let Some(mut ctx) = TestContext::new(&[GROUP, OTHER_GROUP], &[OWNER, OTHER]).await else {
+        return;
+    };
+    Arc::make_mut(&mut ctx.state.cfg).telegram.auto_cleanup_secs = 45;
+    ctx.send(message(GROUP, 1, OWNER, "/commands")).await;
+    let initial = only_request(&ctx.mock, "sendMessage");
+    let mut panel = message(GROUP, 1, BOT_ID, "Hub");
+    panel["reply_markup"] = initial.fields["reply_markup"].clone();
+    let data = |panel: &Value, view: &str| -> String {
+        panel["reply_markup"]["inline_keyboard"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|row| row.as_array().unwrap())
+            .filter_map(|button| button["callback_data"].as_str())
+            .find(|value| value.split(':').nth(2) == Some(view))
+            .unwrap()
+            .to_owned()
+    };
+    ctx.mock
+        .set_response("getChatMember", member(OTHER, "member"));
+    ctx.mock.take_requests();
+    ctx.callback("other", OTHER, &data(&panel, "quotes"), panel.clone())
+        .await;
+    let answer = only_request(&ctx.mock, "answerCallbackQuery");
+    assert_eq!(
+        answer.fields["text"],
+        "Это меню открыл другой участник. Откройте свое командой /commands"
+    );
+    assert_ne!(answer.fields["show_alert"], true);
+    assert!(ctx.mock.requests("editMessageText").is_empty());
+
+    ctx.mock.take_requests();
+    ctx.callback("admin-denied", OWNER, &data(&panel, "adm"), panel.clone())
+        .await;
+    let answer = only_request(&ctx.mock, "answerCallbackQuery");
+    assert_eq!(answer.fields["text"], "Только для администраторов чата");
+    assert_eq!(answer.fields["show_alert"], true);
+    assert!(ctx.mock.requests("editMessageText").is_empty());
+
+    let valid = data(&panel, "quotes");
+    for (id, mut foreign) in [
+        ("cross-chat", panel.clone()),
+        ("cross-panel", panel.clone()),
+    ] {
+        if id == "cross-chat" {
+            foreign["chat"] = chat(OTHER_GROUP);
+        } else {
+            foreign["reply_markup"] =
+                json!({"inline_keyboard": [[{"text":"Other", "callback_data":"qtop:other"}]]});
+        }
+        ctx.mock.take_requests();
+        ctx.callback(id, OWNER, &valid, foreign).await;
+        assert_eq!(
+            only_request(&ctx.mock, "answerCallbackQuery").fields["show_alert"],
+            true
+        );
+        assert!(ctx.mock.requests("editMessageText").is_empty());
+    }
+    ctx.mock
+        .set_response("getChatMember", member(OWNER, "administrator"));
+    sqlx::query(
+        "UPDATE bot_event_notice_deletions SET next_attempt_at = NOW() WHERE chat_id = $1 AND message_id = 1",
+    )
+    .bind(GROUP)
+    .execute(ctx.pool())
+    .await
+    .unwrap();
+    for view in ["quotes", "hub", "adm", "adm_pck"] {
+        ctx.mock.take_requests();
+        ctx.callback(view, OWNER, &data(&panel, view), panel.clone())
+            .await;
+        let edited = only_request(&ctx.mock, "editMessageText");
+        panel["reply_markup"] = edited.fields["reply_markup"].clone();
+        if view == "quotes" || view == "adm_pck" {
+            assert!(edited.fields["text"].as_str().unwrap().contains("/q"));
+        }
+        tokio::time::sleep(Duration::from_millis(650)).await;
+    }
+    let extended: bool = sqlx::query_scalar(
+        "SELECT next_attempt_at > NOW() + INTERVAL '30 seconds'
+         FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = 1",
+    )
+    .bind(GROUP)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert!(extended);
+    let claimed_deadline: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "UPDATE bot_event_notice_deletions SET next_attempt_at = NOW() + INTERVAL '5 minutes',
+         deleting = TRUE WHERE chat_id = $1 AND message_id = 1 RETURNING next_attempt_at",
+    )
+    .bind(GROUP)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    ctx.mock.take_requests();
+    ctx.callback("deleting", OWNER, &data(&panel, "hub"), panel)
+        .await;
+    assert!(ctx.mock.requests("editMessageText").is_empty());
+    let deadline: chrono::DateTime<Utc> = sqlx::query_scalar(
+        "SELECT next_attempt_at FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = 1",
+    )
+    .bind(GROUP)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    assert_eq!(deadline, claimed_deadline);
+    ctx.state.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn admin_welcome_replays_with_about_and_opens_hub() {
+    const GROUP: i64 = -100_880_945;
+    const USER: i64 = 880_945;
+    let Some(ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    let update = serde_json::from_value(json!({
+        "chat": chat(GROUP), "from": user(USER), "date": 1_767_225_600,
+        "old_chat_member": member(BOT_ID, "left"),
+        "new_chat_member": member(BOT_ID, "administrator")
+    }))
+    .unwrap();
+    handle_my_chat_member(ctx.bot.clone(), update, ctx.state.clone())
+        .await
+        .unwrap();
+    ctx.state.outbound.drain().await;
+    let welcome = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        !welcome.fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Дайте права администратора")
+    );
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 2, BOT_ID, "Replay"));
+    ctx.send(message(GROUP, 4, USER, "/about")).await;
+    let replay = only_request(&ctx.mock, "sendMessage");
+    assert_eq!(replay.fields["text"], welcome.fields["text"]);
+    let mut panel = message(GROUP, 2, BOT_ID, "Welcome");
+    panel["reply_markup"] = replay.fields["reply_markup"].clone();
+    let open = format!("h1:{GROUP}:open:0");
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 3, BOT_ID, "First hub"));
+    ctx.send(message(GROUP, 5, USER, "/commands")).await;
+    ctx.state.active_help_hubs.clear();
+    ctx.mock.take_requests();
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 4, BOT_ID, "Opened hub"));
+    ctx.mock.set_response("deleteMessage", json!(true));
+    ctx.callback("open", USER, &open, panel).await;
+    let hub = only_request(&ctx.mock, "sendMessage");
+    assert!(hub.fields["text"].as_str().unwrap().contains("/service"));
+    ctx.drain().await;
+    assert_eq!(
+        ctx.state.active_help_hubs.get(&GROUP).map(|id| *id),
+        Some(4)
+    );
+    assert_eq!(
+        only_request(&ctx.mock, "deleteMessage").fields["message_id"],
+        3
+    );
+    assert!(ctx.mock.requests("editMessageText").is_empty());
+}
+
+#[tokio::test]
+async fn configured_message_overrides_are_used() {
+    const GROUP: i64 = -100_880_946;
+    const USER: i64 = 880_946;
+    let Some(mut ctx) = TestContext::new(&[GROUP, USER], &[USER]).await else {
+        return;
+    };
+    let mut cfg = (*ctx.state.cfg).clone();
+    cfg.messages.group_welcome = "Custom welcome".to_owned();
+    cfg.messages.group_help = "Custom group help".to_owned();
+    cfg.messages.group_service = "Custom service".to_owned();
+    cfg.messages.private_help = "Custom private help".to_owned();
+    ctx.state.cfg = Arc::new(cfg);
+    let update = serde_json::from_value(json!({
+        "chat": chat(GROUP), "from": user(USER), "date": 1_767_225_600,
+        "old_chat_member": member(BOT_ID, "left"), "new_chat_member": member(BOT_ID, "member")
+    }))
+    .unwrap();
+    handle_my_chat_member(ctx.bot.clone(), update, ctx.state.clone())
+        .await
+        .unwrap();
+    ctx.state.outbound.drain().await;
+    assert_eq!(
+        only_request(&ctx.mock, "sendMessage").fields["text"],
+        "Custom welcome"
+    );
+    ctx.mock
+        .set_response("getChatMember", member(USER, "administrator"));
+    for (chat_id, id, command, expected) in [
+        (GROUP, 1, "/commands", "Custom group help"),
+        (GROUP, 2, "/service", "Custom service"),
+        (USER, 3, "/help", "Custom private help"),
+    ] {
+        ctx.mock.take_requests();
+        ctx.send(message(chat_id, id, USER, command)).await;
+        assert_eq!(
+            only_request(&ctx.mock, "sendMessage").fields["text"],
+            expected
+        );
+    }
 }
