@@ -8,6 +8,8 @@ updates:
       time: "04:00"
       timezone: UTC
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       rust-dependencies:
         patterns:
@@ -24,6 +26,8 @@ updates:
       time: "04:00"
       timezone: UTC
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: docker-compose
     directory: /
@@ -33,6 +37,8 @@ updates:
       time: "04:00"
       timezone: UTC
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     ignore:
       # Major PostgreSQL upgrades require an explicit pg_dump/pg_upgrade plan
       - dependency-name: "postgres"
@@ -46,6 +52,8 @@ updates:
       time: "04:00"
       timezone: UTC
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:

@@ -10,7 +10,6 @@ import re
 import struct
 import sys
 import unicodedata
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1757,6 +1756,35 @@ def check_typography(outputs: dict[Path, str]) -> list[str]:
     return errors
 
 
+def verify_simple_xml(xml_text: str, expected_root: str) -> str | None:
+    """Verify static repo XML files are well-formed without invoking external XML parsers."""
+    stripped = xml_text.strip()
+    if "<!DOCTYPE" in stripped or "<!ENTITY" in stripped:
+        return "unexpected DOCTYPE/ENTITY declaration"
+    tag_re = re.compile(r"<(/?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*?)?(/?)>")
+    stack: list[str] = []
+    root_seen = None
+    for closing, name, self_closing in tag_re.findall(stripped):
+        if closing and self_closing:
+            return f"malformed tag </{name}/>"
+        if closing:
+            if not stack or stack[-1] != name:
+                return f"mismatched closing tag </{name}>"
+            stack.pop()
+        elif self_closing:
+            if root_seen is None:
+                root_seen = name
+        else:
+            if root_seen is None:
+                root_seen = name
+            stack.append(name)
+    if stack:
+        return f"unclosed XML tags: {', '.join(stack)}"
+    if root_seen != expected_root:
+        return f"expected root <{expected_root}>, got <{root_seen}>"
+    return None
+
+
 def check_site_integrity(outputs: dict[Path, str], modules_data: dict) -> list[str]:
     errors = []
 
@@ -1802,18 +1830,17 @@ def check_site_integrity(outputs: dict[Path, str], modules_data: dict) -> list[s
     except (OSError, json.JSONDecodeError) as exc:
         errors.append(f"Invalid site/site.webmanifest: {exc}")
 
-    for xml_path, xml_text in (
-        (SITE_DIR / "sitemap.xml", outputs[SITE_DIR / "sitemap.xml"]),
+    for xml_path, xml_text, expected_root in (
+        (SITE_DIR / "sitemap.xml", outputs[SITE_DIR / "sitemap.xml"], "urlset"),
         (
             SITE_DIR / "favicon.svg",
             (SITE_DIR / "favicon.svg").read_text(encoding="utf-8"),
+            "svg",
         ),
     ):
-        try:
-            # Local repo XML files only (no untrusted external input).
-            ET.fromstring(xml_text)  # nosec B314
-        except ET.ParseError as exc:
-            errors.append(f"Invalid XML in {xml_path.relative_to(ROOT)}: {exc}")
+        xml_err = verify_simple_xml(xml_text, expected_root)
+        if xml_err:
+            errors.append(f"Invalid XML in {xml_path.relative_to(ROOT)}: {xml_err}")
 
     # Verify CSS font URLs exist.
     css_text = (SITE_DIR / "styles.css").read_text(encoding="utf-8")

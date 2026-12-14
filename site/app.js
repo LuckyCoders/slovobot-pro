@@ -174,18 +174,29 @@
       }
     }
 
+    var ALLOWED_STICKER_RE = /^(?:\.\.\/)?assets\/img\/[a-z0-9-]+\.webp$/;
+
     var triggers = document.querySelectorAll("[data-lightbox-src]");
     triggers.forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var src = btn.getAttribute("data-lightbox-src");
+        var rawSrc = (btn.getAttribute("data-lightbox-src") || "").trim();
         var alt = btn.getAttribute("data-lightbox-alt") || "";
         var label = btn.getAttribute("data-lightbox-caption") || alt;
-        if (!src) {
+        if (!ALLOWED_STICKER_RE.test(rawSrc)) {
+          return;
+        }
+        var safeUrl;
+        try {
+          safeUrl = new URL(rawSrc, window.location.href);
+        } catch (_err) {
+          return;
+        }
+        if (safeUrl.origin !== window.location.origin) {
           return;
         }
         clearStage();
         var img = document.createElement("img");
-        img.src = src;
+        img.src = safeUrl.pathname;
         img.alt = alt;
         img.width = 512;
         img.height = 512;
