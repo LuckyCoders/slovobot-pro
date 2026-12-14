@@ -6,15 +6,29 @@
   function redirectLegacyLangQuery() {
     var params = new URLSearchParams(window.location.search);
     var lang = (params.get("lang") || "").trim().toLowerCase();
-    if (!lang) {
+    if (lang !== "en" && lang !== "ru") {
       return;
     }
     var docLang = (document.documentElement.lang || "en").toLowerCase();
-    var hash = window.location.hash || "";
-    if (lang === "ru" && docLang !== "ru") {
-      window.location.replace("ru/" + hash);
-    } else if (lang === "en" && docLang !== "en") {
-      window.location.replace("../" + hash);
+    if (lang === docLang) {
+      return;
+    }
+    var alt = document.querySelector('link[rel="alternate"][hreflang="' + lang + '"]');
+    if (!alt) {
+      return;
+    }
+    var targetHref = alt.getAttribute("href");
+    if (!targetHref) {
+      return;
+    }
+    try {
+      var targetUrl = new URL(targetHref, window.location.href);
+      if (targetUrl.origin !== window.location.origin) {
+        return;
+      }
+      window.location.replace(targetUrl.pathname + (window.location.hash || ""));
+    } catch (_err) {
+      // Ignore malformed alternate URL.
     }
   }
 
@@ -59,7 +73,6 @@
 
     var toggle = document.getElementById("theme-toggle");
     if (toggle) {
-      toggle.setAttribute("aria-pressed", isDark ? "true" : "false");
       var nextLabel = isDark
         ? toggle.getAttribute("data-label-light")
         : toggle.getAttribute("data-label-dark");
@@ -198,8 +211,8 @@
         var img = document.createElement("img");
         img.src = safeUrl.pathname;
         img.alt = alt;
-        img.width = 512;
-        img.height = 512;
+        img.width = parseInt(btn.getAttribute("data-lightbox-width") || "512", 10) || 512;
+        img.height = parseInt(btn.getAttribute("data-lightbox-height") || "512", 10) || 512;
         stage.appendChild(img);
         caption.textContent = label;
         dialog.showModal();

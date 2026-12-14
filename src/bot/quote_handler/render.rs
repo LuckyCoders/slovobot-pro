@@ -12,8 +12,8 @@ use tracing::{debug, warn};
 use crate::bot::commands::{QuoteFlagOutput, parse_quote_flags};
 use crate::bot::telegram::{
     convert_message_entities, download_file_bytes, download_file_bytes_limited, extract_media_info,
-    extract_quote_entities, extract_special_card, is_forum_chat, resolve_role_badge, send_html,
-    send_png_document, send_png_photo, send_webp_sticker,
+    extract_quote_entities, extract_special_card, is_forum_chat, resolve_role_badge,
+    send_ephemeral_html, send_png_document, send_png_photo, send_webp_sticker,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::archive::{self, ArchivedMessage, UserRow};
@@ -155,29 +155,12 @@ pub async fn handle_quote_command(
             &messages.quote_group_intro
         };
         let hint = format!("{intro}\n{}", messages.quote_examples);
-        crate::bot::telegram::send_ephemeral_html(
-            bot,
-            state,
-            chat_id,
-            thread_id,
-            Some(msg.id),
-            &hint,
-        )
-        .await?;
+        send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), &hint).await?;
         return Ok(());
     };
 
     let Ok(_permit) = state.renderer.try_admit() else {
-        return send_html(
-            bot,
-            &state.metrics,
-            chat_id,
-            thread_id,
-            Some(msg.id),
-            QUOTE_BUSY,
-        )
-        .await
-        .map(|_| ());
+        return send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), QUOTE_BUSY).await;
     };
 
     let settings =
@@ -367,9 +350,9 @@ pub(super) async fn render_and_send_quote(
         Err(err) => {
             state.metrics.record_quote_render_failure();
             warn!(target: super::LOG_TARGET, error = %err, "quote render failed");
-            let _ = send_html(
+            let _ = send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 reply_to,

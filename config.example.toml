@@ -13,13 +13,13 @@ token = "<telegram-bot-token>"
 # Remove unengaged GIFs after a batch. 0 disables cleanup, 60 waits one minute.
 # The bot needs administrator status to receive reaction updates.
 gif_batch_cleanup_secs = 0
-# Remove short group replies after this many seconds. 0 disables cleanup.
-# Chat admins can override this with /cleanup.
+# Remove transient group replies after this many seconds. Interactive panels wait at least 120 seconds.
+# Set 0 to disable this timer. Chat admins can override it with /cleanup.
 auto_cleanup_secs = 45
-# Collapse long command replies (jokes, tops, stats, ratings, changelog) into <blockquote expandable>.
+# Collapse /anek and /ia jokes into <blockquote expandable> above either threshold.
 # Set either value to 0 to disable that threshold (both 0 disables collapsing).
-collapse_max_chars = 250
-collapse_max_lines = 6
+collapse_max_chars = 800
+collapse_max_lines = 15
 
 [database]
 # Required: PostgreSQL 19 connection URL (override via DATABASE_URL)

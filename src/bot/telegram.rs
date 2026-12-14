@@ -24,9 +24,10 @@ use crate::render::{PollOptionCard, QuoteEntity, QuoteEntityKind, QuoteSpecialCa
 
 /// Safe per-chunk ceiling (Telegram enforces 4096 UTF-16 code units for text messages).
 pub(super) const MAX_TELEGRAM_HTML_UTF16: usize = 3950;
-/// Default thresholds for collapsing long command replies into `<blockquote expandable>`.
-pub const DEFAULT_EXPANDABLE_HTML_MAX_CHARS: usize = 250;
-pub const DEFAULT_EXPANDABLE_HTML_MAX_LINES: usize = 6;
+/// Default thresholds for collapsing long jokes into `<blockquote expandable>`.
+pub const DEFAULT_EXPANDABLE_HTML_MAX_CHARS: usize = 800;
+pub const DEFAULT_EXPANDABLE_HTML_MAX_LINES: usize = 15;
+pub const INTERACTIVE_PANEL_MIN_CLEANUP_SECS: u64 = 120;
 const EXPANDABLE_BLOCKQUOTE_OPEN: &str = "<blockquote expandable>";
 const EXPANDABLE_BLOCKQUOTE_CLOSE: &str = "</blockquote>";
 const EXPANDABLE_WRAPPER_UTF16: usize =
@@ -62,7 +63,7 @@ pub async fn send_html(
     send_html_chunks(bot, metrics, chat_id, thread_id, reply_to, &chunks).await
 }
 
-/// Like [`send_html`] for long command output (jokes, tops, ratings, stats, changelog):
+/// Like [`send_html`] for long jokes:
 /// collapses it into `<blockquote expandable>` above the thresholds and prepends
 /// `<b>{title}:</b>` when the message does not already start with its own single-line
 /// `<b>...</b>` heading. Short messages are sent unchanged without the title.
@@ -238,6 +239,85 @@ pub async fn schedule_message_cleanup(
     upsert_message_cleanup(bot, state, chat_id, message_id, ttl, None).await
 }
 
+pub fn interactive_panel_cleanup_ttl(auto_cleanup_secs: u64) -> std::time::Duration {
+    if auto_cleanup_secs == 0 {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_secs(auto_cleanup_secs.max(INTERACTIVE_PANEL_MIN_CLEANUP_SECS))
+    }
+}
+
+pub(super) async fn schedule_interactive_panel_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    message: &Message,
+) -> AppResult<()> {
+    if message.chat.is_group() || message.chat.is_supergroup() {
+        let seconds = state
+            .chat_settings()
+            .auto_cleanup_secs(message.chat.id.0)
+            .await?;
+        schedule_message_cleanup(
+            bot,
+            state,
+            message.chat.id,
+            message.id,
+            interactive_panel_cleanup_ttl(seconds),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn refresh_interactive_panel_cleanup(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    message_id: MessageId,
+) -> AppResult<bool> {
+    if chat_id.0 >= 0 {
+        return Ok(true);
+    }
+    let seconds = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
+    let ttl = interactive_panel_cleanup_ttl(seconds);
+    if ttl.is_zero() {
+        cancel_message_cleanup(state, chat_id, message_id).await
+    } else {
+        schedule_message_cleanup(bot, state, chat_id, message_id, ttl).await
+    }
+}
+
+pub(super) async fn cancel_message_cleanup(
+    state: &AppState,
+    chat_id: ChatId,
+    message_id: MessageId,
+) -> AppResult<bool> {
+    let cancelled = sqlx::query_scalar(
+        "WITH cancelled AS (
+             DELETE FROM bot_event_notice_deletions
+             WHERE chat_id = $1 AND message_id = $2 AND NOT deleting
+             RETURNING 1
+         )
+         SELECT EXISTS (SELECT 1 FROM cancelled) OR NOT EXISTS (
+             SELECT 1 FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = $2
+         )",
+    )
+    .bind(chat_id.0)
+    .bind(message_id.0)
+    .fetch_one(state.db.pool())
+    .await?;
+    if cancelled {
+        cancel_cleanup_timer(state, chat_id, message_id);
+    }
+    Ok(cancelled)
+}
+
+fn cancel_cleanup_timer(state: &AppState, chat_id: ChatId, message_id: MessageId) {
+    if let Some((_, timer)) = state.outbound.cleanup_timers.remove(&(chat_id, message_id)) {
+        timer.cancel();
+    }
+}
+
 pub(super) async fn refresh_notice_cleanup(
     bot: &AppBot,
     state: &AppState,
@@ -245,17 +325,10 @@ pub(super) async fn refresh_notice_cleanup(
     message_id: MessageId,
     kind: &str,
 ) -> AppResult<bool> {
-    let ttl = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
-    if ttl != 0 {
-        return upsert_message_cleanup(
-            bot,
-            state,
-            chat_id,
-            message_id,
-            std::time::Duration::from_secs(ttl),
-            Some(kind),
-        )
-        .await;
+    let seconds = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
+    let ttl = interactive_panel_cleanup_ttl(seconds);
+    if !ttl.is_zero() {
+        return upsert_message_cleanup(bot, state, chat_id, message_id, ttl, Some(kind)).await;
     }
 
     // A chat can turn cleanup off while this panel still has an earlier deadline.
@@ -279,6 +352,9 @@ pub(super) async fn refresh_notice_cleanup(
     .bind(kind)
     .fetch_one(state.db.pool())
     .await?;
+    if active {
+        cancel_cleanup_timer(state, chat_id, message_id);
+    }
     Ok(active)
 }
 
@@ -379,10 +455,19 @@ pub async fn send_ephemeral_html(
     reply_to: Option<MessageId>,
     html: &str,
 ) -> AppResult<()> {
-    for (idx, chunk) in split_telegram_html(html, MAX_TELEGRAM_HTML_UTF16)
-        .iter()
-        .enumerate()
-    {
+    let chunks = split_telegram_html(html, MAX_TELEGRAM_HTML_UTF16);
+    send_ephemeral_html_chunks(bot, state, chat_id, thread_id, reply_to, &chunks).await
+}
+
+pub(super) async fn send_ephemeral_html_chunks(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    reply_to: Option<MessageId>,
+    chunks: &[String],
+) -> AppResult<()> {
+    for (idx, chunk) in chunks.iter().enumerate() {
         let sent = send_html_single(
             bot,
             &state.metrics,
@@ -423,19 +508,21 @@ pub async fn send_event_notice(
         false,
     )
     .await?;
-    if matches!(kind, EventNotice::Toxic | EventNotice::NoFuck) {
-        return Ok(());
-    }
-    if matches!(
-        kind,
-        EventNotice::Reputation | EventNotice::ReputationRejected
-    ) && let Err(err) = schedule_chat_message_cleanup(bot, state, &sent).await
-    {
-        warn!(
-            chat_id = chat_id.0,
-            error_kind = err.kind_str(),
-            "could not schedule bot notice cleanup"
-        );
+    match kind {
+        EventNotice::Toxic | EventNotice::NoFuck => return Ok(()),
+        EventNotice::Reputation
+        | EventNotice::ReputationRejected
+        | EventNotice::GifVote
+        | EventNotice::StickerVote
+        | EventNotice::ToxicRejected => {
+            if let Err(err) = schedule_chat_message_cleanup(bot, state, &sent).await {
+                warn!(
+                    chat_id = chat_id.0,
+                    error_kind = err.kind_str(),
+                    "could not schedule bot notice cleanup"
+                );
+            }
+        }
     }
     let actual_thread = sent.thread_id.map_or(1, |id| id.0.0);
     if sent.id.0 <= 0 || thread_id.is_some_and(|id| id.0.0 > 1 && id.0.0 != actual_thread) {
@@ -698,7 +785,7 @@ fn split_leading_bold_header(html: &str) -> Option<(&str, &str)> {
     Some((header, body))
 }
 
-/// Format an HTML message for Telegram using default collapse thresholds (`250` chars / `6` lines).
+/// Format an HTML message for Telegram using default collapse thresholds (`800` chars / `15` lines).
 pub fn format_telegram_html_chunks(html: &str, max_utf16: usize) -> Vec<String> {
     format_telegram_html_chunks_with_thresholds(
         html,
@@ -1685,10 +1772,28 @@ mod tests {
         for i in 1..=10 {
             rating.push_str(&format!("{i}. Участник {i}: {}\n", 100 - i));
         }
-        let chunks = format_telegram_html_chunks(&rating, MAX_TELEGRAM_HTML_UTF16);
+        let chunks = format_telegram_html_chunks_with_thresholds(
+            &rating,
+            None,
+            MAX_TELEGRAM_HTML_UTF16,
+            CollapseThresholds {
+                max_chars: 100,
+                max_lines: 6,
+            },
+        );
         assert_eq!(chunks.len(), 1);
         assert!(chunks[0].starts_with("<b>Рейтинг чата</b>\n<blockquote expandable>1. Участник 1"));
         assert!(chunks[0].ends_with("10. Участник 10: 90</blockquote>"));
+    }
+
+    #[test]
+    fn interactive_panel_cleanup_respects_off_and_floors_enabled_ttls() {
+        for (configured, expected) in [(0, 0), (10, 120), (45, 120), (300, 300)] {
+            assert_eq!(
+                interactive_panel_cleanup_ttl(configured),
+                std::time::Duration::from_secs(expected),
+            );
+        }
     }
 
     #[test]

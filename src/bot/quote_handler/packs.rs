@@ -4,14 +4,16 @@ use rand::RngExt;
 use teloxide::payloads::{AnswerCallbackQuerySetters, EditMessageTextSetters};
 use teloxide::prelude::*;
 use teloxide::types::{
-    ChatMemberKind, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputSticker, ParseMode,
-    StickerFormat,
+    ChatMemberKind, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputSticker, MessageId,
+    ParseMode, StickerFormat, ThreadId,
 };
 use tokio::sync::Mutex;
 use tracing::warn;
 
 use crate::bot::telegram::{
-    GROUP_ANONYMOUS_BOT_ID, is_chat_admin, is_message_from_chat_admin, send_html,
+    GROUP_ANONYMOUS_BOT_ID, cancel_message_cleanup, is_chat_admin, is_message_from_chat_admin,
+    refresh_interactive_panel_cleanup, schedule_chat_message_cleanup,
+    schedule_interactive_panel_cleanup, send_ephemeral_html, send_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::quotes::{self, LinkPackOutcome, StickerPackRow};
@@ -77,7 +79,7 @@ pub async fn handle_quote_pack_command(
     }
 
     if !is_message_from_chat_admin(bot, &state.metrics, msg).await {
-        crate::bot::telegram::send_ephemeral_html(
+        send_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -137,9 +139,9 @@ pub async fn handle_quote_pack_command(
             let new_title = match sanitize_custom_pack_title(raw_title) {
                 Ok(t) => t,
                 Err(hint) => {
-                    send_html(
+                    send_ephemeral_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -179,9 +181,9 @@ pub async fn handle_quote_pack_command(
 
             let Some(pack) = target_pack else {
                 drop(_pack_guard);
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -229,9 +231,9 @@ pub async fn handle_quote_pack_command(
                     if is_stickerset_invalid(&err_str) {
                         let _ = quotes::mark_pack_deleted(state.db.pool(), pack.id).await;
                         drop(_pack_guard);
-                        send_html(
+                        send_ephemeral_html(
                             bot,
-                            &state.metrics,
+                            state,
                             chat_id,
                             thread_id,
                             Some(msg.id),
@@ -240,9 +242,9 @@ pub async fn handle_quote_pack_command(
                         .await?;
                     } else if is_title_invalid(&err_str) {
                         drop(_pack_guard);
-                        send_html(
+                        send_ephemeral_html(
                             bot,
-                            &state.metrics,
+                            state,
                             chat_id,
                             thread_id,
                             Some(msg.id),
@@ -258,9 +260,9 @@ pub async fn handle_quote_pack_command(
                             "setStickerSetTitle failed"
                         );
                         drop(_pack_guard);
-                        send_html(
+                        send_ephemeral_html(
                             bot,
-                            &state.metrics,
+                            state,
                             chat_id,
                             thread_id,
                             Some(msg.id),
@@ -279,9 +281,9 @@ pub async fn handle_quote_pack_command(
                 .parse::<i32>()
                 .ok();
             let Some(pack_index) = idx.filter(|&n| n > 0) else {
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -302,9 +304,9 @@ pub async fn handle_quote_pack_command(
                 quotes::get_pack_by_index(state.db.pool(), chat_id.0, pack_index).await?
             else {
                 drop(_pack_guard);
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -334,9 +336,9 @@ pub async fn handle_quote_pack_command(
                 Err(err) if is_stickerset_invalid(&err.to_string()) => {
                     let _ = quotes::mark_pack_deleted(state.db.pool(), pack.id).await;
                     drop(_pack_guard);
-                    send_html(
+                    send_ephemeral_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -379,7 +381,7 @@ pub async fn handle_quote_pack_command(
                 match sanitize_custom_pack_title(rest) {
                     Ok(t) => Some(t),
                     Err(hint) => {
-                        send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), &hint)
+                        send_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), &hint)
                             .await?;
                         return Ok(());
                     }
@@ -387,9 +389,9 @@ pub async fn handle_quote_pack_command(
             };
 
             let Some(replied) = msg.reply_to_message() else {
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -412,9 +414,9 @@ pub async fn handle_quote_pack_command(
                 match prepare_sticker_source(bot, state, chat_id, replied, &settings).await {
                     Ok(v) => v,
                     Err(friendly) => {
-                        send_html(
+                        send_ephemeral_html(
                             bot,
-                            &state.metrics,
+                            state,
                             chat_id,
                             thread_id,
                             Some(msg.id),
@@ -501,9 +503,9 @@ pub async fn handle_quote_pack_command(
                 }
                 Err(PackCreateError::NeedsPrivateStart) => {
                     drop(_pack_guard);
-                    send_html(
+                    send_ephemeral_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -522,9 +524,9 @@ pub async fn handle_quote_pack_command(
                         "/qpack new failed"
                     );
                     drop(_pack_guard);
-                    send_html(
+                    send_ephemeral_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -541,9 +543,9 @@ pub async fn handle_quote_pack_command(
                     .and_then(|s| s.set_name.clone())
             });
             let Some(pack_name) = pack_name else {
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -563,9 +565,9 @@ pub async fn handle_quote_pack_command(
                     state
                         .metrics
                         .record_sticker_pack_op(StickerPackOp::Link, StickerPackOutcome::Error);
-                    send_html(
+                    send_ephemeral_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -703,8 +705,15 @@ pub async fn handle_quote_pack_command(
                                 kb,
                             );
                         } else {
-                            send_html(bot, &state.metrics, chat_id, thread_id, Some(msg.id), &html)
-                                .await?;
+                            send_ephemeral_html(
+                                bot,
+                                state,
+                                chat_id,
+                                thread_id,
+                                Some(msg.id),
+                                &html,
+                            )
+                            .await?;
                         }
                     }
                 }
@@ -719,9 +728,9 @@ pub async fn handle_quote_pack_command(
                     .count();
                 let import_cnt = static_cnt.min(MAX_REGULAR_STICKERS_PER_PACK as usize);
                 if import_cnt == 0 {
-                    send_html(
+                    send_ephemeral_html(
                         bot,
-                        &state.metrics,
+                        state,
                         chat_id,
                         thread_id,
                         Some(msg.id),
@@ -788,9 +797,9 @@ pub async fn handle_quote_pack_command(
                     .and_then(|s| s.set_name.clone())
             });
             let Some(pack_name) = pack_name else {
-                send_html(
+                send_ephemeral_html(
                     bot,
-                    &state.metrics,
+                    state,
                     chat_id,
                     thread_id,
                     Some(msg.id),
@@ -870,6 +879,7 @@ pub async fn handle_quote_pack_command(
                         .reply_markup(kb)
                         .await
                         .inspect_err(|err| state.metrics.record_telegram_error(err));
+                    schedule_interactive_panel_cleanup(bot, state, &status_msg).await?;
                 }
                 Err(PackImportError::NeedsPrivateStart) => {
                     let html = format!(
@@ -882,6 +892,7 @@ pub async fn handle_quote_pack_command(
                         .parse_mode(ParseMode::Html)
                         .await
                         .inspect_err(|err| state.metrics.record_telegram_error(err));
+                    schedule_chat_message_cleanup(bot, state, &status_msg).await?;
                 }
                 Err(PackImportError::Friendly(reason)) => {
                     let _ = bot
@@ -889,13 +900,14 @@ pub async fn handle_quote_pack_command(
                         .parse_mode(ParseMode::Html)
                         .await
                         .inspect_err(|err| state.metrics.record_telegram_error(err));
+                    schedule_chat_message_cleanup(bot, state, &status_msg).await?;
                 }
             }
         }
         _ => {
-            send_html(
+            send_ephemeral_html(
                 bot,
-                &state.metrics,
+                state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
@@ -910,6 +922,37 @@ pub async fn handle_quote_pack_command(
     }
 
     Ok(())
+}
+
+async fn publish_pack_confirmation(
+    bot: &AppBot,
+    state: &AppState,
+    chat_id: ChatId,
+    thread_id: Option<ThreadId>,
+    message_id: MessageId,
+    html: &str,
+) -> AppResult<()> {
+    let panel_active = refresh_interactive_panel_cleanup(bot, state, chat_id, message_id)
+        .await
+        .inspect_err(|err| state.metrics.record_app_error(err))
+        .unwrap_or(false);
+    if panel_active
+        && bot
+            .edit_message_text(chat_id, message_id, html)
+            .parse_mode(ParseMode::Html)
+            .await
+            .inspect_err(|err| state.metrics.record_telegram_error(err))
+            .is_ok()
+        && cancel_message_cleanup(state, chat_id, message_id)
+            .await
+            .inspect_err(|err| state.metrics.record_app_error(err))
+            .unwrap_or(false)
+    {
+        return Ok(());
+    }
+    send_html(bot, &state.metrics, chat_id, thread_id, None, html)
+        .await
+        .map(|_| ())
 }
 
 /// Handle `qpack:` inline button callbacks.
@@ -955,6 +998,7 @@ pub async fn handle_qpack_callback(
             state.cfg.quotes.default_scale,
         )
         .await?;
+        refresh_interactive_panel_cleanup(bot, state, chat_id, msg.id).await?;
         cycle_pack_emoji(&mut settings);
         quotes::upsert_settings(state.db.pool(), &settings).await?;
 
@@ -1003,6 +1047,9 @@ pub async fn handle_qpack_callback(
             .entry(chat_id.0)
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone();
+        let _ = refresh_interactive_panel_cleanup(bot, state, chat_id, msg.id)
+            .await
+            .inspect_err(|err| state.metrics.record_app_error(err));
         let _pack_guard = chat_lock.lock().await;
 
         let created = create_next_pack_locked(
@@ -1033,11 +1080,16 @@ pub async fn handle_qpack_callback(
                     escape_html(&emoji_preview),
                     pack.pack_index,
                 );
-                let _ = bot
-                    .edit_message_text(chat_id, msg.id, done_html)
-                    .parse_mode(ParseMode::Html)
-                    .await
-                    .inspect_err(|err| state.metrics.record_telegram_error(err));
+                let _ = publish_pack_confirmation(
+                    bot,
+                    state,
+                    chat_id,
+                    msg.thread_id,
+                    msg.id,
+                    &done_html,
+                )
+                .await
+                .inspect_err(|err| state.metrics.record_app_error(err));
                 let _ = bot
                     .answer_callback_query(q.id.clone())
                     .text("Новый стикерпак создан!")
@@ -1105,6 +1157,9 @@ pub async fn handle_qpack_callback(
             .await
             .inspect_err(|err| state.metrics.record_telegram_error(err));
 
+        let _ = refresh_interactive_panel_cleanup(bot, state, chat_id, msg.id)
+            .await
+            .inspect_err(|err| state.metrics.record_app_error(err));
         let progress_html = format!(
             "⏳ Импортирую стикерпак «{}» (<code>{}</code>) в новый пак чата. Это может занять до 30 секунд...",
             escape_html(&pending.source_pack_title),
@@ -1119,6 +1174,7 @@ pub async fn handle_qpack_callback(
         let bot_c = bot.clone();
         let state_c = state.clone();
         let msg_id = msg.id;
+        let thread_id = msg.thread_id;
         let caller_uid = q.from.id.0;
         let token_owned = token.to_owned();
 
@@ -1144,13 +1200,15 @@ pub async fn handle_qpack_callback(
             match res {
                 Ok(report) => {
                     let done_html = format_import_success_html(&report);
-                    let _ = bot_c
-                        .edit_message_text(chat_id, msg_id, done_html)
-                        .parse_mode(ParseMode::Html)
+                    let _ = publish_pack_confirmation(&bot_c, &state_c, chat_id, thread_id, msg_id, &done_html)
                         .await
-.inspect_err(|err| state_c.metrics.record_telegram_error(err));
+                        .inspect_err(|err| state_c.metrics.record_app_error(err));
                 }
                 Err(PackImportError::NeedsPrivateStart | PackImportError::AnonymousNeedsButton { .. }) => {
+                    let panel_active = refresh_interactive_panel_cleanup(&bot_c, &state_c, chat_id, msg_id)
+                        .await
+                        .inspect_err(|err| state_c.metrics.record_app_error(err))
+                        .unwrap_or(false);
                     state_c
                         .pending_pack_imports
                         .insert(token_owned.clone(), pending.clone());
@@ -1162,12 +1220,18 @@ pub async fn handle_qpack_callback(
                         "Сначала откройте ЛС с @{} и нажмите /start (требование Telegram), затем снова нажмите кнопку ниже.",
                         escape_html(&state_c.bot_username),
                     );
-                    let _ = bot_c
-                        .edit_message_text(chat_id, msg_id, html)
+                    if !panel_active || bot_c
+                        .edit_message_text(chat_id, msg_id, &html)
                         .parse_mode(ParseMode::Html)
-                        .reply_markup(kb)
+                        .reply_markup(kb.clone())
                         .await
-.inspect_err(|err| state_c.metrics.record_telegram_error(err));
+                        .inspect_err(|err| state_c.metrics.record_telegram_error(err))
+                        .is_err()
+                    {
+                        state_c.outbound.enqueue_ephemeral_markup_html(
+                            &bot_c, &state_c, chat_id, thread_id, None, html, kb,
+                        );
+                    }
                 }
                 Err(PackImportError::Friendly(reason)) => {
                     let _ = bot_c
@@ -1230,6 +1294,7 @@ pub async fn handle_qpack_callback(
             return Ok(());
         }
 
+        refresh_interactive_panel_cleanup(bot, state, chat_id, msg.id).await?;
         quotes::set_active_pack(state.db.pool(), chat_id.0, pack.id).await?;
         let packs = quotes::list_chat_packs(state.db.pool(), chat_id.0).await?;
         drop(_pack_guard);

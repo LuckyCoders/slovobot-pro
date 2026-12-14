@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
   <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
@@ -41,7 +41,7 @@
           <a href="./" hreflang="en" lang="en" aria-current="page">EN</a>
           <a href="../ru/privacy-policy/" hreflang="ru" lang="ru">RU</a>
         </div>
-        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Switch to dark theme" data-label-dark="Switch to dark theme" data-label-light="Switch to light theme" aria-pressed="false">
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Switch to dark theme" data-label-dark="Switch to dark theme" data-label-light="Switch to light theme">
           <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
@@ -57,23 +57,23 @@
   <main id="main">
     <article class="wrap policy-article">
       <h1>Privacy Policy</h1>
-      <p class="sub-cta">Last updated 2026-12-14 (Slovobot v1.4.2)</p>
+      <p class="sub-cta">Last updated 2026-12-14 (Slovobot v1.4.3)</p>
       <h2>1. Scope and operator</h2>
       <p>This policy covers the hosted Telegram bot <code>@slovobot_pro_bot</code> operated by Alexander Goncharov (<code>websanya</code>). If you run your own self-hosted copy from GitHub, your server operator controls that database.</p>
-      <p>Contact the operator via Telegram (<code>https://t.me/websanya</code>) or GitHub (<code>https://github.com/websanya/slovobot-pro/security</code>) for privacy or deletion questions.</p>
+      <p>Contact the operator directly via <a href="https://t.me/websanya">Telegram</a> for privacy or full data-deletion requests. Use <a href="https://github.com/websanya/slovobot-pro/security">GitHub Security Advisories</a> only for security vulnerability reports.</p>
       <h2>2. What the bot stores</h2>
       <p>To compute group statistics, word counts, reputation, daily games, and multi-message <code>/q</code> quotes, the bot stores Telegram chat IDs, user IDs, display names/usernames, message metadata, message texts (when archiving is enabled for the group), and Telegram <code>file_id</code> references.</p>
-      <p>Media files are not bulk-mirrored to disk. Assets for quote stickers are fetched from Telegram on demand and kept only briefly in bounded cache.</p>
-      <h2>3. What the bot never stores</h2>
-      <p>Phone numbers from shared Telegram contacts and exact GPS coordinates from shared locations are stripped and never written to PostgreSQL.</p>
-      <p>The bot does not sell data, run ad trackers, or link user profiles across unrelated chats for analytics.</p>
+      <p>Media files are not bulk-mirrored to disk. Assets for quote stickers are fetched from Telegram on demand and kept only briefly in bounded cache. GIFs shared in groups feed the server-wide GIF pool (<code>GIF_POOL_SCOPE=global</code>), while stickers stay scoped per chat.</p>
+      <h2>3. Third-party processors and what is never stored</h2>
+      <p>Phone numbers from shared Telegram contacts and exact GPS coordinates from shared locations are stripped and never written to PostgreSQL. Plain-text messages remain subject to group archiving unless stats-only mode is enabled.</p>
+      <p>All bot traffic passes through Telegram Bot API. If the optional <code>/ia</code> command is configured with an OpenAI-compatible API key, only the prompt topic sent to <code>/ia</code> is forwarded to that configured model provider. The bot does not sell data or run ad trackers.</p>
       <h2>4. Your controls inside Telegram</h2>
-      <p>Any chat member can run <code>/forget_me</code> in a group to immediately erase all of their archived message texts in that chat while preserving aggregate message counters.</p>
+      <p>Any chat member can run <code>/forget_me</code> in a group to immediately erase all of their archived message texts in that chat while preserving aggregate counters. User ID and display name records for counters can be removed by contacting the operator.</p>
       <p>Group administrators can run <code>/privacy</code> to switch the chat to stats-only mode (stopping text archiving), wipe archived message texts for the chat on demand, or enable automatic archive redaction if the bot is removed from the group.</p>
       <p>Admins can also control how quickly noisy bot replies disappear via <code>/cleanup</code>.</p>
-      <h2>5. Retention and security</h2>
-      <p>Data stays in PostgreSQL for the lifetime of the chat unless cleared via <code>/forget_me</code>, <code>/privacy</code>, or bot removal with auto-cleanup enabled. Encrypted backups exist solely for disaster recovery.</p>
-      <p>Security reports should use GitHub Private Vulnerability Reporting on <code>websanya/slovobot-pro</code> rather than public issues.</p>
+      <h2>5. Retention, backups, and logs</h2>
+      <p>Data stays in PostgreSQL for the lifetime of the chat unless cleared via <code>/forget_me</code>, <code>/privacy</code>, or bot removal with auto-cleanup enabled. Encrypted backups exist solely for disaster recovery and rotate out on the host&#x27;s retention schedule (previously archived texts remain in old snapshots until those snapshots expire).</p>
+      <p>Container logs are capped (<code>10 MB x 3</code> rotated files) and record structured operational events without secrets or message bodies.</p>
     </article>
   </main>
 

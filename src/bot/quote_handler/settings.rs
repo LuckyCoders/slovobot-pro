@@ -3,7 +3,8 @@ use teloxide::prelude::*;
 use teloxide::types::{InlineKeyboardButton, InlineKeyboardMarkup, ParseMode};
 
 use crate::bot::telegram::{
-    is_chat_admin, is_forum_chat, is_group_chat, is_message_from_chat_admin, send_ephemeral_html,
+    is_chat_admin, is_forum_chat, is_group_chat, is_message_from_chat_admin,
+    refresh_interactive_panel_cleanup, send_ephemeral_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::quotes::{self, QuoteSettings};
@@ -153,6 +154,7 @@ pub async fn handle_qsettings_callback(
         _ => return Ok(()),
     }
 
+    refresh_interactive_panel_cleanup(bot, state, msg.chat.id, msg.id).await?;
     quotes::upsert_settings(state.db.pool(), &settings).await?;
     let (text, kb) = render_qsettings_ui(
         &settings,

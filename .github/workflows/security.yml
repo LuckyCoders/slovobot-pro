@@ -183,7 +183,7 @@ jobs:
       - name: Run Bandit SAST (-ll)
         run: |
           python3 -m pip install --no-cache-dir 'bandit[sarif]==1.9.4'
-          bandit -ll -f sarif -o bandit.sarif scripts/build-site.py docs/diagrams/build_diagrams.py
+          bandit -ll -f sarif -o bandit.sarif -r scripts docs/diagrams
 
       - name: Upload Bandit SARIF (public repos / non-fork PRs)
         if: always() && hashFiles('bandit.sarif') != '' && github.event.repository.private == false && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

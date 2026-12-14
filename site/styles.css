@@ -896,6 +896,10 @@ summary {
   gap: 12px;
 }
 
+summary > span {
+  min-width: 0;
+}
+
 summary::-webkit-details-marker {
   display: none;
 }

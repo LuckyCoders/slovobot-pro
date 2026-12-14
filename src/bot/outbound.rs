@@ -17,9 +17,11 @@ use tokio_util::task::TaskTracker;
 use tracing::{Instrument, debug, error, info_span, warn};
 
 use crate::bot::telegram::{
-    CollapseThresholds, EventNotice, MAX_TELEGRAM_HTML_UTF16, is_thread_not_found,
-    schedule_chat_message_cleanup, schedule_message_cleanup, send_ephemeral_html,
-    send_event_notice, send_html, send_html_with_collapse_title, split_telegram_html,
+    CollapseThresholds, EventNotice, MAX_TELEGRAM_HTML_UTF16,
+    format_telegram_html_chunks_with_thresholds, is_thread_not_found,
+    schedule_interactive_panel_cleanup, schedule_message_cleanup, send_ephemeral_html,
+    send_ephemeral_html_chunks, send_event_notice, send_html, send_html_with_collapse_title,
+    split_telegram_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::media_pool;
@@ -705,8 +707,19 @@ impl OutboundSender {
                 ephemeral,
             } => {
                 if ephemeral {
-                    if let Err(err) =
-                        send_ephemeral_html(bot, state, chat_id, thread_id, reply_to, &html).await
+                    let chunks = match collapse {
+                        Some((title, thresholds)) => format_telegram_html_chunks_with_thresholds(
+                            &html,
+                            title.as_deref(),
+                            MAX_TELEGRAM_HTML_UTF16,
+                            thresholds,
+                        ),
+                        None => split_telegram_html(&html, MAX_TELEGRAM_HTML_UTF16),
+                    };
+                    if let Err(err) = send_ephemeral_html_chunks(
+                        bot, state, chat_id, thread_id, reply_to, &chunks,
+                    )
+                    .await
                     {
                         state
                             .metrics
@@ -749,14 +762,12 @@ impl OutboundSender {
                 Ok(sent) if sent.chat.is_group() || sent.chat.is_supergroup() => {
                     let result = async {
                         let seconds = state.chat_settings().auto_cleanup_secs(chat_id.0).await?;
-                        schedule_message_cleanup(
-                            bot,
-                            state,
-                            chat_id,
-                            sent.id,
-                            delete_after.min(Duration::from_secs(seconds)),
-                        )
-                        .await
+                        let ttl = if seconds > 0 {
+                            delete_after.min(Duration::from_secs(seconds))
+                        } else {
+                            delete_after
+                        };
+                        schedule_message_cleanup(bot, state, chat_id, sent.id, ttl).await
                     }
                     .await;
                     if let Err(err) = result {
@@ -866,7 +877,7 @@ impl OutboundSender {
                     .record_telegram_send_duration_ms(started.elapsed().as_millis() as u64);
                 if let Ok(ref sent) = res
                     && ephemeral
-                    && let Err(err) = schedule_chat_message_cleanup(bot, state, sent).await
+                    && let Err(err) = schedule_interactive_panel_cleanup(bot, state, sent).await
                 {
                     state
                         .metrics

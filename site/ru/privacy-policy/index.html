@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none';">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8fafc" media="(prefers-color-scheme: light)">
   <meta id="meta-theme-color" name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)">
@@ -41,7 +41,7 @@
           <a href="../../privacy-policy/" hreflang="en" lang="en">EN</a>
           <a href="./" hreflang="ru" lang="ru" aria-current="page">RU</a>
         </div>
-        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Включить темную тему" data-label-dark="Включить темную тему" data-label-light="Включить светлую тему" aria-pressed="false">
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="Включить темную тему" data-label-dark="Включить темную тему" data-label-light="Включить светлую тему">
           <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
@@ -57,23 +57,23 @@
   <main id="main">
     <article class="wrap policy-article">
       <h1>Политика приватности</h1>
-      <p class="sub-cta">Обновлено 2026-12-14 (Словобот v1.4.2)</p>
+      <p class="sub-cta">Обновлено 2026-12-14 (Словобот v1.4.3)</p>
       <h2>1. Область действия и оператор</h2>
       <p>Эта политика относится к публичному Telegram-боту <code>@slovobot_pro_bot</code>, который поддерживает Александр Гончаров (<code>websanya</code>). Если вы запускаете собственный экземпляр из репозитория на GitHub, за хранение данных отвечает владелец вашего сервера.</p>
-      <p>По вопросам приватности и удаления данных можно написать оператору в Telegram (<code>https://t.me/websanya</code>) или через раздел безопасности на GitHub (<code>https://github.com/websanya/slovobot-pro/security</code>).</p>
+      <p>По вопросам приватности и полного удаления данных пишите оператору в <a href="https://t.me/websanya">Telegram</a>. Раздел <a href="https://github.com/websanya/slovobot-pro/security">безопасности на GitHub</a> предназначен только для сообщений об уязвимостях.</p>
       <h2>2. Какие данные бот хранит</h2>
       <p>Для работы статистики, топа слов, репутации, игр дня и цитат <code>/q</code> бот сохраняет идентификаторы чата и пользователей Telegram, отображаемые имена и юзернеймы, метаданные сообщений, тексты сообщений (если в группе включен архив) и идентификаторы <code>file_id</code> в Telegram.</p>
-      <p>Медиафайлы целиком на диск не скачиваются. Картинки для цитат подтягиваются из Telegram по запросу и лежат только в ограниченном кэше.</p>
-      <h2>3. Что бот никогда не записывает</h2>
-      <p>Номера телефонов из пересланных контактов и точные GPS-координаты геолокаций отбрасываются и в базу PostgreSQL не попадают.</p>
-      <p>Бот не продает данные, не использует рекламные трекеры и не строит сквозной профиль участника между разными группами.</p>
+      <p>Медиафайлы целиком на диск не скачиваются. Картинки для цитат подтягиваются из Telegram по запросу и лежат только в ограниченном кэше. Гифки из групп пополняют общий серверный пул (<code>GIF_POOL_SCOPE=global</code>), а стикеры остаются привязанными к конкретному чату.</p>
+      <h2>3. Сторонние сервисы и что бот никогда не записывает</h2>
+      <p>Номера телефонов из пересланных контактов и точные GPS-координаты геолокаций отбрасываются и в базу PostgreSQL не попадают. Обычные текстовые сообщения попадают в архив чата, пока админ не включил режим только статистики.</p>
+      <p>Весь обмен идет через Telegram Bot API. Если на сервере настроен ключ OpenAI-совместимого API для команды <code>/ia</code>, стороннему провайдеру передается только текст темы из вызова <code>/ia</code>. Бот не продает данные и не использует рекламные трекеры.</p>
       <h2>4. Управление данными прямо в Telegram</h2>
-      <p>Любой участник может выполнить <code>/forget_me</code> в группе и сразу стереть все свои сохраненные тексты в этом чате, сохранив общие счетчики активности.</p>
+      <p>Любой участник может выполнить <code>/forget_me</code> в группе и сразу стереть все свои сохраненные тексты в этом чате, сохранив общие счетчики. Полное удаление записи <code>user_id</code> и отображаемого имени выполняется по запросу оператору.</p>
       <p>Администратор чата может через <code>/privacy</code> перевести группу в режим только статистики (без сохранения текстов), очистить архив текстов по запросу или включить автоматическую очистку архива при удалении бота из группы.</p>
       <p>Время жизни шумных служебных сообщений бота в чате регулируется командой <code>/cleanup</code>.</p>
-      <h2>5. Сроки хранения и безопасность</h2>
-      <p>Данные хранятся в PostgreSQL, пока чат пользуется ботом или пока их не удалят через <code>/forget_me</code>, <code>/privacy</code> либо удаление бота с включенной автоочисткой. Шифрованные бэкапы используются только для восстановления после сбоев.</p>
-      <p>О найденных уязвимостях сообщайте через GitHub Private Vulnerability Reporting в репозитории <code>websanya/slovobot-pro</code>.</p>
+      <h2>5. Сроки хранения, бэкапы и логи</h2>
+      <p>Данные хранятся в PostgreSQL, пока чат пользуется ботом или пока их не удалят через <code>/forget_me</code>, <code>/privacy</code> либо удаление бота с включенной автоочисткой. Шифрованные бэкапы нужны только для восстановления после сбоев и удаляются по ротации хоста (удаленные через <code>/forget_me</code> тексты исчезают из старых снимков по мере их истечения).</p>
+      <p>Логи контейнера ограничены по объему (<code>10 МБ x 3</code> файла) и содержат только технические события без секретов и текстов переписки.</p>
     </article>
   </main>
 

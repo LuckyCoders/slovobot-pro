@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use teloxide::adaptors::throttle::Limits;
 use teloxide::prelude::*;
+use teloxide::types::MessageId;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
@@ -21,6 +22,8 @@ use slovobot_pro::bot::handlers::{
     handle_callback_query, handle_edited_message, handle_message, handle_message_reaction,
     handle_message_reaction_count, handle_my_chat_member,
 };
+use slovobot_pro::bot::outbound::{OutboundJob, OutboundPriority};
+use slovobot_pro::bot::telegram::{CollapseThresholds, EventNotice, send_event_notice};
 use slovobot_pro::bot::{AppBot, AppState};
 use slovobot_pro::config::AppConfig;
 use slovobot_pro::db::Database;
@@ -177,12 +180,7 @@ impl TestContext {
 
     async fn drain(&self) {
         loop {
-            self.state.command_tasks.close();
-            tokio::time::timeout(Duration::from_secs(20), self.state.command_tasks.wait())
-                .await
-                .expect("offloaded Telegram commands finished");
-            self.state.command_tasks.reopen();
-            self.state.outbound.drain().await;
+            self.drain_commands().await;
             self.state.tasks.close();
             tokio::time::timeout(Duration::from_secs(20), self.state.tasks.wait())
                 .await
@@ -195,6 +193,15 @@ impl TestContext {
                 break;
             }
         }
+    }
+
+    async fn drain_commands(&self) {
+        self.state.command_tasks.close();
+        tokio::time::timeout(Duration::from_secs(20), self.state.command_tasks.wait())
+            .await
+            .expect("offloaded Telegram commands finished");
+        self.state.command_tasks.reopen();
+        self.state.outbound.drain().await;
     }
 }
 
@@ -352,6 +359,49 @@ async fn anek_dispatches_periods_rotates_search_and_reports_empty_results() {
         );
     }
     source.finish().await;
+}
+
+#[tokio::test]
+async fn group_anek_collapses_long_jokes_and_cleans_up_errors() {
+    const GROUP: i64 = -100_880_946;
+    const USER: i64 = 880_946;
+    let Some(mut ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    let cooldowns = &mut Arc::make_mut(&mut ctx.state.cfg).cooldowns;
+    cooldowns.user_secs = 0;
+    cooldowns.global_secs = 0;
+    ctx.state.auto_cleanup_secs.insert(GROUP, 45);
+    let archive = format!(
+        r#"<div class="topicbox" data-id="550010"><div class="text">Длинный анекдот {}</div></div>"#,
+        "а".repeat(801)
+    );
+    let source = anek_mock::AnekMock::start(&[
+        ("/release/anekdot/year/2004/", 200, &archive),
+        ("/search/?query=missing", 200, ""),
+    ])
+    .await;
+    ctx.state.anekdot_base_url = source.base_url.clone().into();
+    for (id, command, expected) in [
+        (901, "/anek 2004", "Длинный анекдот"),
+        (902, "/anek missing", "По этой теме анекдотов не нашлось."),
+    ] {
+        ctx.mock.take_requests();
+        ctx.mock
+            .set_response("sendMessage", message(GROUP, id, BOT_ID, "Reply"));
+        ctx.send(message(GROUP, id - 900, USER, command)).await;
+        ctx.drain_commands().await;
+        let reply = only_request(&ctx.mock, "sendMessage");
+        let text = reply.fields["text"].as_str().unwrap();
+        assert!(text.contains(expected), "{text}");
+        assert_eq!(text.contains("<blockquote expandable>"), id == 901);
+        assert_eq!(
+            cleanup_ttl(ctx.pool(), GROUP, id).await,
+            (id == 902).then_some(45)
+        );
+    }
+    source.finish().await;
+    ctx.state.shutdown.cancel();
 }
 
 #[tokio::test]
@@ -1766,6 +1816,9 @@ async fn group_sticker_pack_lifecycle() {
             .contains("(2/120)")
     );
     ctx.mock.take_requests();
+    ctx.state.auto_cleanup_secs.insert(GROUP, 45);
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 901, BOT_ID, "Pack reply"));
 
     sqlx::query(
         "UPDATE sticker_packs SET sticker_count = 118 WHERE chat_id = $1 AND pack_index = 1",
@@ -1778,7 +1831,7 @@ async fn group_sticker_pack_lifecycle() {
         .enqueue_ok("getStickerSet", sticker_set(PACK, "Test pack", &stickers));
     ctx.send(reply(message(GROUP, 4, ADMIN, "/qs"), source))
         .await;
-    ctx.drain().await;
+    ctx.drain_commands().await;
     assert_eq!(
         only_request(&ctx.mock, "getStickerSet").fields["name"],
         PACK
@@ -1792,12 +1845,27 @@ async fn group_sticker_pack_lifecycle() {
             .unwrap()
             .contains("заполнен (120/120)")
     );
+    let markup = &overflow.fields["reply_markup"];
+    let callback_data = markup["inline_keyboard"][0][0]["callback_data"]
+        .as_str()
+        .unwrap();
+    assert!(callback_data.starts_with("qpack:new:"));
+    assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 901).await, Some(120));
+    let mut panel = message(GROUP, 901, BOT_ID, "Full pack");
+    panel["reply_markup"] = markup.clone();
+    ctx.mock.take_requests();
+
+    ctx.callback("create-next-pack", ADMIN, callback_data, panel)
+        .await;
+    let edit = only_request(&ctx.mock, "editMessageText");
     assert!(
-        overflow.fields["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        edit.fields["text"]
             .as_str()
             .unwrap()
-            .starts_with("qpack:new:")
+            .contains("Создан стикерпак #2")
     );
+    assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 901).await, None);
+    ctx.state.auto_cleanup_secs.insert(GROUP, 0);
     ctx.mock.take_requests();
 
     ctx.send(message(GROUP, 5, ADMIN, "/qpack rename #1 Новое название"))
@@ -2755,13 +2823,9 @@ async fn word_stats_exclude_forwards_and_dms_track_edits_and_cap_top_at_20() {
         .unwrap()
         .to_owned();
     assert!(top_text.contains("Топ-20 слов чата"));
-    assert!(top_text.contains("<blockquote expandable>"));
+    assert!(!top_text.contains("<blockquote expandable>"));
     let word_lines = top_text
         .lines()
-        .map(|line| {
-            line.trim_start_matches("<blockquote expandable>")
-                .trim_end_matches("</blockquote>")
-        })
         .filter(|line| line.ends_with(')'))
         .filter(|line| {
             line.chars()
@@ -3597,6 +3661,81 @@ async fn daily_games_full_lifecycle_e2e() {
 }
 
 #[tokio::test]
+async fn outbound_auto_delete_uses_its_own_ttl_when_chat_cleanup_is_off() {
+    const GROUP: i64 = -100_880_947;
+    const USER: i64 = 880_947;
+    let Some(ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    ctx.send(message(GROUP, 1, USER, "Setup")).await;
+    for (id, chat_ttl, expected) in [(901, 0, 60), (902, 10, 10)] {
+        ctx.state.auto_cleanup_secs.insert(GROUP, chat_ttl);
+        ctx.mock
+            .set_response("sendMessage", message(GROUP, id, BOT_ID, "Cooldown"));
+        assert!(ctx.state.outbound.enqueue_auto_delete_html(
+            &ctx.bot,
+            &ctx.state,
+            ChatId(GROUP),
+            None,
+            "Cooldown",
+            Duration::from_secs(60),
+        ));
+        ctx.state.outbound.drain().await;
+        assert_eq!(cleanup_ttl(ctx.pool(), GROUP, id).await, Some(expected));
+    }
+    ctx.state.shutdown.cancel();
+}
+
+#[tokio::test]
+async fn outbound_ephemeral_html_keeps_expandable_formatting() {
+    const GROUP: i64 = -100_880_948;
+    const USER: i64 = 880_948;
+    let Some(ctx) = TestContext::new(&[GROUP], &[USER]).await else {
+        return;
+    };
+    ctx.send(message(GROUP, 1, USER, "Setup")).await;
+    ctx.state.auto_cleanup_secs.insert(GROUP, 45);
+    ctx.mock
+        .set_response("sendMessage", message(GROUP, 901, BOT_ID, "Reply"));
+    assert!(ctx.state.outbound.enqueue(
+        ctx.bot.clone(),
+        ctx.state.clone(),
+        OutboundPriority::Interactive,
+        Duration::from_secs(30),
+        OutboundJob::Html {
+            chat_id: ChatId(GROUP),
+            thread_id: None,
+            reply_to: Some(MessageId(1)),
+            html: "а".repeat(801),
+            collapse: Some((Some("Анекдот".to_owned()), CollapseThresholds::default())),
+            ephemeral: true,
+        },
+    ));
+    ctx.state.outbound.drain().await;
+    let reply = only_request(&ctx.mock, "sendMessage");
+    assert!(
+        reply.fields["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("<b>Анекдот:</b>\n<blockquote expandable>")
+    );
+    assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 901).await, Some(45));
+    ctx.state.shutdown.cancel();
+}
+
+async fn cleanup_ttl(pool: &PgPool, chat_id: i64, message_id: i32) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT EXTRACT(epoch FROM next_attempt_at - expires_at + INTERVAL '48 hours')::BIGINT
+         FROM bot_event_notice_deletions WHERE chat_id = $1 AND message_id = $2",
+    )
+    .bind(chat_id)
+    .bind(message_id)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
 async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not() {
     const GROUP: i64 = -100_880_940;
     const USER: i64 = 880_940;
@@ -3617,19 +3756,33 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
             .unwrap()
             .contains("теперь в списке")
     );
-    ctx.mock
-        .set_response("sendMessage", message(GROUP, 904, BOT_ID, "Reputation"));
-    slovobot_pro::bot::telegram::send_event_notice(
-        &ctx.bot,
-        &ctx.state,
-        ChatId(GROUP),
-        None,
-        None,
-        slovobot_pro::bot::telegram::EventNotice::Reputation,
-        "Reputation",
-    )
-    .await
-    .unwrap();
+    for (id, kind, expected) in [
+        (904, EventNotice::Reputation, Some(45)),
+        (906, EventNotice::GifVote, Some(45)),
+        (907, EventNotice::StickerVote, Some(45)),
+        (908, EventNotice::ToxicRejected, Some(45)),
+        (909, EventNotice::Toxic, None),
+        (910, EventNotice::NoFuck, None),
+    ] {
+        ctx.mock
+            .set_response("sendMessage", message(GROUP, id, BOT_ID, "Notice"));
+        send_event_notice(
+            &ctx.bot,
+            &ctx.state,
+            ChatId(GROUP),
+            None,
+            None,
+            kind,
+            "Notice",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            cleanup_ttl(ctx.pool(), GROUP, id).await,
+            expected,
+            "{kind:?}"
+        );
+    }
     let scheduled: Vec<i32> = sqlx::query_scalar(
         "SELECT message_id FROM bot_event_notice_deletions WHERE chat_id = $1 ORDER BY message_id",
     )
@@ -3637,7 +3790,7 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
     .fetch_all(ctx.pool())
     .await
     .unwrap();
-    assert_eq!(scheduled, vec![901, 904]);
+    assert_eq!(scheduled, vec![901, 904, 906, 907, 908]);
     for (id, command) in [(902, "/stat"), (903, "/about")] {
         ctx.mock
             .set_response("sendMessage", message(GROUP, id, BOT_ID, "Reply"));
@@ -3669,7 +3822,7 @@ async fn ephemeral_messages_are_persisted_for_cleanup_but_about_and_stat_are_not
     .fetch_all(ctx.pool())
     .await
     .unwrap();
-    assert_eq!(scheduled, vec![901, 904]);
+    assert_eq!(scheduled, vec![901, 904, 906, 907, 908]);
     ctx.state.shutdown.cancel();
 }
 
@@ -3768,6 +3921,7 @@ async fn help_hub_navigation_and_callback_boundaries() {
     };
     Arc::make_mut(&mut ctx.state.cfg).telegram.auto_cleanup_secs = 45;
     ctx.send(message(GROUP, 1, OWNER, "/commands")).await;
+    assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 1).await, Some(120));
     let initial = only_request(&ctx.mock, "sendMessage");
     let mut panel = message(GROUP, 1, BOT_ID, "Hub");
     panel["reply_markup"] = initial.fields["reply_markup"].clone();
@@ -3835,6 +3989,7 @@ async fn help_hub_navigation_and_callback_boundaries() {
         ctx.mock.take_requests();
         ctx.callback(view, OWNER, &data(&panel, view), panel.clone())
             .await;
+        assert_eq!(cleanup_ttl(ctx.pool(), GROUP, 1).await, Some(120));
         let edited = only_request(&ctx.mock, "editMessageText");
         panel["reply_markup"] = edited.fields["reply_markup"].clone();
         if view == "quotes" || view == "adm_pck" {

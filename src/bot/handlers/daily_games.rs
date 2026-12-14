@@ -14,7 +14,8 @@ use tracing::{debug, warn};
 use crate::bot::commands::BotCommand;
 use crate::bot::quote_handler::fetch_user_avatar;
 use crate::bot::telegram::{
-    is_group_chat, is_message_from_chat_admin, is_thread_not_found, send_html,
+    is_group_chat, is_message_from_chat_admin, is_thread_not_found, schedule_chat_message_cleanup,
+    send_html,
 };
 use crate::bot::{AppBot, AppState};
 use crate::db::daily_games::{
@@ -137,7 +138,7 @@ pub(super) async fn handle_daily_roll_command(
 
     let lock_key = (chat_id.0, kind.as_db());
     if !state.daily_rolls_in_progress.insert(lock_key) {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -198,7 +199,7 @@ async fn run_daily_roll(
 
         let mut candidates = match prepared {
             PrepareRollOutcome::Disabled => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -232,7 +233,7 @@ async fn run_daily_roll(
                 return Ok(());
             }
             PrepareRollOutcome::InProgress => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -288,9 +289,14 @@ async fn run_daily_roll(
                 } else if caller_opted_out {
                     text.push_str("\n\nℹ️ Вы ранее вышли из розыгрышей (/unreg). Вернуться: /reg.");
                 }
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(reply_to), text);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(reply_to),
+                    text,
+                );
                 return Ok(());
             }
             PrepareRollOutcome::Candidates { candidates, .. } => candidates,
@@ -307,7 +313,7 @@ async fn run_daily_roll(
         let chosen_user = match select_verified_winner(bot, chat_id, &candidates).await {
             VerifiedWinnerOutcome::Selected(user) => user,
             VerifiedWinnerOutcome::InsufficientMembers => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -321,7 +327,7 @@ async fn run_daily_roll(
                 return Ok(());
             }
             VerifiedWinnerOutcome::TransientCheckError => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -349,7 +355,7 @@ async fn run_daily_roll(
 
         match committed {
             CommitRollOutcome::Disabled => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -387,7 +393,7 @@ async fn run_daily_roll(
                 continue;
             }
             CommitRollOutcome::RetryNeeded => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -398,7 +404,7 @@ async fn run_daily_roll(
                 return Ok(());
             }
             CommitRollOutcome::InProgress => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -611,6 +617,7 @@ async fn deliver_roll_announcement(
     let script = pick_suspense_script(kind);
     let step_delay = state.daily_suspense_delay;
     let mut interrupted_by_shutdown = false;
+    let mut suspense_messages = Vec::new();
 
     for (idx, step) in script.steps.iter().enumerate() {
         let reply = if idx == 0 { Some(reply_to) } else { None };
@@ -620,7 +627,7 @@ async fn deliver_roll_announcement(
         )
         .await
         {
-            Ok(Ok(_)) => {}
+            Ok(Ok(sent)) => suspense_messages.push(sent),
             Ok(Err(err)) => {
                 state
                     .metrics
@@ -791,6 +798,16 @@ async fn deliver_roll_announcement(
             false
         }
     };
+
+    for sent in suspense_messages {
+        if let Err(err) = schedule_chat_message_cleanup(bot, state, &sent).await {
+            warn!(
+                chat_id = chat_id.0,
+                error_kind = err.kind_str(),
+                "could not schedule daily game suspense cleanup"
+            );
+        }
+    }
 
     if newly_completed_combo && !record.is_combo {
         let combo_msg = format_combo_callout(&record.winner.safe_display_name());

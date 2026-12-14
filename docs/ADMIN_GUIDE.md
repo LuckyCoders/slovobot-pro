@@ -147,8 +147,9 @@
 | `TELEGRAM_PROXY` | `telegram.proxy_url` | не задан | Прокси `http://`, `https://`, `socks5://` или `socks5h://` строго для Telegram Bot API (для Twemoji/anekdot/LLM действуют стандартные `HTTPS_PROXY`/`NO_PROXY`) |
 | `BOT_OWNER_USER_ID` | `telegram.owner_user_id` | не задан | Резервный владелец паков `/qs` (только для админов чата и владельца) |
 | нет | `telegram.gif_batch_cleanup_secs` | `0` | Через сколько секунд после серии GIF удалять сообщения бота без ответов и реакций. Ноль отключает очистку. Например, `60` задает минуту ожидания. Срок должен быть меньше 48 часов |
-| нет | `telegram.collapse_max_chars` | `250` | Порог длины (в символах) для автосворачивания длинных ответов в `<blockquote expandable>`. `0` отключает порог по символам |
-| нет | `telegram.collapse_max_lines` | `6` | Порог строк для автосворачивания длинных ответов в `<blockquote expandable>`. `0` отключает порог по строкам |
+| нет | `telegram.auto_cleanup_secs` | `45` | Через сколько секунд удалять временные ответы в группе. Интерактивные меню ждут не меньше 120 секунд с последнего нажатия. `0` отключает этот таймер. Админ может задать срок в чате через `/cleanup` |
+| нет | `telegram.collapse_max_chars` | `800` | `/anek` и `/ia` сворачивают анекдот в `<blockquote expandable>` при превышении этого числа символов. `0` отключает порог по символам |
+| нет | `telegram.collapse_max_lines` | `15` | `/anek` и `/ia` сворачивают анекдот в `<blockquote expandable>` при превышении этого числа строк. `0` отключает порог по строкам |
 | `DATABASE_URL` | `database.url` | пусто (обязательно) | Строка подключения к PostgreSQL 19 (в пароле лучше избегать `@ : / ? # %`) |
 | `DB_MAX_CONNECTIONS` | `database.max_connections` | `16` | Размер пула соединений `sqlx` (`acquire_timeout_secs = 5`) |
 | `LOG_FORMAT` | `observability.log_format` | `json` | Формат логов в `stdout`: `json` (для Loki/Grafana) или `pretty` |

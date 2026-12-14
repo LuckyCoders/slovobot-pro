@@ -18,8 +18,9 @@ CARGO_PATH = ROOT / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 MODULES_PATH = SITE_DIR / "modules.json"
 
-VERSION = "1.4.2"
+VERSION = "1.4.3"
 RELEASE_DATE = "2026-12-14"
+PRIVACY_UPDATED = "2026-12-14"
 FIRST_PUBLISHED = "2026-12-06"
 
 REPO_URL = "https://github.com/websanya/slovobot-pro"
@@ -42,7 +43,7 @@ CSP_CONTENT = (
     "script-src 'self'; "
     "style-src 'self'; "
     "font-src 'self'; "
-    "img-src 'self' data:; "
+    "img-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "
     "form-action 'none';"
@@ -151,7 +152,7 @@ MODULE_DETAILS = {
             "items": [
                 "Any member can wipe all of their archived message texts in a chat with `/forget_me` while keeping aggregate counters intact.",
                 "Admins can switch a chat to stats-only mode, wipe archived texts, or enable auto-redaction when the bot leaves via `/privacy`.",
-                "Noisy bot replies (reputation notices, hints, idle menus) auto-delete after 45 seconds by default. Change or disable the timer per chat with `/cleanup`.",
+                "Reputation notices and hints expire after 45 seconds by default. Interactive menus stay open for at least two minutes after the last click. Admins can change or disable chat cleanup with `/cleanup`.",
                 "Per-chat, per-command, and per-user rate limits live in `/cooldown`, and release notes are available via `/changelog`.",
             ],
             "admin_note": "Admins open all control panels from `/service`, configure `/cooldown`, `/cleanup`, `/privacy`, and toggle release announcements with `/changelog_post`.",
@@ -246,7 +247,7 @@ MODULE_DETAILS = {
             "items": [
                 "Любой участник может стереть тексты своих сообщений в чате командой `/forget_me`, не ломая общую статистику.",
                 "Админы могут перевести чат в режим только статистики, очистить архив или включить автоочистку при выходе бота через `/privacy`.",
-                "Шумные ответы бота (репутация, подсказки, простаивающие меню) удаляются сами через 45 секунд. Срок меняется или отключается через `/cleanup`.",
+                "Подсказки и уведомления о репутации удаляются через 45 секунд по умолчанию. Меню остаются в чате минимум две минуты после последнего нажатия. Админ может настроить или отключить автоочистку через `/cleanup`.",
                 "Кулдауны на чат, команду или участника задаются в `/cooldown`, а список обновлений доступен по `/changelog`.",
             ],
             "admin_note": "Админы открывают служебную панель по `/service`, настраивают `/cooldown`, `/cleanup`, `/privacy` и рассылку релизов через `/changelog_post`.",
@@ -282,8 +283,8 @@ COMMAND_DESCRIPTIONS = {
         "nofuck_pardon": "Undo a false profanity reset within 48 hours.",
         "anek": "Fetch a Russian joke from anekdot.ru by category, year, or search.",
         "ia": "Generate a joke with an optional OpenAI-compatible API.",
-        "gif": "Send an approved GIF from the chat's rated pool.",
-        "gfi": "Send an unrated chat GIF for `+`/`-` voting.",
+        "gif": "Send an approved GIF from the shared server GIF pool.",
+        "gfi": "Send an unrated GIF from the shared server pool for `+`/`-` voting.",
         "gif_off": "Disable or re-enable GIF commands in the group.",
         "sfi": "Send an unrated sticker from the chat pool.",
         "sif": "Send a frequently used sticker from the chat pool.",
@@ -327,8 +328,8 @@ COMMAND_DESCRIPTIONS = {
         "nofuck_pardon": "Отменить ошибочный сброс серии «Без мата» за 48 часов.",
         "anek": "Случайный анекдот с anekdot.ru по категории, году или поиску.",
         "ia": "Анекдот от нейросети (если настроен OpenAI-совместимый API).",
-        "gif": "Отправить одобренную гифку из пула группы.",
-        "gfi": "Показать неоцененную гифку для голосования `+` и `-`.",
+        "gif": "Отправить одобренную гифку из общего пула гифок сервера.",
+        "gfi": "Показать неоцененную гифку из общего пула сервера для голосования `+` и `-`.",
         "gif_off": "Отключить или вернуть команды гифок в чате.",
         "sfi": "Показать неоцененный стикер из пула чата.",
         "sif": "Показать популярный стикер из пула чата.",
@@ -384,7 +385,7 @@ CONTENT = {
         ),
         "cta_add": "Add to Telegram group",
         "cta_code": "Source code on GitHub",
-        "sub_cta_prefix": "Phone numbers and GPS coordinates are never stored. Any member can erase their texts with `/forget_me`.",
+        "sub_cta_prefix": "Contact phone numbers and GPS locations are never stored. Any member can erase their texts with `/forget_me`.",
         "sub_cta_privacy": "Read the privacy policy",
         "sub_cta_selfhost": "or run your own copy",
         "lang_notice": "Heads up: the hosted bot's in-chat replies, jokes, and profanity rules are written in Russian. Quote stickers, counters, and self-hosted forks work in any group.",
@@ -437,7 +438,7 @@ CONTENT = {
         "modules_intro": "Commands stay out of your way until you need them. Pick a module below to see what it does, or expand the full command list at the bottom.",
         "try_label": "Try it",
         "admin_summary": "Admin controls for this module",
-        "drawer_summary": "Show complete reference (all 43 commands)",
+        "drawer_summary": "Show complete reference (all {count} commands)",
         "drawer_caption": "Complete command reference grouped by module",
         "col_module": "Module",
         "col_cmd": "Command",
@@ -503,7 +504,7 @@ CONTENT = {
             ),
             (
                 "Does the bot spam the chat with reputation and menu messages?",
-                "No. Noisy replies like reputation confirmations, hints, cooldown notices, and idle menus auto-delete after 45 seconds by default. Admins can tune or disable the timer with `/cleanup`.",
+                "Reputation notices and hints expire after 45 seconds by default. When cleanup is on, interactive menus expire after at least two minutes of inactivity. Cooldown notices have their own expiry, which can still apply when chat cleanup is off.",
             ),
             (
                 "Can a member erase their own archived messages?",
@@ -567,7 +568,7 @@ CONTENT = {
         ),
         "cta_add": "Добавить в чат",
         "cta_code": "Исходный код на GitHub",
-        "sub_cta_prefix": "Телефоны и геолокация не сохраняются. Свои тексты любой участник стирает командой `/forget_me`.",
+        "sub_cta_prefix": "Номера из контактов и GPS-координаты геолокаций не сохраняются. Свои тексты любой участник стирает командой `/forget_me`.",
         "sub_cta_privacy": "Политика приватности",
         "sub_cta_selfhost": "или запуск на своем сервере",
         "lang_notice": "",
@@ -620,7 +621,7 @@ CONTENT = {
         "modules_intro": "Бот не заваливает чат стеной команд. Выберите нужный модуль ниже, а полный список команд спрятан в справочнике внизу раздела.",
         "try_label": "Попробуйте",
         "admin_summary": "Команды для администраторов модуля",
-        "drawer_summary": "Показать полный справочник (все 43 команды)",
+        "drawer_summary": "Показать полный справочник (все {count} команды)",
         "drawer_caption": "Полный справочник команд по модулям",
         "col_module": "Модуль",
         "col_cmd": "Команда",
@@ -686,7 +687,7 @@ CONTENT = {
             ),
             (
                 "Бот не будет засорять чат уведомлениями и меню?",
-                "Нет. Сообщения о репутации, подсказки, отказы по кулдауну и простаивающие меню удаляются сами через 45 секунд. Админ может поменять или выключить таймер командой `/cleanup`.",
+                "Подсказки и уведомления о репутации удаляются через 45 секунд по умолчанию. При включенной автоочистке меню удаляются не раньше чем через две минуты бездействия. У уведомлений о кулдауне свой таймер, который может работать и при выключенной автоочистке.",
             ),
             (
                 "Может ли участник стереть свои сохраненные тексты?",
@@ -736,42 +737,42 @@ PRIVACY_CONTENT = {
         "theme_label_light": "Switch to light theme",
         "back_home": "Back to Slovobot",
         "h1": "Privacy Policy",
-        "updated": f"Last updated {RELEASE_DATE} (Slovobot v{VERSION})",
+        "updated": f"Last updated {PRIVACY_UPDATED} (Slovobot v{VERSION})",
         "sections": [
             (
                 "1. Scope and operator",
                 [
                     "This policy covers the hosted Telegram bot `@slovobot_pro_bot` operated by Alexander Goncharov (`websanya`). If you run your own self-hosted copy from GitHub, your server operator controls that database.",
-                    "Contact the operator via Telegram (`https://t.me/websanya`) or GitHub (`https://github.com/websanya/slovobot-pro/security`) for privacy or deletion questions.",
+                    "Contact the operator directly via [Telegram](https://t.me/websanya) for privacy or full data-deletion requests. Use [GitHub Security Advisories](https://github.com/websanya/slovobot-pro/security) only for security vulnerability reports.",
                 ],
             ),
             (
                 "2. What the bot stores",
                 [
                     "To compute group statistics, word counts, reputation, daily games, and multi-message `/q` quotes, the bot stores Telegram chat IDs, user IDs, display names/usernames, message metadata, message texts (when archiving is enabled for the group), and Telegram `file_id` references.",
-                    "Media files are not bulk-mirrored to disk. Assets for quote stickers are fetched from Telegram on demand and kept only briefly in bounded cache.",
+                    "Media files are not bulk-mirrored to disk. Assets for quote stickers are fetched from Telegram on demand and kept only briefly in bounded cache. GIFs shared in groups feed the server-wide GIF pool (`GIF_POOL_SCOPE=global`), while stickers stay scoped per chat.",
                 ],
             ),
             (
-                "3. What the bot never stores",
+                "3. Third-party processors and what is never stored",
                 [
-                    "Phone numbers from shared Telegram contacts and exact GPS coordinates from shared locations are stripped and never written to PostgreSQL.",
-                    "The bot does not sell data, run ad trackers, or link user profiles across unrelated chats for analytics.",
+                    "Phone numbers from shared Telegram contacts and exact GPS coordinates from shared locations are stripped and never written to PostgreSQL. Plain-text messages remain subject to group archiving unless stats-only mode is enabled.",
+                    "All bot traffic passes through Telegram Bot API. If the optional `/ia` command is configured with an OpenAI-compatible API key, only the prompt topic sent to `/ia` is forwarded to that configured model provider. The bot does not sell data or run ad trackers.",
                 ],
             ),
             (
                 "4. Your controls inside Telegram",
                 [
-                    "Any chat member can run `/forget_me` in a group to immediately erase all of their archived message texts in that chat while preserving aggregate message counters.",
+                    "Any chat member can run `/forget_me` in a group to immediately erase all of their archived message texts in that chat while preserving aggregate counters. User ID and display name records for counters can be removed by contacting the operator.",
                     "Group administrators can run `/privacy` to switch the chat to stats-only mode (stopping text archiving), wipe archived message texts for the chat on demand, or enable automatic archive redaction if the bot is removed from the group.",
                     "Admins can also control how quickly noisy bot replies disappear via `/cleanup`.",
                 ],
             ),
             (
-                "5. Retention and security",
+                "5. Retention, backups, and logs",
                 [
-                    "Data stays in PostgreSQL for the lifetime of the chat unless cleared via `/forget_me`, `/privacy`, or bot removal with auto-cleanup enabled. Encrypted backups exist solely for disaster recovery.",
-                    "Security reports should use GitHub Private Vulnerability Reporting on `websanya/slovobot-pro` rather than public issues.",
+                    "Data stays in PostgreSQL for the lifetime of the chat unless cleared via `/forget_me`, `/privacy`, or bot removal with auto-cleanup enabled. Encrypted backups exist solely for disaster recovery and rotate out on the host's retention schedule (previously archived texts remain in old snapshots until those snapshots expire).",
+                    "Container logs are capped (`10 MB x 3` rotated files) and record structured operational events without secrets or message bodies.",
                 ],
             ),
         ],
@@ -795,42 +796,42 @@ PRIVACY_CONTENT = {
         "theme_label_light": "Включить светлую тему",
         "back_home": "На главную Словобот",
         "h1": "Политика приватности",
-        "updated": f"Обновлено {RELEASE_DATE} (Словобот v{VERSION})",
+        "updated": f"Обновлено {PRIVACY_UPDATED} (Словобот v{VERSION})",
         "sections": [
             (
                 "1. Область действия и оператор",
                 [
                     "Эта политика относится к публичному Telegram-боту `@slovobot_pro_bot`, который поддерживает Александр Гончаров (`websanya`). Если вы запускаете собственный экземпляр из репозитория на GitHub, за хранение данных отвечает владелец вашего сервера.",
-                    "По вопросам приватности и удаления данных можно написать оператору в Telegram (`https://t.me/websanya`) или через раздел безопасности на GitHub (`https://github.com/websanya/slovobot-pro/security`).",
+                    "По вопросам приватности и полного удаления данных пишите оператору в [Telegram](https://t.me/websanya). Раздел [безопасности на GitHub](https://github.com/websanya/slovobot-pro/security) предназначен только для сообщений об уязвимостях.",
                 ],
             ),
             (
                 "2. Какие данные бот хранит",
                 [
                     "Для работы статистики, топа слов, репутации, игр дня и цитат `/q` бот сохраняет идентификаторы чата и пользователей Telegram, отображаемые имена и юзернеймы, метаданные сообщений, тексты сообщений (если в группе включен архив) и идентификаторы `file_id` в Telegram.",
-                    "Медиафайлы целиком на диск не скачиваются. Картинки для цитат подтягиваются из Telegram по запросу и лежат только в ограниченном кэше.",
+                    "Медиафайлы целиком на диск не скачиваются. Картинки для цитат подтягиваются из Telegram по запросу и лежат только в ограниченном кэше. Гифки из групп пополняют общий серверный пул (`GIF_POOL_SCOPE=global`), а стикеры остаются привязанными к конкретному чату.",
                 ],
             ),
             (
-                "3. Что бот никогда не записывает",
+                "3. Сторонние сервисы и что бот никогда не записывает",
                 [
-                    "Номера телефонов из пересланных контактов и точные GPS-координаты геолокаций отбрасываются и в базу PostgreSQL не попадают.",
-                    "Бот не продает данные, не использует рекламные трекеры и не строит сквозной профиль участника между разными группами.",
+                    "Номера телефонов из пересланных контактов и точные GPS-координаты геолокаций отбрасываются и в базу PostgreSQL не попадают. Обычные текстовые сообщения попадают в архив чата, пока админ не включил режим только статистики.",
+                    "Весь обмен идет через Telegram Bot API. Если на сервере настроен ключ OpenAI-совместимого API для команды `/ia`, стороннему провайдеру передается только текст темы из вызова `/ia`. Бот не продает данные и не использует рекламные трекеры.",
                 ],
             ),
             (
                 "4. Управление данными прямо в Telegram",
                 [
-                    "Любой участник может выполнить `/forget_me` в группе и сразу стереть все свои сохраненные тексты в этом чате, сохранив общие счетчики активности.",
+                    "Любой участник может выполнить `/forget_me` в группе и сразу стереть все свои сохраненные тексты в этом чате, сохранив общие счетчики. Полное удаление записи `user_id` и отображаемого имени выполняется по запросу оператору.",
                     "Администратор чата может через `/privacy` перевести группу в режим только статистики (без сохранения текстов), очистить архив текстов по запросу или включить автоматическую очистку архива при удалении бота из группы.",
                     "Время жизни шумных служебных сообщений бота в чате регулируется командой `/cleanup`.",
                 ],
             ),
             (
-                "5. Сроки хранения и безопасность",
+                "5. Сроки хранения, бэкапы и логи",
                 [
-                    "Данные хранятся в PostgreSQL, пока чат пользуется ботом или пока их не удалят через `/forget_me`, `/privacy` либо удаление бота с включенной автоочисткой. Шифрованные бэкапы используются только для восстановления после сбоев.",
-                    "О найденных уязвимостях сообщайте через GitHub Private Vulnerability Reporting в репозитории `websanya/slovobot-pro`.",
+                    "Данные хранятся в PostgreSQL, пока чат пользуется ботом или пока их не удалят через `/forget_me`, `/privacy` либо удаление бота с включенной автоочисткой. Шифрованные бэкапы нужны только для восстановления после сбоев и удаляются по ротации хоста (удаленные через `/forget_me` тексты исчезают из старых снимков по мере их истечения).",
+                    "Логи контейнера ограничены по объему (`10 МБ x 3` файла) и содержат только технические события без секретов и текстов переписки.",
                 ],
             ),
         ],
@@ -852,12 +853,19 @@ def bind_ru_prepositions(text: str) -> str:
 
 
 def format_inline_code(text: str, lang: str) -> str:
-    """Escape HTML, convert backtick spans to <code>, and bind RU prepositions outside code."""
-    parts = re.split(r"(`[^`]+`)", text)
+    """Escape HTML, convert Markdown links and backtick spans, and bind RU prepositions."""
+    token_re = re.compile(r"(`[^`]+`|\[[^\]]+\]\(https://[^)\s]+\))")
+    parts = token_re.split(text)
     out = []
     for part in parts:
         if len(part) >= 2 and part.startswith("`") and part.endswith("`"):
             out.append(f"<code>{html.escape(part[1:-1], quote=True)}</code>")
+        elif part.startswith("[") and "](" in part and part.endswith(")"):
+            label, url = part[1:-1].split("](", 1)
+            safe_label = html.escape(label, quote=True)
+            if lang == "ru":
+                safe_label = bind_ru_prepositions(safe_label)
+            out.append(f'<a href="{html.escape(url, quote=True)}">{safe_label}</a>')
         else:
             escaped = html.escape(part, quote=True)
             if lang == "ru":
@@ -892,7 +900,7 @@ def build_json_ld(data: dict, modules_data: dict) -> str:
     faq_entities = [
         {
             "@type": "Question",
-            "name": q,
+            "name": q.replace("`", ""),
             "acceptedAnswer": {"@type": "Answer", "text": a.replace("`", "")},
         }
         for q, a in data["faq"]
@@ -1037,7 +1045,7 @@ def render_header(
           <a href="{en_href}" hreflang="en" lang="en"{en_cur}>EN</a>
           <a href="{ru_href}" hreflang="ru" lang="ru"{ru_cur}>RU</a>
         </div>
-        <button type="button" class="theme-btn" id="theme-toggle" aria-label="{html.escape(theme_dark, quote=True)}" data-label-dark="{html.escape(theme_dark, quote=True)}" data-label-light="{html.escape(theme_light, quote=True)}" aria-pressed="false">
+        <button type="button" class="theme-btn" id="theme-toggle" aria-label="{html.escape(theme_dark, quote=True)}" data-label-dark="{html.escape(theme_dark, quote=True)}" data-label-light="{html.escape(theme_light, quote=True)}">
           <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
@@ -1083,6 +1091,8 @@ def render_page(data: dict, modules_data: dict) -> str:
             f'            <button type="button" class="sticker-btn" aria-haspopup="dialog" '
             f'aria-label="{html.escape(btn_label, quote=True)}" '
             f'data-lightbox-src="{st["src"]}" '
+            f'data-lightbox-width="{st["width"]}" '
+            f'data-lightbox-height="{st["height"]}" '
             f'data-lightbox-alt="{html.escape(st["alt"], quote=True)}" '
             f'data-lightbox-caption="{html.escape(caption_plain, quote=True)}">\n'
             f'              <img src="{st["src"]}" alt="{html.escape(st["alt"], quote=True)}" '
@@ -1129,7 +1139,7 @@ def render_page(data: dict, modules_data: dict) -> str:
         if det["admin_note"]:
             admin_block = (
                 f'\n            <details class="module-admin-note">\n'
-                f"              <summary>{body_text(data['admin_summary'], lang)}</summary>\n"
+                f"              <summary><span>{body_text(data['admin_summary'], lang)}</span></summary>\n"
                 f"              <p>{body_text(det['admin_note'], lang)}</p>\n"
                 f"            </details>"
             )
@@ -1178,7 +1188,7 @@ def render_page(data: dict, modules_data: dict) -> str:
 
     faq_html = "\n".join(
         f'        <details name="faq">\n'
-        f"          <summary>{body_text(q, lang)}</summary>\n"
+        f"          <summary><span>{body_text(q, lang)}</span></summary>\n"
         f"          <p>{body_text(a, lang)}</p>\n"
         f"        </details>"
         for q, a in data["faq"]
@@ -1195,6 +1205,8 @@ def render_page(data: dict, modules_data: dict) -> str:
         else ""
     )
 
+    total_cmds = sum(len(m["commands"]) for m in modules_data["modules"])
+    drawer_summary_text = data["drawer_summary"].format(count=total_cmds)
     json_ld = build_json_ld(data, modules_data)
     hero_preload = data["stickers"][0]["src"]
     compose_snippet = COMPOSE_SNIPPETS[lang]
@@ -1295,7 +1307,7 @@ def render_page(data: dict, modules_data: dict) -> str:
 {chr(10).join(module_cards)}
         </div>
         <details class="commands-drawer" id="all-commands">
-          <summary>{body_text(data["drawer_summary"], lang)}</summary>
+          <summary><span>{body_text(drawer_summary_text, lang)}</span></summary>
           <div class="table-wrap" role="region" aria-labelledby="all-cmd-caption" tabindex="0">
             <table>
               <caption id="all-cmd-caption">{body_text(data["drawer_caption"], lang)}</caption>
@@ -1501,16 +1513,16 @@ def render_404() -> str:
 
 def render_sitemap() -> str:
     pairs = [
-        (BASE_URL, RU_URL),
-        (PRIVACY_EN_URL, PRIVACY_RU_URL),
+        (BASE_URL, RU_URL, RELEASE_DATE),
+        (PRIVACY_EN_URL, PRIVACY_RU_URL, PRIVACY_UPDATED),
     ]
     blocks = []
-    for en_url, ru_url in pairs:
+    for en_url, ru_url, lastmod in pairs:
         for loc in (en_url, ru_url):
             blocks.append(
                 f"""  <url>
     <loc>{loc}</loc>
-    <lastmod>{RELEASE_DATE}</lastmod>
+    <lastmod>{lastmod}</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="{en_url}"/>
     <xhtml:link rel="alternate" hreflang="ru" href="{ru_url}"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="{en_url}"/>
@@ -1525,10 +1537,11 @@ def render_sitemap() -> str:
     )
 
 
-def render_llms_txt() -> str:
+def render_llms_txt(modules_data: dict) -> str:
+    total_cmds = sum(len(m["commands"]) for m in modules_data["modules"])
     return f"""# Slovobot
 
-> Slovobot (repository websanya/slovobot-pro) is a free, MIT-licensed Telegram group bot written in Rust on PostgreSQL 19 by Alexander Goncharov (websanya). It organizes 43 commands into six modules plus a core privacy and auto-cleanup layer, combining analytics, reputation, native CPU quote stickers, daily group awards, challenges, and jokes.
+> Slovobot (repository websanya/slovobot-pro) is a free, MIT-licensed Telegram group bot written in Rust on PostgreSQL 19 by Alexander Goncharov (websanya). It organizes {total_cmds} commands into six modules plus a core privacy and auto-cleanup layer, combining analytics, reputation, native CPU quote stickers, daily group awards, challenges, and jokes.
 
 ### Disambiguation
 
@@ -1578,13 +1591,19 @@ def render_markdown_mirror(data: dict, modules_data: dict) -> str:
         "",
         data["lead"],
         "",
-        f"- [{data['cta_add']}]({BOT_ADD_URL})",
-        f"- [{data['cta_code']}]({REPO_URL})",
-        f"- [{data['sub_cta_privacy']}]({privacy_url})",
-        "",
-        f"## {data['start_h2']}",
-        "",
     ]
+    if data["lang_notice"]:
+        lines.extend([data["lang_notice"], ""])
+    lines.extend(
+        [
+            f"- [{data['cta_add']}]({BOT_ADD_URL})",
+            f"- [{data['cta_code']}]({REPO_URL})",
+            f"- [{data['sub_cta_privacy']}]({privacy_url})",
+            "",
+            f"## {data['start_h2']}",
+            "",
+        ]
+    )
     for num, title, desc in data["start_steps"]:
         lines.append(f"{num}. **{title}.** {desc}")
     lines.extend(["", f"## {data['modules_h2']}", "", data["modules_intro"], ""])
@@ -1711,6 +1730,8 @@ def check_locale_parity(modules_data: dict) -> list[str]:
         errors.append("EN/RU why_cards count differs")
     if len(en["start_steps"]) != len(ru["start_steps"]):
         errors.append("EN/RU start_steps count differs")
+    if len(PRIVACY_CONTENT["en"]["sections"]) != len(PRIVACY_CONTENT["ru"]["sections"]):
+        errors.append("EN/RU privacy policy section count differs")
 
     mod_ids = [m["id"] for m in modules_data["modules"]]
     cmd_names = [c["name"] for m in modules_data["modules"] for c in m["commands"]]
@@ -1921,7 +1942,7 @@ def build_outputs(modules_data: dict) -> dict[Path, str]:
         ),
         SITE_DIR / "404.html": render_404(),
         SITE_DIR / "sitemap.xml": render_sitemap(),
-        SITE_DIR / "llms.txt": render_llms_txt(),
+        SITE_DIR / "llms.txt": render_llms_txt(modules_data),
         SITE_DIR / "index.md": render_markdown_mirror(CONTENT["en"], modules_data),
         SITE_DIR / "ru" / "index.md": render_markdown_mirror(
             CONTENT["ru"], modules_data

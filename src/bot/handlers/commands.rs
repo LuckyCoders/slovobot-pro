@@ -20,7 +20,8 @@ use crate::bot::quote_handler::{
     handle_quote_position, handle_quote_save, handle_sticker_top_command,
 };
 use crate::bot::telegram::{
-    CollapseThresholds, EventNotice, is_group_chat, is_message_from_chat_admin, send_chat_action,
+    CollapseThresholds, EventNotice, is_chat_admin, is_group_chat, is_message_from_chat_admin,
+    send_chat_action,
 };
 use crate::bot::{AppBot, AppState, releases};
 use crate::config::{CommandCooldownOverride, MAX_CHAT_USER_COOLDOWN_OVERRIDES};
@@ -107,13 +108,23 @@ async fn run_command(
                 return Ok(());
             }
             if is_group {
-                let bot_is_admin = sqlx::query_scalar::<_, bool>(
+                let mut bot_is_admin = sqlx::query_scalar::<_, bool>(
                     "SELECT bot_is_admin FROM chats WHERE chat_id = $1",
                 )
                 .bind(chat_id.0)
                 .fetch_optional(state.db.pool())
                 .await?
                 .unwrap_or(false);
+                if !bot_is_admin
+                    && let Ok(bot_uid) = u64::try_from(state.bot_user_id)
+                    && is_chat_admin(bot, &state.metrics, chat_id, UserId(bot_uid)).await
+                {
+                    bot_is_admin = true;
+                    let _ = sqlx::query("UPDATE chats SET bot_is_admin = TRUE WHERE chat_id = $1")
+                        .bind(chat_id.0)
+                        .execute(state.db.pool())
+                        .await;
+                }
                 let (text, markup) = modules::render_group_welcome(
                     chat_id.0,
                     bot_is_admin,
@@ -166,9 +177,14 @@ async fn run_command(
             }
             if is_group {
                 if let Some(text) = custom_text {
-                    state
-                        .outbound
-                        .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
+                    state.outbound.enqueue_ephemeral_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        text,
+                    );
                 } else {
                     let owner = msg.from.as_ref().map_or(0, |user| user.id.0);
                     modules::enqueue_help_page(
@@ -229,15 +245,13 @@ async fn run_command(
             if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                 return Ok(());
             }
-            state.outbound.enqueue_collapsible_html(
+            state.outbound.enqueue_html(
                 bot,
                 state,
                 chat_id,
                 thread_id,
                 Some(msg.id),
                 releases::changelog_reply(),
-                Some("Последние релизы"),
-                collapse_thresholds(state),
             );
         }
         BotCommand::Stat => {
@@ -263,15 +277,13 @@ async fn run_command(
                 let summary =
                     db_stats::get_chat_stats_with_rank(state_c.db.pool(), chat_id.0, Some(rank))
                         .await?;
-                state_c.outbound.enqueue_collapsible_html(
+                state_c.outbound.enqueue_html(
                     &bot_c,
                     &state_c,
                     chat_id,
                     thread_id,
                     Some(msg_id),
                     format_chat_stat(&summary),
-                    None,
-                    collapse_thresholds(&state_c),
                 );
                 Ok(())
             });
@@ -286,31 +298,38 @@ async fn run_command(
                 }
                 let words = db_stats::get_chat_top_words(state.db.pool(), chat_id.0, 20).await?;
                 let title = format!("Топ-20 слов чата {}", msg.chat.title().unwrap_or(""));
-                state.outbound.enqueue_collapsible_html(
-                    bot,
-                    state,
-                    chat_id,
-                    thread_id,
-                    Some(msg.id),
-                    format_top_words(&title, &words),
-                    None,
-                    collapse_thresholds(state),
-                );
+                if words.is_empty() {
+                    state.outbound.enqueue_ephemeral_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        format_top_words(&title, &words),
+                    );
+                } else {
+                    state.outbound.enqueue_html(
+                        bot,
+                        state,
+                        chat_id,
+                        thread_id,
+                        Some(msg.id),
+                        format_top_words(&title, &words),
+                    );
+                }
             } else if let Some(user) = msg.from.as_ref() {
                 if !acquire_command_cooldown(bot, state, msg, cmd).await? {
                     return Ok(());
                 }
                 let words =
                     db_stats::get_user_top_words(state.db.pool(), user.id.0 as i64, 20).await?;
-                state.outbound.enqueue_collapsible_html(
+                state.outbound.enqueue_html(
                     bot,
                     state,
                     chat_id,
                     None,
                     Some(msg.id),
                     format_top_words("Топ-20 ваших самых частых слов", &words),
-                    None,
-                    collapse_thresholds(state),
                 );
             }
         }
@@ -422,16 +441,9 @@ async fn run_command(
                     ));
                 }
             }
-            state.outbound.enqueue_collapsible_html(
-                bot,
-                state,
-                chat_id,
-                thread_id,
-                Some(msg.id),
-                text,
-                Some("Без мата"),
-                collapse_thresholds(state),
-            );
+            state
+                .outbound
+                .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), text);
         }
         BotCommand::NofuckPardon => {
             handle_nofuck_pardon_command(bot, state, msg, args).await?;
@@ -453,16 +465,25 @@ async fn run_command(
             }
             let entries = rep::get_rating_leaderboard(state.db.pool(), chat_id.0, 25).await?;
             let title = msg.chat.title().unwrap_or("чата");
-            state.outbound.enqueue_collapsible_html(
-                bot,
-                state,
-                chat_id,
-                thread_id,
-                Some(msg.id),
-                format_leaderboard(title, &entries),
-                None,
-                collapse_thresholds(state),
-            );
+            if entries.is_empty() {
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    format_leaderboard(title, &entries),
+                );
+            } else {
+                state.outbound.enqueue_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    format_leaderboard(title, &entries),
+                );
+            }
         }
         BotCommand::RatingSwitch => {
             if !is_group {
@@ -654,46 +675,45 @@ async fn run_command(
                 )
                 .await;
                 let is_search = matches!(request, AnekRequest::Search(_));
-                let (reply, title): (std::borrow::Cow<str>, Option<&str>) =
-                    match jokes::get_anekdot(
-                        state_c.db.pool(),
-                        &state_c.http,
-                        &state_c.metrics,
-                        &state_c.tasks,
-                        &state_c.anek_searches,
-                        &state_c.anekdot_base_url,
-                        request,
-                    )
-                    .await
-                    {
-                        Ok(Some(joke)) => {
-                            (jokes::format_anekdot_html(&joke).into(), Some("Анекдот:"))
-                        }
-                        Ok(None) if is_search => {
-                            ("По этой теме анекдотов не нашлось.".into(), None)
-                        }
-                        Ok(None) => (
-                            "Не удалось загрузить анекдот. Попробуйте чуть позже.".into(),
-                            None,
-                        ),
-                        Err(err) => {
-                            record_span_error(&err);
-                            warn!(error_kind = err.kind_str(), "failed to get anekdot");
-                            (
-                                "Не удалось загрузить анекдот. Попробуйте чуть позже.".into(),
-                                None,
-                            )
-                        }
-                    };
-                state_c.outbound.enqueue_collapsible_html(
+                let result = jokes::get_anekdot(
+                    state_c.db.pool(),
+                    &state_c.http,
+                    &state_c.metrics,
+                    &state_c.tasks,
+                    &state_c.anek_searches,
+                    &state_c.anekdot_base_url,
+                    request,
+                )
+                .await;
+                let reply = match result {
+                    Ok(Some(joke)) => {
+                        state_c.outbound.enqueue_collapsible_html(
+                            &bot_c,
+                            &state_c,
+                            chat_id,
+                            thread_id,
+                            Some(msg_id),
+                            jokes::format_anekdot_html(&joke),
+                            Some("Анекдот:"),
+                            collapse_thresholds(&state_c),
+                        );
+                        return Ok(());
+                    }
+                    Ok(None) if is_search => "По этой теме анекдотов не нашлось.",
+                    Ok(None) => "Не удалось загрузить анекдот. Попробуйте чуть позже.",
+                    Err(err) => {
+                        record_span_error(&err);
+                        warn!(error_kind = err.kind_str(), "failed to get anekdot");
+                        "Не удалось загрузить анекдот. Попробуйте чуть позже."
+                    }
+                };
+                state_c.outbound.enqueue_ephemeral_html(
                     &bot_c,
                     &state_c,
                     chat_id,
                     thread_id,
                     Some(msg_id),
-                    reply.into_owned(),
-                    title,
-                    collapse_thresholds(&state_c),
+                    reply,
                 );
                 Ok(())
             });
@@ -705,7 +725,7 @@ async fn run_command(
                 .map(|u| u.id.0 as i64)
                 .unwrap_or(chat_id.0);
             if !jokes::is_llm_configured(&state.cfg.llm) {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -720,7 +740,7 @@ async fn run_command(
             if daily_limit > 0
                 && state.llm_daily_usage.get(&(chat_id.0, today)).unwrap_or(0) >= daily_limit
             {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -768,7 +788,7 @@ async fn run_command(
                         }
                     });
                 if exceeded {
-                    state.outbound.enqueue_html(
+                    state.outbound.enqueue_ephemeral_html(
                         bot,
                         state,
                         chat_id,
@@ -835,7 +855,7 @@ async fn run_command(
                     }
                     AiJokeOutcome::NotConfigured => {
                         refund_daily_quota();
-                        state_c.outbound.enqueue_html(
+                        state_c.outbound.enqueue_ephemeral_html(
                             &bot_c,
                             &state_c,
                             chat_id,
@@ -867,7 +887,7 @@ async fn run_command(
                         warn!(target: super::LOG_TARGET, error = %err, "LLM joke request failed");
                         let reply = AI_UPSTREAM_ERROR_REPLIES
                             [rand::rng().random_range(0..AI_UPSTREAM_ERROR_REPLIES.len())];
-                        state_c.outbound.enqueue_html(
+                        state_c.outbound.enqueue_ephemeral_html(
                             &bot_c,
                             &state_c,
                             chat_id,
@@ -885,7 +905,7 @@ async fn run_command(
                 return Ok(());
             }
             if !get_cached_gif_enabled(state, chat_id.0).await? {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,
@@ -914,7 +934,7 @@ async fn run_command(
                     } else {
                         "Гифок для голосования пока нет. Отправьте пару GIF в чат, чтобы пополнить пул."
                     };
-                    state_c.outbound.enqueue_html(
+                    state_c.outbound.enqueue_ephemeral_html(
                         &bot_c,
                         &state_c,
                         chat_id,
@@ -987,7 +1007,7 @@ async fn run_command(
                     media_pool::fetch_stickers(state_c.db.pool(), pool_scope, frequent, count)
                         .await?;
                 if items.is_empty() {
-                    state_c.outbound.enqueue_html(
+                    state_c.outbound.enqueue_ephemeral_html(
                         &bot_c,
                         &state_c,
                         chat_id,
@@ -1631,7 +1651,7 @@ async fn handle_nofuck_pardon_command(
     let Some(target_uid) =
         resolve_cooldown_target(state, msg, chat_id.0, replied_user, &target).await?
     else {
-        state.outbound.enqueue_html(
+        state.outbound.enqueue_ephemeral_html(
             bot,
             state,
             chat_id,
@@ -1678,7 +1698,7 @@ async fn handle_nofuck_pardon_command(
             );
         }
         PardonOutcome::AlreadyActive => {
-            state.outbound.enqueue_html(
+            state.outbound.enqueue_ephemeral_html(
                 bot,
                 state,
                 chat_id,
@@ -1691,7 +1711,7 @@ async fn handle_nofuck_pardon_command(
             );
         }
         PardonOutcome::Expired => {
-            state.outbound.enqueue_html(
+            state.outbound.enqueue_ephemeral_html(
                 bot,
                 state,
                 chat_id,
@@ -1704,7 +1724,7 @@ async fn handle_nofuck_pardon_command(
             );
         }
         PardonOutcome::NothingToPardon => {
-            state.outbound.enqueue_html(
+            state.outbound.enqueue_ephemeral_html(
                 bot,
                 state,
                 chat_id,
@@ -1828,9 +1848,14 @@ async fn handle_privacy_command(
                 } else {
                     "✅ Режим только статистики включен: новые тексты сообщений больше не сохраняются в архив (счетчики слов, репутация и вызов «Без мата» продолжают работать)."
                 };
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    reply,
+                );
                 return Ok(());
             }
         }
@@ -1843,9 +1868,14 @@ async fn handle_privacy_command(
                 } else {
                     "✅ Автоочистка архива текстов при удалении бота из чата выключена."
                 };
-                state
-                    .outbound
-                    .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), reply);
+                state.outbound.enqueue_ephemeral_html(
+                    bot,
+                    state,
+                    chat_id,
+                    thread_id,
+                    Some(msg.id),
+                    reply,
+                );
                 return Ok(());
             }
         }
@@ -1869,7 +1899,7 @@ async fn handle_privacy_command(
         _ => {}
     }
 
-    state.outbound.enqueue_html(
+    state.outbound.enqueue_ephemeral_html(
         bot,
         state,
         chat_id,
@@ -1996,7 +2026,7 @@ async fn handle_me_command(bot: &AppBot, state: &AppState, msg: &Message) -> App
                     .enqueue_html(bot, state, chat_id, thread_id, Some(msg.id), html);
             }
             None => {
-                state.outbound.enqueue_html(
+                state.outbound.enqueue_ephemeral_html(
                     bot,
                     state,
                     chat_id,

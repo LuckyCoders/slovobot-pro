@@ -831,10 +831,10 @@ fn default_twemoji_base_url() -> String {
     "https://cdn.jsdelivr.net/gh/jdecked/twemoji@15.1.0/assets/72x72".to_owned()
 }
 fn default_collapse_max_chars() -> usize {
-    250
+    800
 }
 fn default_collapse_max_lines() -> usize {
-    6
+    15
 }
 fn default_gif_pool_scope() -> String {
     "global".to_owned()

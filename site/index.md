@@ -4,6 +4,8 @@ You chat, I count.
 
 One open-source Telegram bot replaces five separate chat bots. It groups everything into six clear modules, cleans up its own noisy replies automatically, and stays free under MIT.
 
+Heads up: the hosted bot's in-chat replies, jokes, and profanity rules are written in Russian. Quote stickers, counters, and self-hosted forks work in any group.
+
 - [Add to Telegram group](https://t.me/slovobot_pro_bot?startgroup=landing&admin=delete_messages)
 - [Source code on GitHub](https://github.com/websanya/slovobot-pro)
 - [Read the privacy policy](https://websanya.github.io/slovobot-pro/privacy-policy/)
@@ -93,7 +95,7 @@ Try it · Open `/commands` for the interactive module hub, `/about` for the welc
 
 - Any member can wipe all of their archived message texts in a chat with `/forget_me` while keeping aggregate counters intact.
 - Admins can switch a chat to stats-only mode, wipe archived texts, or enable auto-redaction when the bot leaves via `/privacy`.
-- Noisy bot replies (reputation notices, hints, idle menus) auto-delete after 45 seconds by default. Change or disable the timer per chat with `/cleanup`.
+- Reputation notices and hints expire after 45 seconds by default. Interactive menus stay open for at least two minutes after the last click. Admins can change or disable chat cleanup with `/cleanup`.
 - Per-chat, per-command, and per-user rate limits live in `/cooldown`, and release notes are available via `/changelog`.
 - Admins open all control panels from `/service`, configure `/cooldown`, `/cleanup`, `/privacy`, and toggle release announcements with `/changelog_post`.
 
@@ -127,8 +129,8 @@ Try it · Open `/commands` for the interactive module hub, `/about` for the welc
 | `/nofuck_pardon` | Challenges | Admin | Undo a false profanity reset within 48 hours. |
 | `/anek` | Jokes & Memes | Everyone | Fetch a Russian joke from anekdot.ru by category, year, or search. |
 | `/ia` | Jokes & Memes | Everyone | Generate a joke with an optional OpenAI-compatible API. |
-| `/gif` | Jokes & Memes | Everyone | Send an approved GIF from the chat's rated pool. |
-| `/gfi` | Jokes & Memes | Everyone | Send an unrated chat GIF for `+`/`-` voting. |
+| `/gif` | Jokes & Memes | Everyone | Send an approved GIF from the shared server GIF pool. |
+| `/gfi` | Jokes & Memes | Everyone | Send an unrated GIF from the shared server pool for `+`/`-` voting. |
 | `/gif_off` | Jokes & Memes | Admin | Disable or re-enable GIF commands in the group. |
 | `/sfi` | Jokes & Memes | Everyone | Send an unrated sticker from the chat pool. |
 | `/sif` | Jokes & Memes | Everyone | Send a frequently used sticker from the chat pool. |
@@ -194,7 +196,7 @@ Telegram hides ordinary group messages from regular bots unless Group Privacy is
 
 ### Does the bot spam the chat with reputation and menu messages?
 
-No. Noisy replies like reputation confirmations, hints, cooldown notices, and idle menus auto-delete after 45 seconds by default. Admins can tune or disable the timer with `/cleanup`.
+Reputation notices and hints expire after 45 seconds by default. When cleanup is on, interactive menus expire after at least two minutes of inactivity. Cooldown notices have their own expiry, which can still apply when chat cleanup is off.
 
 ### Can a member erase their own archived messages?
 

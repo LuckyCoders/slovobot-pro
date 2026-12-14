@@ -12,8 +12,8 @@ use teloxide::types::{
 
 use crate::bot::commands::BotCommand;
 use crate::bot::telegram::{
-    is_chat_admin, refresh_notice_cleanup, replace_event_notice, schedule_chat_message_cleanup,
-    spawn_message_cleanup,
+    is_chat_admin, refresh_notice_cleanup, replace_event_notice,
+    schedule_interactive_panel_cleanup, spawn_message_cleanup,
 };
 use crate::bot::{AppBot, AppState};
 use crate::error::AppResult;
@@ -208,7 +208,7 @@ pub fn render_group_welcome(
         .collect::<Vec<_>>()
         .join(" · ");
     let mut text = format!(
-        "👋 <b>Я Словобот.</b> v{version}\n\n/stat статистика · /q цитата · «+» репутация\n        Ответьте /q или «+» на сообщение.\n\n{summary}"
+        "👋 <b>Я Словобот.</b> v{version}\n\n/stat статистика · /q цитата · «+» репутация\nОтветьте /q или «+» на сообщение.\n\n{summary}"
     );
     if !bot_is_admin {
         text.push_str("\n\n⚠️ Дайте права администратора, чтобы я видел все сообщения и реакции.");
@@ -344,7 +344,7 @@ pub(super) async fn track_help_hub(
         }
     }
     state.active_help_hubs.insert(sent.chat.id.0, sent.id.0);
-    schedule_chat_message_cleanup(bot, state, sent).await
+    schedule_interactive_panel_cleanup(bot, state, sent).await
 }
 
 fn is_help_panel_message(msg: &Message, data: &str) -> bool {

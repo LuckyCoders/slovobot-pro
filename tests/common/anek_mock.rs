@@ -10,10 +10,13 @@ pub struct AnekMock {
 }
 
 impl AnekMock {
-    pub async fn start(responses: &[(&'static str, u16, &'static str)]) -> Self {
+    pub async fn start(responses: &[(&'static str, u16, &str)]) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
-        let responses = responses.to_vec();
+        let responses: Vec<_> = responses
+            .iter()
+            .map(|&(path, status, body)| (path, status, body.to_owned()))
+            .collect();
         let task = tokio::spawn(async move {
             for (path, status, body) in responses {
                 let (stream, _) = listener.accept().await.unwrap();
