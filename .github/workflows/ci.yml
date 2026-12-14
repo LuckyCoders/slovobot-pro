@@ -50,6 +50,23 @@ jobs:
           make compose-check
           make secrets
 
+      - name: Verify static landing parity, JS syntax & zero innerHTML
+        run: |
+          python3 scripts/build-site.py --check
+          node --check site/app.js
+          node --check site/theme-init.js
+          if grep -rn "innerHTML" site/; then
+            echo "::error::innerHTML is forbidden in site/"
+            exit 1
+          fi
+
+      - name: Validate landing HTML5 with Nu HTML Checker (vnu)
+        run: |
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}/site:/site:ro" \
+            ghcr.io/validator/validator@sha256:2dd4135ca29ec0ebf40d8cc34041214f43a516396384283ea92c98e67a3cd5e2 \
+            java -jar /vnu.jar --errors-only --skip-non-html /site
+
       - name: Scan Dockerfile and Compose configs (Trivy config)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

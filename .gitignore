@@ -12,4 +12,7 @@ output/
 !tests/fixtures/*.webp
 !assets/daily_badges/*.webp
 !docs/diagrams/*.png
+!site/*.png
+!site/assets/img/*.webp
+!site/assets/img/*.png
 .DS_Store

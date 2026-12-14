@@ -1,4 +1,4 @@
-# slovobot-pro
+# Словобот (`slovobot-pro`)
 
 [![CI](https://github.com/websanya/slovobot-pro/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/websanya/slovobot-pro/actions/workflows/ci.yml)
 [![Security](https://github.com/websanya/slovobot-pro/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/websanya/slovobot-pro/actions/workflows/security.yml)
@@ -6,7 +6,9 @@
 [![Container](https://img.shields.io/badge/GHCR-container-2188ff)](https://github.com/websanya/slovobot-pro/pkgs/container/slovobot-pro)
 [![License](https://img.shields.io/github/license/websanya/slovobot-pro)](LICENSE)
 
-Telegram-бот на Rust (`teloxide` + PostgreSQL 19 + нативный рендер `tiny-skia` / `cosmic-text` / `webp`), объединяющий возможности **Словобот** (`@Slov0bot`) и генератор цитат **QuotLy** (`@QuotLyBot`) в одном контейнере.
+[Сайт на русском](https://websanya.github.io/slovobot-pro/ru/) · [English site](https://websanya.github.io/slovobot-pro/) · [Добавить бота в чат](https://t.me/slovobot_pro_bot?startgroup=true)
+
+Открытый Telegram-бот для групповых чатов на Rust (`teloxide` + PostgreSQL 19 + нативный рендер `tiny-skia` / `cosmic-text` / `webp`). Объединяет статистику и репутацию в духе `@Slov0bot`, генератор цитат **QuotLy** (`@QuotLyBot`) и ежедневные игры со стикерами в одном контейнере.
 
 ## Возможности
 

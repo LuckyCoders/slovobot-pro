@@ -19,3 +19,5 @@ compose.prod.yml
 compose.loadtest.yml
 docker-compose.yml
 bench
+site
+scripts

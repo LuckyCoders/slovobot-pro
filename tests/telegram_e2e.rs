@@ -911,7 +911,7 @@ async fn bot_membership_evicts_and_reloads_active_challenges() {
                 && r.fields["chat_id"].as_i64() == Some(GROUP)
                 && r.fields["text"]
                     .as_str()
-                    .is_some_and(|t| t.contains("Я Словобот Про"))
+                    .is_some_and(|t| t.contains("Я Словобот."))
         })
         .collect();
     assert_eq!(welcomes.len(), 2, "welcome must be sent on each join only");
