@@ -43,10 +43,12 @@ pub enum BotCommand {
     DayStats,
     DaySettings,
     Cleanup,
+    App,
+    QuizOff,
 }
 
 impl BotCommand {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 40] = [
         Self::Start,
         Self::Help,
         Self::Stat,
@@ -85,6 +87,8 @@ impl BotCommand {
         Self::DayStats,
         Self::DaySettings,
         Self::Cleanup,
+        Self::App,
+        Self::QuizOff,
     ];
 
     pub const fn feature_module(self) -> FeatureModule {
@@ -110,6 +114,7 @@ impl BotCommand {
             Self::Anek | Self::AiAnek | Self::Gif | Self::Sticker | Self::GifOff => {
                 FeatureModule::Fun
             }
+            Self::App | Self::QuizOff => FeatureModule::MiniApp,
             Self::Start
             | Self::Help
             | Self::Settings
@@ -181,6 +186,8 @@ impl BotCommand {
             Self::Unreg => "unreg",
             Self::DayStats => "day_stats",
             Self::DaySettings => "day_settings",
+            Self::App => "app",
+            Self::QuizOff => "quiz_off",
         }
     }
 
@@ -226,6 +233,8 @@ impl BotCommand {
             "unreg" => Self::Unreg,
             "day_stats" => Self::DayStats,
             "day_settings" => Self::DaySettings,
+            "app" => Self::App,
+            "quiz_off" => Self::QuizOff,
             _ => return None,
         };
         Some(kind)
@@ -262,6 +271,7 @@ impl BotCommand {
                 | Self::Reg
                 | Self::DayStats
                 | Self::DaySettings
+                | Self::App
         )
     }
 

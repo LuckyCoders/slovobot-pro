@@ -113,8 +113,14 @@ services:
       OTEL_ENVIRONMENT: ${OTEL_ENVIRONMENT:-}
       DEPLOYMENT_ENVIRONMENT: ${DEPLOYMENT_ENVIRONMENT:-}
       OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-slovobot-pro}
+      WEBAPP_ENABLED: ${WEBAPP_ENABLED:-false}
+      WEBAPP_BIND: ${WEBAPP_BIND:-0.0.0.0:8080}
+      WEBAPP_PUBLIC_URL: ${WEBAPP_PUBLIC_URL:-}
+      WEBAPP_SHORT_NAME: ${WEBAPP_SHORT_NAME:-app}
+      WEBAPP_SECRET: ${WEBAPP_SECRET:-}
     ports:
       - "127.0.0.1:9095:9095"
+      - "127.0.0.1:18080:8080"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

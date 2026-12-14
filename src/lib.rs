@@ -5,6 +5,8 @@ pub mod error;
 pub mod features;
 pub mod observability;
 pub mod render;
+#[cfg(feature = "miniapp")]
+pub mod webapp;
 
 #[cfg(any(feature = "renderer", feature = "fun"))]
 mod http;

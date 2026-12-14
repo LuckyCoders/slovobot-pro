@@ -34,6 +34,67 @@ pub struct AppConfig {
     pub analytics: AnalyticsConfig,
     #[serde(default)]
     pub cooldowns: CooldownsConfig,
+    #[serde(default)]
+    pub webapp: WebAppConfig,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebAppConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_webapp_bind")]
+    pub bind: String,
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default = "default_webapp_short_name")]
+    pub short_name: String,
+    #[serde(default)]
+    pub secret: Option<String>,
+}
+
+impl Default for WebAppConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: default_webapp_bind(),
+            public_url: None,
+            short_name: default_webapp_short_name(),
+            secret: None,
+        }
+    }
+}
+
+impl fmt::Debug for WebAppConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WebAppConfig")
+            .field("enabled", &self.enabled)
+            .field("bind", &self.bind)
+            .field("public_url", &self.public_url)
+            .field("short_name", &self.short_name)
+            .field("secret", &self.secret.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
+}
+
+impl WebAppConfig {
+    /// Returns the signing secret bytes for `startapp` tokens and daily round seeds,
+    /// falling back to a domain-separated derivation of `bot_token` when `WEBAPP_SECRET` is unset.
+    pub fn effective_secret(&self, bot_token: &str) -> Vec<u8> {
+        if let Some(secret) = self
+            .secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return secret.as_bytes().to_vec();
+        }
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(b"slovobot-webapp-signing-v1:");
+        h.update(bot_token.as_bytes());
+        h.finalize().to_vec()
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -648,6 +709,21 @@ impl AppConfig {
                 "IMAGE_DECODE_SLOTS must be in 1..=4, got {v}"
             );
         }
+        if let Some(v) = parse_bool_env("WEBAPP_ENABLED")? {
+            self.webapp.enabled = v;
+        }
+        if let Some(v) = non_empty_env("WEBAPP_BIND") {
+            self.webapp.bind = v;
+        }
+        if let Some(v) = non_empty_env("WEBAPP_PUBLIC_URL") {
+            self.webapp.public_url = Some(v);
+        }
+        if let Some(v) = non_empty_env("WEBAPP_SHORT_NAME") {
+            self.webapp.short_name = v;
+        }
+        if let Some(v) = non_empty_env("WEBAPP_SECRET") {
+            self.webapp.secret = Some(v);
+        }
         Ok(())
     }
 
@@ -712,6 +788,18 @@ impl AppConfig {
         );
         let mut cd_check = self.cooldowns.clone();
         cd_check.normalize_and_validate()?;
+        if let Some(public_url) = self.webapp.public_url.as_deref() {
+            validate_http_url("webapp.public_url", public_url)?;
+        }
+        if self.webapp.enabled {
+            let short = self.webapp.short_name.trim();
+            anyhow::ensure!(
+                !short.is_empty()
+                    && short.len() <= 32
+                    && short.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "webapp.short_name must be 1..=32 ASCII alphanumeric/underscore chars"
+            );
+        }
         Ok(())
     }
 }
@@ -755,6 +843,7 @@ pub fn canonical_cooldown_command(raw: &str) -> Option<&'static str> {
         "reg" => Some("reg"),
         "day_stats" | "pidor_stats" | "human_stats" => Some("day_stats"),
         "day_settings" => Some("day_settings"),
+        "app" => Some("app"),
         _ => None,
     }
 }
@@ -818,6 +907,12 @@ fn default_log_format() -> String {
 }
 fn default_metrics_bind() -> String {
     "127.0.0.1:9095".to_owned()
+}
+fn default_webapp_bind() -> String {
+    "127.0.0.1:8080".to_owned()
+}
+fn default_webapp_short_name() -> String {
+    "app".to_owned()
 }
 fn default_cache_dir() -> PathBuf {
     PathBuf::from("/var/lib/slovobot/cache")

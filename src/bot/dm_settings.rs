@@ -49,13 +49,14 @@ const FORGET_ME_PREFIX: &str = "fm:";
 const AUDIT_DEBOUNCE: Duration = Duration::from_secs(15);
 const PURGE_CONFIRM_WINDOW: Duration = Duration::from_secs(30);
 
-const MODULE_ORDER: [FeatureModule; 6] = [
+const MODULE_ORDER: [FeatureModule; 7] = [
     FeatureModule::Stats,
     FeatureModule::Reputation,
     FeatureModule::Quotes,
     FeatureModule::Daily,
     FeatureModule::Challenges,
     FeatureModule::Fun,
+    FeatureModule::MiniApp,
 ];
 
 const CLEANUP_STEPS: &[u64] = &[0, 30, 45, 60, 120];
@@ -1780,6 +1781,7 @@ fn module_for_action(action: &str) -> Option<FeatureModule> {
         "daily" => Some(FeatureModule::Daily),
         "challenges" => Some(FeatureModule::Challenges),
         "fun" => Some(FeatureModule::Fun),
+        "miniapp" => Some(FeatureModule::MiniApp),
         _ => None,
     }
 }
@@ -1792,6 +1794,7 @@ fn module_icon(module: FeatureModule) -> &'static str {
         FeatureModule::Daily => "🌈",
         FeatureModule::Challenges => "🔥",
         FeatureModule::Fun => "😂",
+        FeatureModule::MiniApp => "🎮",
         FeatureModule::Core => "⚙️",
     }
 }
@@ -1804,6 +1807,7 @@ fn module_action(module: FeatureModule) -> &'static str {
         FeatureModule::Daily => "daily",
         FeatureModule::Challenges => "challenges",
         FeatureModule::Fun => "fun",
+        FeatureModule::MiniApp => "miniapp",
         FeatureModule::Core => "0",
     }
 }

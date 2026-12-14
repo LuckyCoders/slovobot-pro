@@ -18,7 +18,7 @@ CARGO_PATH = ROOT / "Cargo.toml"
 CHANGELOG_PATH = ROOT / "CHANGELOG.md"
 MODULES_PATH = SITE_DIR / "modules.json"
 
-VERSION = "1.5.1"
+VERSION = "1.6.0"
 RELEASE_DATE = "2026-12-14"
 PRIVACY_UPDATED = "2026-12-14"
 FIRST_PUBLISHED = "2026-12-06"
@@ -143,6 +143,19 @@ MODULE_DETAILS = {
             ],
             "admin_note": "Admins can turn group GIF commands off or back on with `/gif_off`, or disable the whole module in private `/settings`.",
         },
+        "miniapp": {
+            "try_now": "Run `/app` in any group where Mini App is enabled to open Guess the Quote and Chat Wrapped directly over the chat.",
+            "body": (
+                "An optional Telegram Mini App embedded inside the same Rust binary: play a daily Wordle-style Guess the Quote round from your chat's own lore, "
+                "or explore period stats, top members, a 7x24 activity heatmap, and shareable personal PNG cards."
+            ),
+            "items": [
+                "Daily 5-quote rounds use the same deterministic seed for every member, with speed bonus, streaks, 50/50 hints, and anti-copy QuotLy glass cards.",
+                "Party mode adds unlimited 3-life runs with Gold Pool (stickerpack quotes, available even with `archive_texts = FALSE`), Fresh, and Archaeology filters.",
+                "Privacy stays fail-closed: `initData` HMAC verification, live `getChatMember` checks, `/quiz_off` personal opt-out, and instant `/forget_me` scrubbing.",
+            ],
+            "admin_note": "Enabled as the 7th independent module in `/settings` (off by default in brand-new groups); admins can also toggle the quiz profanity filter.",
+        },
         "core": {
             "try_now": "Open `/help` for the module menu with quick-launch buttons, `/settings` for private admin controls in DM, or `/privacy` for data rules.",
             "body": (
@@ -239,6 +252,19 @@ MODULE_DETAILS = {
             ],
             "admin_note": "Админы отключают гифки командой `/gif_off` или выключают весь модуль целиком в приватной панели `/settings`.",
         },
+        "miniapp": {
+            "try_now": "Отправьте `/app` в группе, чтобы открыть игру «Угадай цитату» и вкладку «Статистика / Wrapped» прямо поверх чата.",
+            "body": (
+                "Опциональный Telegram Mini App внутри того же Rust-бинаря: ежедневная викторина по цитатам вашего чата, бесконечный режим Пати "
+                "и интерактивная сводка с тепловой картой активности и PNG-карточкой."
+            ),
+            "items": [
+                "«Цитата дня» дает 5 общих вопросов на весь чат, бонусы за скорость и серии, подсказку 50/50 и карточки QuotLy без имени автора.",
+                "Режим Пати работает на 3 жизни с фильтрами «Золотой фонд» (стикерпаки работают даже при выключенном архиве текстов), «Свежак» и «Археология».",
+                "Доступ fail-closed: проверка `initData` по HMAC-SHA256, живой `getChatMember`, личный отказ `/quiz_off` и мгновенная очистка по `/forget_me`.",
+            ],
+            "admin_note": "Отдельный 7-й модуль в `/settings` (в новых чатах выключен по умолчанию); админ может включить фильтр мата для вопросов.",
+        },
         "core": {
             "try_now": "Откройте `/help` для выбора модуля с кнопками запуска, `/settings` для настроек в личке или `/privacy` для проверки архива.",
             "body": (
@@ -293,6 +319,8 @@ COMMAND_DESCRIPTIONS = {
         "forget_me": "Erase all of your archived message texts in the current chat (or pick a chat in DM).",
         "cooldown": "Inspect or configure per-chat, per-command, and per-user rate limits.",
         "cleanup": "Inspect or configure the auto-delete timer for noisy bot replies.",
+        "app": "Open the Telegram Mini App (Guess the Quote game and Chat Wrapped stats).",
+        "quiz_off": "Opt your messages out of (or back into) the Guess the Quote game.",
         "changelog": "Show recent release notes inside Telegram.",
         "changelog_status": "Check whether release announcements are enabled for this chat.",
         "changelog_post": "Enable or disable automatic release posts in the chat.",
@@ -333,6 +361,8 @@ COMMAND_DESCRIPTIONS = {
         "forget_me": "Стереть все ваши сохраненные тексты в текущем чате (или выбрать чат в личке).",
         "cooldown": "Посмотреть или задать кулдауны на чат, команду или участника.",
         "cleanup": "Посмотреть или задать таймер автоудаления шумных сообщений бота.",
+        "app": "Открыть Telegram Mini App: игра «Угадай цитату» и вкладка «Статистика / Wrapped».",
+        "quiz_off": "Скрыть свои сообщения из игры «Угадай цитату» (повторный вызов вернет участие).",
         "changelog": "Показать заметки о последних релизах прямо в Telegram.",
         "changelog_status": "Проверить статус рассылки уведомлений о релизах.",
         "changelog_post": "Включить или выключить автопубликацию новых релизов.",

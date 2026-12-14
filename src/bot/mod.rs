@@ -1,5 +1,8 @@
-#[cfg(all(feature = "renderer", any(feature = "quotes", feature = "daily")))]
-mod avatar;
+#[cfg(all(
+    feature = "renderer",
+    any(feature = "quotes", feature = "daily", feature = "miniapp")
+))]
+pub(crate) mod avatar;
 pub mod commands;
 pub mod cooldowns;
 pub mod dm_settings;

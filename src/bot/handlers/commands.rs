@@ -354,6 +354,12 @@ async fn run_command(
         BotCommand::Cleanup => {
             handle_cleanup_command(bot, state, msg, args).await?;
         }
+        BotCommand::App => {
+            handle_app_command(bot, state, msg).await?;
+        }
+        BotCommand::QuizOff => {
+            handle_quiz_off_command(bot, state, msg).await?;
+        }
         BotCommand::ChangelogPost | BotCommand::ChangelogStatus => {
             let text = if !is_group {
                 state.cfg.messages.release_group_only.as_str()
@@ -3270,5 +3276,130 @@ pub(super) async fn handle_me_card_callback(
         png,
     )
     .await?;
+    Ok(())
+}
+
+async fn handle_app_command(bot: &AppBot, state: &AppState, msg: &Message) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+
+    #[cfg(not(feature = "miniapp"))]
+    {
+        state.outbound.enqueue_ephemeral_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            Some(msg.id),
+            "Модуль Mini App отключен в этой сборке бота.",
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "miniapp")]
+    {
+        if !state.cfg.webapp.enabled {
+            state.outbound.enqueue_ephemeral_html(
+                bot,
+                state,
+                chat_id,
+                thread_id,
+                Some(msg.id),
+                "Mini App сейчас не включен на сервере (нужен <code>WEBAPP_ENABLED=true</code> и домен с HTTPS).",
+            );
+            return Ok(());
+        }
+        let secret = state.cfg.webapp.effective_secret(&state.cfg.telegram.token);
+        let short_name = state.cfg.webapp.short_name.trim();
+        let url_str = if is_group_chat(&msg.chat) {
+            crate::webapp::build_direct_link(
+                &state.bot_username,
+                short_name,
+                &secret,
+                chat_id.0,
+                crate::webapp::auth::LaunchTab::Hub,
+            )
+        } else {
+            format!("https://t.me/{}/{short_name}", state.bot_username)
+        };
+        let Ok(url) = url::Url::parse(&url_str) else {
+            return Ok(());
+        };
+        let kb = teloxide::types::InlineKeyboardMarkup::new(vec![vec![
+            teloxide::types::InlineKeyboardButton::url("🎮 Открыть Словобот App", url),
+        ]]);
+        let html = if is_group_chat(&msg.chat) {
+            "🎮 <b>Словобот Mini App</b>\n\n\
+             Откройте приложение прямо поверх чата: игра <b>«Угадай цитату»</b> (Daily и Пати) и вкладка <b>«Статистика / Wrapped»</b>."
+        } else {
+            "🎮 <b>Словобот Mini App</b>\n\n\
+             Выберите любой из ваших чатов внутри приложения."
+        };
+        state.outbound.enqueue_ephemeral_markup_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            Some(msg.id),
+            html.to_owned(),
+            kb,
+        );
+        Ok(())
+    }
+}
+
+async fn handle_quiz_off_command(bot: &AppBot, state: &AppState, msg: &Message) -> AppResult<()> {
+    let chat_id = msg.chat.id;
+    let thread_id = msg.thread_id;
+    if !is_group_chat(&msg.chat) {
+        state.outbound.enqueue_ephemeral_html(
+            bot,
+            state,
+            chat_id,
+            thread_id,
+            Some(msg.id),
+            "Команда /quiz_off работает в групповых чатах.",
+        );
+        return Ok(());
+    }
+    let Some(from) = msg.from.as_ref() else {
+        return Ok(());
+    };
+    let uid = from.id.0 as i64;
+    let deleted = sqlx::query("DELETE FROM quote_game_opt_out WHERE chat_id = $1 AND user_id = $2")
+        .bind(chat_id.0)
+        .bind(uid)
+        .execute(state.db.pool())
+        .await?
+        .rows_affected();
+    let html = if deleted > 0 {
+        "🎮 Вы снова участвуете в «Угадай цитату» в этом чате. Повторный /quiz_off снова исключит ваши сообщения."
+    } else {
+        sqlx::query(
+            "INSERT INTO quote_game_opt_out (chat_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(chat_id.0)
+        .bind(uid)
+        .execute(state.db.pool())
+        .await?;
+        let _ = sqlx::query(
+            r#"
+            DELETE FROM quote_game_daily_rounds r
+            WHERE r.chat_id = $1
+              AND EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(r.questions_json) AS q
+                  WHERE (q->>'correct_user_id')::BIGINT = $2
+              )
+            "#,
+        )
+        .bind(chat_id.0)
+        .bind(uid)
+        .execute(state.db.pool())
+        .await;
+        "🙈 Ваши сообщения исключены из игры «Угадай цитату» в этом чате (ни как вопросы, ни как варианты ответа). Повторный /quiz_off вернет участие."
+    };
+    state
+        .outbound
+        .enqueue_ephemeral_html(bot, state, chat_id, thread_id, Some(msg.id), html);
     Ok(())
 }

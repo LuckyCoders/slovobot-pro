@@ -211,8 +211,8 @@ impl TestContext {
     async fn enable_all_modules(&self, chats: &[i64]) {
         for &chat_id in chats {
             sqlx::query(
-                "INSERT INTO chats (chat_id, chat_type, title, module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun)
-                 VALUES ($1, 'supergroup', 'Test Group', TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)
+                "INSERT INTO chats (chat_id, chat_type, title, module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp)
+                 VALUES ($1, 'supergroup', 'Test Group', TRUE, TRUE, TRUE, TRUE, TRUE, TRUE, TRUE)
                  ON CONFLICT (chat_id) DO UPDATE SET
                      module_stats = TRUE,
                      module_reputation = TRUE,
@@ -220,6 +220,7 @@ impl TestContext {
                      module_daily = TRUE,
                      module_challenges = TRUE,
                      module_fun = TRUE,
+                     module_miniapp = TRUE,
                      updated_at = NOW()",
             )
             .bind(chat_id)
@@ -5082,4 +5083,405 @@ async fn v1_5_wave5_daily_buttons_schedulers_and_metrics() {
         !prom.contains("chat_id="),
         "no chat_id labels allowed in metrics"
     );
+}
+
+#[cfg(feature = "miniapp")]
+#[tokio::test]
+async fn v1_6_miniapp_quiz_stats_auth_and_summary() {
+    use slovobot_pro::webapp::auth::{LaunchTab, encode_startapp_token, hmac_sha256};
+    use slovobot_pro::webapp::build_router;
+    use slovobot_pro::webapp::middleware::WebAppRuntime;
+
+    const GROUP: i64 = -1008880960;
+    const GOLD_ONLY_GROUP: i64 = -1008880961;
+    const U1: i64 = 880961;
+    const U2: i64 = 880962;
+    const U3: i64 = 880963;
+    const U4: i64 = 880964;
+    const OUTSIDER: i64 = 880969;
+
+    let Some(mut ctx) =
+        TestContext::new(&[GROUP, GOLD_ONLY_GROUP], &[U1, U2, U3, U4, OUTSIDER]).await
+    else {
+        return;
+    };
+    ctx.enable_all_modules(&[GROUP, GOLD_ONLY_GROUP]).await;
+    Arc::make_mut(&mut ctx.state.cfg).telegram.token = "123456:E2E_TEST_TOKEN".to_owned();
+    Arc::make_mut(&mut ctx.state.cfg).webapp.enabled = true;
+    Arc::make_mut(&mut ctx.state.cfg).webapp.short_name = "app".to_owned();
+    Arc::make_mut(&mut ctx.state.cfg).webapp.secret = Some("e2e-miniapp-secret".to_owned());
+
+    // Seed 4 active users and 8 quality messages in GROUP
+    let sample_msgs = [
+        (
+            101,
+            U1,
+            "Я вообще зашел на пять минут посмотреть, а остался до ночи",
+        ),
+        (
+            102,
+            U2,
+            "Деплой в пятницу вечером это отдельная форма экстремального спорта",
+        ),
+        (
+            103,
+            U3,
+            "Если тест упал один раз, просто запусти его еще раз и не смотри",
+        ),
+        (
+            104,
+            U4,
+            "Настоящий архитектор всегда рисует сначала квадратики, потом стрелочки",
+        ),
+        (
+            105,
+            U1,
+            "База данных никогда не врет, врут только наши кэши в памяти",
+        ),
+        (
+            106,
+            U2,
+            "Кофе закончился ровно в момент когда продакшн начал греться",
+        ),
+        (
+            107,
+            U3,
+            "Оптимизация без профилирования это просто гадание на кофейной гуще",
+        ),
+        (
+            108,
+            U4,
+            "Лучший багфикс это тот, который удаляет триста строк старого кода",
+        ),
+    ];
+    for (mid, uid, text) in sample_msgs {
+        ctx.send(message(GROUP, mid, uid, text)).await;
+    }
+
+    // 1. Test /app command emits Direct Link with signed startapp token, and /quiz_off toggles opt-out
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 120, U1, "/app")).await;
+    let app_msg = only_request(&ctx.mock, "sendMessage");
+    let btn_url = app_msg.fields["reply_markup"]["inline_keyboard"][0][0]["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        btn_url.contains("t.me/e2etestbot/app?startapp=h_m1008880960_"),
+        "{btn_url}"
+    );
+
+    ctx.mock.take_requests();
+    ctx.send(message(GROUP, 121, OUTSIDER, "/quiz_off")).await;
+    let opt_text = only_request(&ctx.mock, "sendMessage").fields["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(opt_text.contains("исключены"), "{opt_text}");
+
+    // 2. Start real Axum Mini App router on ephemeral local port
+    let bot_token = ctx.state.cfg.telegram.token.clone();
+    let secret = ctx.state.cfg.webapp.effective_secret(&bot_token);
+    let rt = Arc::new(WebAppRuntime::new(
+        ctx.bot.clone(),
+        ctx.state.clone(),
+        bot_token.clone(),
+        secret.clone(),
+    ));
+    let app = build_router(rt);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let sign_init_data = |uid: i64, name: &str| -> String {
+        let now = chrono::Utc::now().timestamp().to_string();
+        let user_json = format!(r#"{{"id":{uid},"first_name":"{name}"}}"#);
+        let pairs = [("auth_date", now.as_str()), ("user", user_json.as_str())];
+        let dcs = format!("auth_date={}\nuser={}", now, user_json);
+        let sk = hmac_sha256(b"WebAppData", bot_token.as_bytes());
+        let hash = hex::encode(hmac_sha256(&sk, dcs.as_bytes()));
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in pairs {
+            ser.append_pair(k, v);
+        }
+        ser.append_pair("hash", &hash);
+        ser.finish()
+    };
+
+    let startapp = encode_startapp_token(&secret, GROUP, LaunchTab::Hub);
+
+    // 2a. Missing auth -> 401
+    let r401 = client
+        .get(format!("{base}/api/v1/bootstrap?startapp={startapp}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r401.status(), 401);
+    assert!(r401.headers().contains_key("content-security-policy"));
+
+    // 2b. Valid initData for outsider (left chat) -> 403 fail-closed
+    ctx.mock
+        .set_response("getChatMember", member(OUTSIDER, "left"));
+    let r403 = client
+        .get(format!("{base}/api/v1/bootstrap?startapp={startapp}"))
+        .header(
+            "Authorization",
+            format!("tma {}", sign_init_data(OUTSIDER, "Out")),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r403.status(), 403);
+
+    // 2c. Valid initData for U1 (member) -> 200 bootstrap
+    ctx.mock.set_response("getChatMember", member(U1, "member"));
+    let auth_u1 = format!("tma {}", sign_init_data(U1, "Alice"));
+    let boot: Value = client
+        .get(format!("{base}/api/v1/bootstrap?startapp={startapp}"))
+        .header("Authorization", &auth_u1)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(boot["chat_id"], GROUP);
+    assert_eq!(boot["tab"], "hub");
+
+    // 3. Full 5-question Daily Quiz lifecycle + PNG card + 50/50 hint + leaderboard
+    let mut sess: Value = client
+        .post(format!("{base}/api/v1/quiz/start"))
+        .header("Authorization", &auth_u1)
+        .json(&json!({ "chat_id": GROUP, "mode": "daily" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sess["finished"], false);
+    assert_eq!(sess["total_questions"], 5);
+    let sid = sess["session_id"].as_i64().unwrap();
+    let card_url = sess["card_url"].as_str().unwrap().to_owned();
+
+    // Render masked QuotLy PNG card
+    let card_bytes = client
+        .get(format!("{base}{card_url}"))
+        .header("Authorization", &auth_u1)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(
+        card_bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "card must be valid PNG"
+    );
+
+    // 50/50 hint eliminates exactly 2 wrong options (idempotent with question_index)
+    let hint: Value = client
+        .post(format!("{base}/api/v1/quiz/hint"))
+        .header("Authorization", &auth_u1)
+        .json(&json!({ "session_id": sid, "question_index": 0 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hint["eliminated_option_ids"].as_array().unwrap().len(), 2);
+
+    // Stale question_index on answer is rejected with 409 Conflict
+    let r409 = client
+        .post(format!("{base}/api/v1/quiz/answer"))
+        .header("Authorization", &auth_u1)
+        .json(&json!({ "session_id": sid, "question_index": 2, "option_id": "opt_0" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r409.status(), 409);
+
+    // Answer all 5 questions
+    for step in 0..5 {
+        let ans: Value = client
+            .post(format!("{base}/api/v1/quiz/answer"))
+            .header("Authorization", &auth_u1)
+            .json(&json!({ "session_id": sid, "question_index": step, "option_id": "opt_0" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(ans["author_name"].as_str().is_some());
+        if step < 4 {
+            assert_eq!(ans["finished"], false);
+            sess = ans["next_question"].clone();
+            assert!(sess["card_url"].as_str().is_some());
+        } else {
+            assert_eq!(ans["finished"], true);
+            assert_eq!(ans["result_grid"].as_str().unwrap().chars().count(), 5);
+        }
+    }
+
+    // Leaderboard includes U1 with streak >= 1
+    let lb: Value = client
+        .get(format!(
+            "{base}/api/v1/quiz/leaderboard?chat_id={GROUP}&period=day"
+        ))
+        .header("Authorization", &auth_u1)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(lb["my_streak"], 1);
+    assert_eq!(lb["rows"].as_array().unwrap().len(), 1);
+
+    // 4. Stats / Wrapped + Heatmap + Personal PNG card
+    let ov: Value = client
+        .get(format!(
+            "{base}/api/v1/stats/overview?chat_id={GROUP}&period=all"
+        ))
+        .header("Authorization", &auth_u1)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(ov["summary"]["total_messages"].as_i64().unwrap() >= 8);
+
+    let hm: Value = client
+        .get(format!("{base}/api/v1/stats/heatmap?chat_id={GROUP}"))
+        .header("Authorization", &auth_u1)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hm["grid"].as_array().unwrap().len(), 7);
+
+    let me_card = client
+        .get(format!("{base}/api/v1/stats/me/card?chat_id={GROUP}"))
+        .header("Authorization", &auth_u1)
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert!(
+        me_card.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "personal stat card must be valid PNG"
+    );
+
+    // 5. Gold Pool works even when archive_texts = FALSE
+    for (mid, uid, text) in &sample_msgs[..5] {
+        ctx.send(message(GOLD_ONLY_GROUP, *mid, *uid, text)).await;
+    }
+    let pack = slovobot_pro::db::quotes::create_pack_record(
+        ctx.pool(),
+        GOLD_ONLY_GROUP,
+        1,
+        U1,
+        "gold_only_pack_by_e2etestbot",
+        "Золотой фонд",
+        5,
+    )
+    .await
+    .unwrap();
+    for (i, (mid, _, _)) in sample_msgs[..5].iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO sticker_pack_items (pack_id, sticker_file_id, sticker_file_unique_id, source_chat_id, source_message_id, added_by_user_id) VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(pack.id)
+        .bind(format!("gold_fid_{i}"))
+        .bind(format!("gold_uid_{i}"))
+        .bind(GOLD_ONLY_GROUP)
+        .bind(*mid)
+        .bind(U1)
+        .execute(ctx.pool())
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE chats SET archive_texts = FALSE WHERE chat_id = $1")
+        .bind(GOLD_ONLY_GROUP)
+        .execute(ctx.pool())
+        .await
+        .unwrap();
+
+    let gold_resp = client
+        .post(format!("{base}/api/v1/quiz/start"))
+        .header("Authorization", &auth_u1)
+        .json(&json!({ "chat_id": GOLD_ONLY_GROUP, "mode": "daily" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        gold_resp.status(),
+        200,
+        "Gold Pool stickerpack quotes must work even when archive_texts = FALSE"
+    );
+
+    // 6. Quiet evening summary tick fires at 21:00 only when >= 3 players finished today
+    let today: chrono::NaiveDate =
+        sqlx::query_scalar("SELECT (NOW() AT TIME ZONE 'Europe/Moscow')::DATE")
+            .fetch_one(ctx.pool())
+            .await
+            .unwrap();
+    for (uid, sc) in [(U2, 420), (U3, 350)] {
+        sqlx::query(
+            "INSERT INTO quote_game_daily_scores (chat_id, user_id, round_date, score, correct_count, total_count, result_grid, duration_ms)
+             VALUES ($1, $2, $3, $4, 4, 5, '🟩🟩🟩🟩🟥', 12000) ON CONFLICT DO NOTHING",
+        )
+        .bind(GROUP)
+        .bind(uid)
+        .bind(today)
+        .bind(sc)
+        .execute(ctx.pool())
+        .await
+        .unwrap();
+    }
+    ctx.mock.take_requests();
+    let evening_utc = today.and_hms_opt(18, 5, 0).unwrap().and_utc(); // 21:05 Europe/Moscow
+    let score_cnt: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM quote_game_daily_scores WHERE chat_id = $1 AND round_date = $2",
+    )
+    .bind(GROUP)
+    .bind(today)
+    .fetch_one(ctx.pool())
+    .await
+    .unwrap();
+    let tick_sent = slovobot_pro::bot::schedulers::run_daily_quiz_summary_tick(
+        &ctx.bot,
+        &ctx.state,
+        evening_utc,
+    )
+    .await
+    .unwrap();
+    assert_eq!(score_cnt, 3, "expected 3 daily scores for {today}");
+    assert_eq!(tick_sent, 1, "expected summary tick to send 1 message");
+    let sent_summaries: Vec<_> = ctx
+        .mock
+        .requests("sendMessage")
+        .into_iter()
+        .filter(|r| r.fields["chat_id"] == GROUP)
+        .collect();
+    assert_eq!(sent_summaries.len(), 1);
+    assert!(
+        sent_summaries[0].fields["text"]
+            .as_str()
+            .unwrap()
+            .contains("Итоги «Цитаты дня»")
+    );
+
+    server_handle.abort();
 }

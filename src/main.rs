@@ -486,6 +486,19 @@ async fn async_main(healthcheck: bool) -> Result<()> {
         shutdown.clone(),
     );
 
+    #[cfg(feature = "miniapp")]
+    let webapp_server_task = if cfg.webapp.enabled {
+        let bot_w = bot.clone();
+        let state_w = state.clone();
+        Some(tokio::spawn(async move {
+            if let Err(err) = slovobot_pro::webapp::run_webapp_server(bot_w, state_w).await {
+                warn!(error = %err, "webapp HTTP server exited");
+            }
+        }))
+    } else {
+        None
+    };
+
     match bot.get_webhook_info().await {
         Ok(webhook) if webhook.url.is_some() => {
             if let Err(err) = bot.delete_webhook().await {
@@ -574,6 +587,10 @@ async fn async_main(healthcheck: bool) -> Result<()> {
     shutdown_task.abort();
     if let Err(err) = &dispatch_result {
         metrics.record_telegram_error(err);
+    }
+    #[cfg(feature = "miniapp")]
+    if let Some(handle) = webapp_server_task {
+        let _ = tokio::time::timeout(Duration::from_secs(3), handle).await;
     }
 
     // 1. Flush pending DM forwarded quote batches and let in-flight offloaded commands finish

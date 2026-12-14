@@ -753,7 +753,8 @@ pub async fn migrate_chat_id(
             archive_texts, delete_archive_on_leave, created_at, updated_at,
             bot_status, bot_is_admin, bot_status_updated_at,
             release_notifications, release_notification_version, auto_cleanup_secs,
-            module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun,
+            module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp,
+            quiz_profanity_filter, quiz_last_summary_date,
             delete_trigger_commands, home_thread_id, weekly_digest_enabled, weekly_digest_last_sent_week,
             daily_autodraw_enabled, daily_autodraw_hour, daily_autodraw_last_attempt, welcome_message_id
         )
@@ -762,7 +763,8 @@ pub async fn migrate_chat_id(
                archive_texts, delete_archive_on_leave, created_at, NOW(),
                bot_status, bot_is_admin, bot_status_updated_at,
                release_notifications, release_notification_version, auto_cleanup_secs,
-               module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun,
+               module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp,
+               quiz_profanity_filter, quiz_last_summary_date,
                delete_trigger_commands, home_thread_id, weekly_digest_enabled, weekly_digest_last_sent_week,
                daily_autodraw_enabled, daily_autodraw_hour, daily_autodraw_last_attempt, welcome_message_id
         FROM chats
@@ -793,6 +795,9 @@ pub async fn migrate_chat_id(
             module_daily = EXCLUDED.module_daily,
             module_challenges = EXCLUDED.module_challenges,
             module_fun = EXCLUDED.module_fun,
+            module_miniapp = EXCLUDED.module_miniapp,
+            quiz_profanity_filter = EXCLUDED.quiz_profanity_filter,
+            quiz_last_summary_date = GREATEST(chats.quiz_last_summary_date, EXCLUDED.quiz_last_summary_date),
             delete_trigger_commands = EXCLUDED.delete_trigger_commands,
             home_thread_id = COALESCE(chats.home_thread_id, EXCLUDED.home_thread_id),
             weekly_digest_enabled = EXCLUDED.weekly_digest_enabled,
@@ -1473,6 +1478,52 @@ pub async fn migrate_chat_id(
         .execute(&mut *tx)
         .await?;
 
+    // 7d. Migrate Mini App quote game tables to new_chat_id.
+    sqlx::query(
+        "INSERT INTO quote_game_opt_out (chat_id, user_id, opted_out_at)
+         SELECT $2, user_id, opted_out_at FROM quote_game_opt_out WHERE chat_id = $1
+         ON CONFLICT (chat_id, user_id) DO NOTHING",
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO quote_game_daily_rounds (chat_id, round_date, seed_version, questions_json, created_at)
+         SELECT $2, round_date, seed_version, questions_json, created_at FROM quote_game_daily_rounds WHERE chat_id = $1
+         ON CONFLICT (chat_id, round_date) DO NOTHING",
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO quote_game_daily_scores (chat_id, user_id, round_date, score, correct_count, total_count, result_grid, duration_ms, completed_at)
+         SELECT $2, user_id, round_date, score, correct_count, total_count, result_grid, duration_ms, completed_at
+         FROM quote_game_daily_scores WHERE chat_id = $1
+         ON CONFLICT (chat_id, user_id, round_date) DO NOTHING",
+    )
+    .bind(old_chat_id)
+    .bind(new_chat_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM quote_game_sessions WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM quote_game_daily_scores WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM quote_game_daily_rounds WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM quote_game_opt_out WHERE chat_id = $1")
+        .bind(old_chat_id)
+        .execute(&mut *tx)
+        .await?;
+
     // 8. Record idempotency row and retire old `chats` row
     sqlx::query(
         "INSERT INTO chat_migrations (old_chat_id, new_chat_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
@@ -1614,6 +1665,31 @@ pub async fn redact_user_texts_in_chat(
     .bind(user_id)
     .execute(pool)
     .await;
+    // Also scrub user's quiz sessions/scores and invalidate any daily round quoting their messages.
+    let _ = sqlx::query("DELETE FROM quote_game_sessions WHERE chat_id = $1 AND user_id = $2")
+        .bind(chat_id)
+        .bind(user_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM quote_game_daily_scores WHERE chat_id = $1 AND user_id = $2")
+        .bind(chat_id)
+        .bind(user_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query(
+        r#"
+        DELETE FROM quote_game_daily_rounds r
+        WHERE r.chat_id = $1
+          AND EXISTS (
+              SELECT 1 FROM jsonb_array_elements(r.questions_json) AS q
+              WHERE (q->>'correct_user_id')::BIGINT = $2
+          )
+        "#,
+    )
+    .bind(chat_id)
+    .bind(user_id)
+    .execute(pool)
+    .await;
     Ok(total)
 }
 
@@ -1621,6 +1697,14 @@ pub async fn redact_user_texts_in_chat(
 /// bot leave) in bounded 5000-row batches so large chats never hold long table locks.
 pub async fn redact_chat_texts(pool: &PgPool, chat_id: i64) -> AppResult<u64> {
     let _ = sqlx::query("DELETE FROM quote_sticker_contexts WHERE chat_id = $1")
+        .bind(chat_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM quote_game_daily_rounds WHERE chat_id = $1")
+        .bind(chat_id)
+        .execute(pool)
+        .await;
+    let _ = sqlx::query("DELETE FROM quote_game_sessions WHERE chat_id = $1")
         .bind(chat_id)
         .execute(pool)
         .await;

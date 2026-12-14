@@ -51,6 +51,12 @@ pub fn spawn_background_schedulers(bot: AppBot, state: AppState, shutdown: Cance
                     if let Err(err) = run_weekly_digest_tick(&bot, &state, now).await {
                         warn!(error = %err, "weekly digest scheduler tick failed");
                     }
+                    #[cfg(feature = "miniapp")]
+                    if state.cfg.webapp.enabled
+                        && let Err(err) = run_daily_quiz_summary_tick(&bot, &state, now).await
+                    {
+                        warn!(error = %err, "daily quiz summary scheduler tick failed");
+                    }
                 }
             }
         }
@@ -236,6 +242,7 @@ struct ClaimedDigestChat {
     module_daily: bool,
     module_challenges: bool,
     module_fun: bool,
+    module_miniapp: bool,
 }
 
 /// Проверяет активные чаты с `weekly_digest_enabled = TRUE` по воскресеньям с 20:00
@@ -304,7 +311,8 @@ pub async fn run_weekly_digest_tick(
                 module_quotes,
                 module_daily,
                 module_challenges,
-                module_fun
+                module_fun,
+                module_miniapp
             "#,
         )
         .bind(cand.chat_id)
@@ -361,6 +369,7 @@ pub async fn run_weekly_digest_tick(
             daily: chat.module_daily,
             challenges: chat.module_challenges,
             fun: chat.module_fun,
+            miniapp: chat.module_miniapp,
         };
         let html = match build_weekly_digest_html(
             state.db.pool(),
@@ -644,4 +653,156 @@ async fn build_weekly_digest_html(
         escape_html(chat_title),
         sections.join("\n\n"),
     )))
+}
+
+#[cfg(feature = "miniapp")]
+#[derive(FromRow)]
+struct DueQuizSummaryChat {
+    chat_id: i64,
+    title: Option<String>,
+    home_thread_id: Option<i64>,
+    local_date: NaiveDate,
+}
+
+#[cfg(feature = "miniapp")]
+#[derive(FromRow)]
+struct QuizSummaryPlayer {
+    display_name: String,
+    score: i32,
+    correct_count: i16,
+    total_count: i16,
+    result_grid: String,
+}
+
+/// Отправляет один тихий вечерний итог «Цитаты дня» в 21:00 по времени чата,
+/// только если за день сыграли минимум 3 участника.
+#[cfg(feature = "miniapp")]
+pub async fn run_daily_quiz_summary_tick(
+    bot: &AppBot,
+    state: &AppState,
+    now: DateTime<Utc>,
+) -> AppResult<usize> {
+    let pool = state.db.pool();
+    let candidates: Vec<DueQuizSummaryChat> = sqlx::query_as(
+        r#"
+        WITH valid_tz AS MATERIALIZED (
+            SELECT name FROM pg_timezone_names
+        ),
+        chat_local AS (
+            SELECT
+                c.chat_id,
+                c.title,
+                c.home_thread_id,
+                c.quiz_last_summary_date,
+                ($1 AT TIME ZONE COALESCE(
+                    (SELECT p.name FROM daily_game_settings d
+                     JOIN valid_tz p ON p.name = d.timezone
+                     WHERE d.chat_id = c.chat_id),
+                    'Europe/Moscow'
+                )) AS local_ts
+            FROM chats c
+            WHERE c.chat_type IN ('group', 'supergroup')
+              AND c.module_miniapp = TRUE
+              AND c.bot_status NOT IN ('left', 'kicked')
+        )
+        SELECT cl.chat_id, cl.title, cl.home_thread_id, cl.local_ts::date AS local_date
+        FROM chat_local cl
+        WHERE EXTRACT(HOUR FROM cl.local_ts) >= 21
+          AND (cl.quiz_last_summary_date IS NULL OR cl.quiz_last_summary_date < cl.local_ts::date)
+          AND (
+              SELECT COUNT(*) FROM quote_game_daily_scores s
+              WHERE s.chat_id = cl.chat_id AND s.round_date = cl.local_ts::date
+          ) >= 3
+        ORDER BY cl.chat_id
+        LIMIT $2
+        "#,
+    )
+    .bind(now)
+    .bind(SCHEDULER_BATCH_LIMIT)
+    .fetch_all(pool)
+    .await?;
+
+    let mut sent = 0usize;
+    for cand in candidates {
+        let claimed: Option<i64> = sqlx::query_scalar(
+            r#"
+            UPDATE chats
+            SET quiz_last_summary_date = $2, updated_at = NOW()
+            WHERE chat_id = $1
+              AND module_miniapp = TRUE
+              AND (quiz_last_summary_date IS NULL OR quiz_last_summary_date < $2)
+            RETURNING chat_id
+            "#,
+        )
+        .bind(cand.chat_id)
+        .bind(cand.local_date)
+        .fetch_optional(pool)
+        .await?;
+        if claimed.is_none() {
+            continue;
+        }
+
+        let top: Vec<QuizSummaryPlayer> = sqlx::query_as(
+            r#"
+            SELECT
+                COALESCE(NULLIF(TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), ''), '@' || u.username, 'Участник') AS display_name,
+                s.score,
+                s.correct_count,
+                s.total_count,
+                s.result_grid
+            FROM quote_game_daily_scores s
+            JOIN users u ON u.user_id = s.user_id
+            WHERE s.chat_id = $1 AND s.round_date = $2
+            ORDER BY s.score DESC, s.duration_ms ASC
+            LIMIT 5
+            "#,
+        )
+        .bind(cand.chat_id)
+        .bind(cand.local_date)
+        .fetch_all(pool)
+        .await?;
+        if top.len() < 3 {
+            continue;
+        }
+
+        let total_players: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM quote_game_daily_scores WHERE chat_id = $1 AND round_date = $2",
+        )
+        .bind(cand.chat_id)
+        .bind(cand.local_date)
+        .fetch_one(pool)
+        .await
+        .unwrap_or(top.len() as i64);
+
+        let title = cand.title.as_deref().unwrap_or("Чат");
+        let mut html = format!(
+            "🎯 <b>Итоги «Цитаты дня» · {}</b>\n<i>Сыграли {} {}</i>\n\n",
+            escape_html(title),
+            total_players,
+            plural_ru(total_players, "участник", "участника", "участников")
+        );
+        let medals = ["🥇", "🥈", "🥉", "4.", "5."];
+        for (i, p) in top.iter().enumerate() {
+            let medal = medals.get(i).copied().unwrap_or("•");
+            html.push_str(&format!(
+                "{medal} <b>{}</b>: {} очк. ({}/{}) {}\n",
+                escape_html(&p.display_name),
+                p.score,
+                p.correct_count,
+                p.total_count,
+                p.result_grid
+            ));
+        }
+        html.push_str("\nНовый раунд откроется завтра в /app.");
+
+        let cid = ChatId(cand.chat_id);
+        let tid = home_thread(cand.home_thread_id);
+        match send_html(bot, &state.metrics, cid, tid, None, &html).await {
+            Ok(_) => sent += 1,
+            Err(err) => {
+                warn!(chat_id = cand.chat_id, error = %err, "failed sending daily quiz summary");
+            }
+        }
+    }
+    Ok(sent)
 }

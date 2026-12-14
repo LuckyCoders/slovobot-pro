@@ -89,6 +89,17 @@ Try it · Fetch a Russian joke with `/anek` (or `/anek best`), pull a GIF with `
 - `/gif` (and `/gif new` for rating) shares a server-wide GIF pool by default (`GIF_POOL_SCOPE=global`), while `/sticker` and `/sticker top` stay isolated per chat.
 - Admins can turn group GIF commands off or back on with `/gif_off`, or disable the whole module in private `/settings`.
 
+### Mini App & Quiz (`#miniapp`)
+
+An optional Telegram Mini App embedded inside the same Rust binary: play a daily Wordle-style Guess the Quote round from your chat's own lore, or explore period stats, top members, a 7x24 activity heatmap, and shareable personal PNG cards.
+
+Try it · Run `/app` in any group where Mini App is enabled to open Guess the Quote and Chat Wrapped directly over the chat.
+
+- Daily 5-quote rounds use the same deterministic seed for every member, with speed bonus, streaks, 50/50 hints, and anti-copy QuotLy glass cards.
+- Party mode adds unlimited 3-life runs with Gold Pool (stickerpack quotes, available even with `archive_texts = FALSE`), Fresh, and Archaeology filters.
+- Privacy stays fail-closed: `initData` HMAC verification, live `getChatMember` checks, `/quiz_off` personal opt-out, and instant `/forget_me` scrubbing.
+- Enabled as the 7th independent module in `/settings` (off by default in brand-new groups); admins can also toggle the quiz profanity filter.
+
 ### Bot & Privacy (`#core`)
 
 New groups start clean with Stats, Quotes, and Reputation enabled; admins turn other modules on or off in a private DM panel so group chats stay uncluttered. Phone numbers from contacts and exact GPS coordinates from shared locations are never written to the database.
@@ -132,6 +143,8 @@ Try it · Open `/help` for the module menu with quick-launch buttons, `/settings
 | `/gif` | Jokes & Memes | Everyone | Send an approved GIF from the shared server pool (`/gif new` for unrated voting). |
 | `/gif_off` | Jokes & Memes | Admin | Disable or re-enable GIF commands in the group. |
 | `/sticker` | Jokes & Memes | Everyone | Send a sticker from the chat pool (`/sticker top` for frequent stickers). |
+| `/app` | Mini App & Quiz | Everyone | Open the Telegram Mini App (Guess the Quote game and Chat Wrapped stats). |
+| `/quiz_off` | Mini App & Quiz | Everyone | Opt your messages out of (or back into) the Guess the Quote game. |
 | `/start` | Bot & Privacy | Everyone | Show the welcome card in a group or quick guide in DM. |
 | `/help` | Bot & Privacy | Everyone | Open the interactive module menu with quick-launch buttons. |
 | `/settings` | Bot & Privacy | Admin | Open the private DM admin settings panel for this group. |

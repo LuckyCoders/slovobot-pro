@@ -1,5 +1,5 @@
 {
-  "version": "1.5.1",
+  "version": "1.6.0",
   "modules": [
     {
       "id": "stats",
@@ -181,6 +181,26 @@
         },
         {
           "name": "sticker",
+          "admin_only": false
+        }
+      ]
+    },
+    {
+      "id": "miniapp",
+      "icon": "🎮",
+      "title_ru": "Mini App и викторина",
+      "title_en": "Mini App & Quiz",
+      "short_ru": "Игра «Угадай цитату» и интерактивная статистика чата.",
+      "short_en": "Guess the Quote game and interactive chat Wrapped.",
+      "toggleable": true,
+      "anchor": "#miniapp",
+      "commands": [
+        {
+          "name": "app",
+          "admin_only": false
+        },
+        {
+          "name": "quiz_off",
           "admin_only": false
         }
       ]

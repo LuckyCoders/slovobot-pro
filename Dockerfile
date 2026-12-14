@@ -57,6 +57,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 COPY CHANGELOG.md ./
 COPY assets ./assets
 COPY migrations ./migrations
+COPY webapp ./webapp
 COPY src ./src
 
 # Touch source files so cargo rebuilds the crate after dependency prebuild, then copy binary out of cache mount

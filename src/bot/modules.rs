@@ -32,6 +32,7 @@ pub enum FeatureModule {
     Daily,
     Challenges,
     Fun,
+    MiniApp,
     Core,
 }
 
@@ -45,6 +46,7 @@ impl FeatureModule {
             Self::Daily => cfg!(feature = "daily"),
             Self::Challenges => cfg!(feature = "challenges"),
             Self::Fun => cfg!(feature = "fun"),
+            Self::MiniApp => cfg!(feature = "miniapp"),
         }
     }
 
@@ -71,6 +73,8 @@ pub struct ChatModules {
     pub challenges: bool,
     #[sqlx(rename = "module_fun")]
     pub fun: bool,
+    #[sqlx(rename = "module_miniapp")]
+    pub miniapp: bool,
 }
 
 impl ChatModules {
@@ -79,6 +83,7 @@ impl ChatModules {
             daily: false,
             challenges: false,
             fun: false,
+            miniapp: false,
             ..Self::all_compiled()
         }
     }
@@ -91,6 +96,7 @@ impl ChatModules {
             daily: FeatureModule::Daily.is_compiled(),
             challenges: FeatureModule::Challenges.is_compiled(),
             fun: FeatureModule::Fun.is_compiled(),
+            miniapp: FeatureModule::MiniApp.is_compiled(),
         }
     }
 
@@ -104,6 +110,7 @@ impl ChatModules {
                 FeatureModule::Daily => self.daily,
                 FeatureModule::Challenges => self.challenges,
                 FeatureModule::Fun => self.fun,
+                FeatureModule::MiniApp => self.miniapp,
             }
     }
 
@@ -116,6 +123,7 @@ impl ChatModules {
             FeatureModule::Daily => self.daily = enabled,
             FeatureModule::Challenges => self.challenges = enabled,
             FeatureModule::Fun => self.fun = enabled,
+            FeatureModule::MiniApp => self.miniapp = enabled,
         }
     }
 }
@@ -129,6 +137,7 @@ pub enum HelpPage {
     Daily,
     Challenges,
     Fun,
+    MiniApp,
     Privacy,
     AdminHub,
     AdminPriv,
@@ -146,6 +155,7 @@ impl HelpPage {
             "daily" | "pidor" => Some(Self::Daily),
             "challenges" | "toxic" => Some(Self::Challenges),
             "fun" | "anek" => Some(Self::Fun),
+            "miniapp" | "app" | "quiz" => Some(Self::MiniApp),
             "privacy" => Some(Self::Privacy),
             "admin" | "service" => Some(Self::AdminHub),
             "all" => Some(Self::All),
@@ -162,6 +172,7 @@ impl HelpPage {
             Self::Daily => "daily",
             Self::Challenges => "challenges",
             Self::Fun => "fun",
+            Self::MiniApp => "miniapp",
             Self::Privacy => "privacy",
             Self::AdminHub => "adm",
             Self::AdminPriv => "adm_priv",
@@ -269,6 +280,17 @@ const MODULES: &[Module] = &[
         short_ru: "Анекдоты, гифки и стикеры для голосования.",
         short_en: "Jokes, GIFs and stickers to vote on.",
         help: "/anek пришлет анекдот, /ia сочинит его с нейросетью, если она подключена.\n/gif пришлет одобренную гифку, /gif new предложит гифку на оценку.\n/sticker и /sticker top покажут стикеры чата.\n\nПопробуйте /anek fresh или /gif new 3.",
+    },
+    Module {
+        feature: FeatureModule::MiniApp,
+        page: HelpPage::MiniApp,
+        id: "miniapp",
+        icon: "🎮",
+        title_ru: "Mini App и викторина",
+        title_en: "Mini App & Quiz",
+        short_ru: "Игра «Угадай цитату» и интерактивная статистика чата.",
+        short_en: "Guess the Quote game and interactive chat Wrapped.",
+        help: "/app открывает Mini App чата с игрой «Угадай цитату» (Daily и Пати) и вкладкой «Статистика / Wrapped».\n/quiz_off включает или снимает ваш личный отказ от участия цитат в игре.",
     },
     Module {
         feature: FeatureModule::Core,
@@ -436,7 +458,7 @@ pub fn render_help_page(
             (text, vec![back()])
         }
         HelpPage::Stats | HelpPage::Reputation | HelpPage::Quotes | HelpPage::Daily
-        | HelpPage::Challenges | HelpPage::Fun | HelpPage::Privacy => {
+        | HelpPage::Challenges | HelpPage::Fun | HelpPage::MiniApp | HelpPage::Privacy => {
             let module = MODULES.iter().find(|module| module.page == page).expect("registered help page");
             let enabled = modules.is_enabled(module.feature);
             let text = if enabled {
@@ -792,6 +814,7 @@ pub fn scoped_chat_commands(modules: ChatModules, llm_configured: bool) -> Vec<T
                 (DayStats, "Статистика игр дня"),
                 (Toxic, "Токсик чата"),
                 (Nomat, "Вызов «Без мата»"),
+                (App, "Mini App: игра и статистика"),
             ])
             .chain(llm_configured.then_some((AiAnek, "Анекдот от нейросети"))),
     )
@@ -912,7 +935,7 @@ mod tests {
         let mut pages = HashSet::new();
         assert_eq!(
             MODULES.iter().filter(|module| module.toggleable()).count(),
-            6
+            7
         );
         for module in MODULES {
             assert!(module_ids.insert(module.id));

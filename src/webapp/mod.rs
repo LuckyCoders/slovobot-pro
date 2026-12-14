@@ -1,0 +1,242 @@
+pub mod auth;
+pub mod middleware;
+pub mod quiz;
+pub mod stats;
+
+use std::sync::Arc;
+
+use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::http::StatusCode;
+use axum::response::{Html, IntoResponse};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::net::TcpListener;
+use tracing::info;
+
+use crate::bot::{AppBot, AppState};
+use crate::webapp::auth::{LaunchTab, encode_startapp_token, verify_startapp_token};
+use crate::webapp::middleware::{
+    ApiError, MemberAccess, VerifiedWebAppUser, WebAppRuntime, api_error,
+    security_headers_middleware, verify_chat_member,
+};
+
+const BODY_LIMIT_BYTES: usize = 64 * 1024;
+const INDEX_HTML: &str = include_str!("../../webapp/index.html");
+const STYLE_CSS: &str = include_str!("../../webapp/style.css");
+const APP_JS: &str = include_str!("../../webapp/app.js");
+
+#[derive(Debug, Deserialize)]
+pub struct BootstrapQuery {
+    #[serde(default)]
+    pub startapp: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct UserChatSummary {
+    chat_id: i64,
+    title: Option<String>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct ChatBootstrapRow {
+    title: Option<String>,
+    archive_texts: bool,
+    quiz_profanity_filter: bool,
+}
+
+/// Builds a Direct Link URL (`https://t.me/<bot>/<short_name>?startapp=<signed_token>`)
+/// that opens the Mini App directly over a group chat.
+pub fn build_direct_link(
+    bot_username: &str,
+    short_name: &str,
+    signing_secret: &[u8],
+    chat_id: i64,
+    tab: LaunchTab,
+) -> String {
+    let token = encode_startapp_token(signing_secret, chat_id, tab);
+    format!("https://t.me/{bot_username}/{short_name}?startapp={token}")
+}
+
+/// Builds the full Mini App router with security headers and strict body limits.
+pub fn build_router(rt: Arc<WebAppRuntime>) -> Router {
+    Router::new()
+        .route("/", get(index_handler))
+        .route("/style.css", get(style_handler))
+        .route("/app.js", get(app_js_handler))
+        .route("/healthz", get(healthz_handler))
+        .route("/api/v1/bootstrap", get(bootstrap_handler))
+        .merge(quiz::quiz_routes())
+        .merge(stats::stats_routes())
+        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+        .layer(axum::middleware::from_fn(security_headers_middleware))
+        .with_state(rt)
+}
+
+async fn index_handler() -> Html<&'static str> {
+    Html(INDEX_HTML)
+}
+
+async fn style_handler() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        STYLE_CSS,
+    )
+}
+
+async fn app_js_handler() -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        APP_JS,
+    )
+}
+
+async fn healthz_handler() -> impl IntoResponse {
+    (StatusCode::OK, Json(json!({ "status": "ok" })))
+}
+
+async fn resolve_migrated_chat_id(pool: &sqlx::PgPool, chat_id: i64) -> i64 {
+    sqlx::query_scalar("SELECT new_chat_id FROM chat_migrations WHERE old_chat_id = $1")
+        .bind(chat_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(chat_id)
+}
+
+async fn bootstrap_handler(
+    user: VerifiedWebAppUser,
+    Query(query): Query<BootstrapQuery>,
+    State(rt): State<Arc<WebAppRuntime>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let uid = user.user.id;
+    let raw_startapp = query
+        .startapp
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| user.start_param.clone());
+
+    let Some(startapp) = raw_startapp else {
+        // Opened from DM or bot profile: return chats where user has activity & miniapp is ON.
+        let rows: Vec<UserChatSummary> = sqlx::query_as(
+            r#"
+            SELECT c.chat_id, c.title
+            FROM user_chat_counters u
+            JOIN chats c ON c.chat_id = u.chat_id
+            WHERE u.user_id = $1
+              AND c.chat_type IN ('group', 'supergroup')
+              AND c.module_miniapp = TRUE
+              AND c.bot_status NOT IN ('left', 'kicked')
+            ORDER BY u.msg_count DESC
+            LIMIT 15
+            "#,
+        )
+        .bind(uid)
+        .fetch_all(rt.state.db.pool())
+        .await
+        .map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "db_error",
+                "Не удалось загрузить список ваших чатов.",
+            )
+        })?;
+
+        // Fail-closed: verify live membership before exposing chat titles/tokens.
+        let mut chats = Vec::with_capacity(rows.len());
+        for row in rows {
+            if verify_chat_member(&rt, row.chat_id, uid).await.is_ok() {
+                let token = encode_startapp_token(&rt.signing_secret, row.chat_id, LaunchTab::Hub);
+                chats.push(json!({
+                    "chat_id": row.chat_id,
+                    "title": row.title.unwrap_or_else(|| "Групповой чат".to_owned()),
+                    "startapp": token,
+                }));
+            }
+        }
+
+        return Ok(Json(json!({
+            "user": user.user,
+            "chats": chats,
+        })));
+    };
+
+    let Some((raw_chat_id, tab)) = verify_startapp_token(&rt.signing_secret, &startapp) else {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "bad_startapp",
+            "Ссылка Mini App недействительна. Откройте приложение заново через /app в чате.",
+        ));
+    };
+
+    let chat_id = resolve_migrated_chat_id(rt.state.db.pool(), raw_chat_id).await;
+    let access = verify_chat_member(&rt, chat_id, uid).await?;
+
+    let meta: Option<ChatBootstrapRow> = sqlx::query_as(
+        "SELECT title, archive_texts, quiz_profanity_filter FROM chats WHERE chat_id = $1",
+    )
+    .bind(chat_id)
+    .fetch_optional(rt.state.db.pool())
+    .await
+    .map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "db_error",
+            "Не удалось загрузить данные чата.",
+        )
+    })?;
+
+    let (chat_title, archive_texts, quiz_profanity_filter) = match meta {
+        Some(row) => (
+            row.title.unwrap_or_else(|| "Групповой чат".to_owned()),
+            row.archive_texts,
+            row.quiz_profanity_filter,
+        ),
+        None => ("Групповой чат".to_owned(), true, false),
+    };
+
+    let opted_out: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM quote_game_opt_out WHERE chat_id = $1 AND user_id = $2)",
+    )
+    .bind(chat_id)
+    .bind(uid)
+    .fetch_one(rt.state.db.pool())
+    .await
+    .unwrap_or(false);
+
+    Ok(Json(json!({
+        "user": user.user,
+        "chat_id": chat_id,
+        "chat_title": chat_title,
+        "tab": tab,
+        "is_admin": access == MemberAccess::Admin,
+        "archive_texts": archive_texts,
+        "quiz_profanity_filter": quiz_profanity_filter,
+        "quiz_opted_out": opted_out,
+    })))
+}
+
+pub async fn run_webapp_server(bot: AppBot, state: AppState) -> anyhow::Result<()> {
+    let bind = state.cfg.webapp.bind.clone();
+    let shutdown = state.shutdown.clone();
+    let bot_token = state.cfg.telegram.token.clone();
+    let signing_secret = state.cfg.webapp.effective_secret(&bot_token);
+
+    let rt = Arc::new(WebAppRuntime::new(bot, state, bot_token, signing_secret));
+    let app = build_router(rt);
+
+    let listener = TcpListener::bind(&bind).await?;
+    let addr = listener.local_addr()?;
+    info!(addr = %addr, "webapp HTTP server listening");
+
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown.cancelled_owned())
+        .await?;
+
+    info!("webapp HTTP server stopped");
+    Ok(())
+}

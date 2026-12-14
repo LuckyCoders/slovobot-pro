@@ -11,7 +11,7 @@ use crate::db::rep::{self, ChatRepTriggers};
 use crate::db::stats as db_stats;
 use crate::error::AppResult;
 
-const SELECT_CHAT_MODULES_SQL: &str = "SELECT module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun \
+const SELECT_CHAT_MODULES_SQL: &str = "SELECT module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp \
      FROM chats WHERE chat_id = $1 FOR SHARE";
 
 /// Domain service for per-chat settings, feature toggles, privacy flags, and cache invalidation.
@@ -51,27 +51,31 @@ impl<'a> ChatSettingsService<'a> {
             FeatureModule::Core => return self.chat_modules(chat_id).await,
             FeatureModule::Stats => {
                 "UPDATE chats SET module_stats = $2, updated_at = NOW() WHERE chat_id = $1 \
-                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
             }
             FeatureModule::Reputation => {
                 "UPDATE chats SET module_reputation = $2, updated_at = NOW() WHERE chat_id = $1 \
-                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
             }
             FeatureModule::Quotes => {
                 "UPDATE chats SET module_quotes = $2, updated_at = NOW() WHERE chat_id = $1 \
-                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
             }
             FeatureModule::Daily => {
                 "UPDATE chats SET module_daily = $2, updated_at = NOW() WHERE chat_id = $1 \
-                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
             }
             FeatureModule::Challenges => {
                 "UPDATE chats SET module_challenges = $2, updated_at = NOW() WHERE chat_id = $1 \
-                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
             }
             FeatureModule::Fun => {
                 "UPDATE chats SET module_fun = $2, updated_at = NOW() WHERE chat_id = $1 \
-                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun"
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
+            }
+            FeatureModule::MiniApp => {
+                "UPDATE chats SET module_miniapp = $2, updated_at = NOW() WHERE chat_id = $1 \
+                 RETURNING module_stats, module_reputation, module_quotes, module_daily, module_challenges, module_fun, module_miniapp"
             }
         };
         let modules = sqlx::query_as::<_, ChatModules>(query)
