@@ -170,7 +170,23 @@ pub fn encode_webp_sticker(
     };
 
     let (fw, fh) = (fitted.width(), fitted.height());
-    let encoder = webp::Encoder::from_rgba(fitted.as_raw(), fw, fh);
+    // Telegram iOS overlaps inline keyboards (`Story | PNG | В паке`) onto the bottom of
+    // ultra-short wide stickers (e.g. single-line 512x120 quotes) when the sticker's rendered
+    // height is smaller than the reply header / minimum bubble height. Keep the bubble compact
+    // but ensure a minimum transparent canvas height (`>= 3/8` of width, e.g. 192px at 512px)
+    // so iOS places the inline keyboard cleanly below the quote bubble.
+    let min_h = ((fw * 3) / 8).clamp(1, 512);
+    let padded: Cow<'_, RgbaImage> = if fh < min_h {
+        let mut canvas = RgbaImage::new(fw, min_h);
+        let y_off = (min_h - fh) / 3;
+        image::imageops::overlay(&mut canvas, fitted.as_ref(), 0, i64::from(y_off));
+        Cow::Owned(canvas)
+    } else {
+        fitted
+    };
+
+    let (fw, fh) = (padded.width(), padded.height());
+    let encoder = webp::Encoder::from_rgba(padded.as_raw(), fw, fh);
 
     if !has_photo {
         // Try lossless first for razor-sharp text bubbles; fall back to high-quality lossy VP8+alpha if > 510 KB
@@ -220,5 +236,14 @@ mod tests {
         assert!(bytes.starts_with(b"RIFF"));
         assert_eq!(w, 512);
         assert_eq!(h, 256);
+    }
+
+    #[test]
+    fn webp_sticker_pads_ultra_short_quotes_for_ios_keyboard_clearance() {
+        let img = RgbaImage::from_pixel(512, 110, Rgba([30, 24, 46, 240]));
+        let (bytes, w, h) = encode_webp_sticker(&img, false, false).unwrap();
+        assert!(bytes.starts_with(b"RIFF"));
+        assert_eq!(w, 512);
+        assert_eq!(h, 192);
     }
 }
