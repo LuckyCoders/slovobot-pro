@@ -1,0 +1,190 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  lint:
+    name: Workflow, Shell, Dockerfile & IaC Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Lint GitHub Actions workflows (actionlint)
+        uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
+        with:
+          shellcheck: true
+
+      - name: Lint backup and restore test scripts
+        run: |
+          bash -n deploy/backup-postgres.sh
+          bash -n tests/backup_restore.sh
+          shellcheck -S warning deploy/backup-postgres.sh tests/backup_restore.sh
+
+      - name: Lint Dockerfile (Hadolint)
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: Dockerfile
+          failure-threshold: warning
+
+      - name: Validate Compose files & placeholder hygiene
+        run: |
+          make compose-check
+          make secrets
+
+      - name: Scan Dockerfile and Compose configs (Trivy config)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          hide-progress: true
+
+  site-checks:
+    uses: ./.github/workflows/site-checks.yml
+
+  rust-ci:
+    name: Rust fmt, clippy & Postgres 19 tests (clean)
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:19-alpine@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+        env:
+          POSTGRES_USER: slovobot
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: slovobot_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U slovobot -d slovobot_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install system fonts & native build toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake pkg-config \
+            fonts-dejavu-core fonts-liberation2 fonts-noto-core
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy strict lints
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Run full test suite (unit + Postgres 19 + quote renderer)
+        env:
+          DATABASE_URL: postgres://slovobot@127.0.0.1:5432/slovobot_test
+          TWEMOJI_OFFLINE: "1"
+        run: cargo test --all-targets --locked -- --nocapture
+
+      - name: Restore a PostgreSQL backup and verify data
+        run: bash tests/backup_restore.sh
+
+  docker-build:
+    needs: [lint, rust-ci]
+    uses: ./.github/workflows/docker-build.yml
+    with:
+      use_cache: false
+    permissions:
+      contents: read
+      packages: write
+      security-events: write
+      id-token: write
+      attestations: write
+
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [lint, site-checks, rust-ci, docker-build]
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sbom-cyclonedx-*
+          path: dist
+          merge-multiple: true
+
+      - name: Prepare release artifacts & checksums
+        env:
+          IMAGE_DIGEST: ${{ needs.docker-build.outputs.image_digest }}
+        run: |
+          IMAGE_REPO="$(printf 'ghcr.io/%s' "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          mv dist/slovobot-pro-sbom-amd64.cdx.json "dist/slovobot-pro-${GITHUB_REF_NAME}-amd64.sbom.cdx.json"
+          mv dist/slovobot-pro-sbom-arm64.cdx.json "dist/slovobot-pro-${GITHUB_REF_NAME}-arm64.sbom.cdx.json"
+          printf '%s@%s\n' "${IMAGE_REPO}" "${IMAGE_DIGEST}" > dist/IMAGE_DIGEST.txt
+          (
+            cd dist
+            sha256sum \
+              "slovobot-pro-${GITHUB_REF_NAME}-amd64.sbom.cdx.json" \
+              "slovobot-pro-${GITHUB_REF_NAME}-arm64.sbom.cdx.json" \
+              IMAGE_DIGEST.txt > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Attest release artifacts (public repos)
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          awk -v ver="## [${VER}]" '
+            index($0, ver) == 1 { in_sec=1; next }
+            in_sec && /^## \[/ { exit }
+            in_sec { print }
+          ' CHANGELOG.md > /tmp/release-notes.md
+          if [ -s /tmp/release-notes.md ]; then
+            gh release create "${GITHUB_REF_NAME}" \
+              "dist/slovobot-pro-${GITHUB_REF_NAME}-amd64.sbom.cdx.json" \
+              "dist/slovobot-pro-${GITHUB_REF_NAME}-arm64.sbom.cdx.json" \
+              dist/IMAGE_DIGEST.txt \
+              dist/SHA256SUMS.txt \
+              --title "slovobot-pro ${GITHUB_REF_NAME}" \
+              --notes-file /tmp/release-notes.md
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              "dist/slovobot-pro-${GITHUB_REF_NAME}-amd64.sbom.cdx.json" \
+              "dist/slovobot-pro-${GITHUB_REF_NAME}-arm64.sbom.cdx.json" \
+              dist/IMAGE_DIGEST.txt \
+              dist/SHA256SUMS.txt \
+              --title "slovobot-pro ${GITHUB_REF_NAME}" \
+              --generate-notes
+          fi
