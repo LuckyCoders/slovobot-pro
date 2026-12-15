@@ -18,6 +18,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
+  CHAT_REVIEWED_AT: ${{ vars.CHAT_REVIEWED_AT }}
 
 jobs:
   lint:
@@ -142,6 +143,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          no-cache-filters: checked
+          build-args: CHAT_REVIEWED_AT=${{ env.CHAT_REVIEWED_AT }}
           platforms: ${{ matrix.platform }}
           load: true
           push: false
@@ -213,6 +216,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
+          no-cache-filters: checked
+          build-args: CHAT_REVIEWED_AT=${{ env.CHAT_REVIEWED_AT }}
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ steps.repo.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           provenance: mode=max

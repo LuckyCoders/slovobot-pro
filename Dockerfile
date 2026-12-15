@@ -52,7 +52,9 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
        cargo auditable build --release --locked --target "${TARGET_TRIPLE}" \
     && rm -rf src
 
-COPY CHANGELOG.md ./
+FROM builder AS checked
+ARG CHAT_REVIEWED_AT
+COPY CHANGELOG.md build.rs ./
 COPY migrations ./migrations
 COPY src ./src
 
@@ -77,7 +79,7 @@ LABEL org.opencontainers.image.source="https://github.com/websanya/slovobot-pro"
 
 COPY --from=builder --chown=10001:10001 /out/var/lib/slovobot /var/lib/slovobot
 COPY --from=builder /out/fonts /usr/share/fonts/slovobot
-COPY --from=builder --chmod=0755 /out/slovobot-pro /usr/local/bin/slovobot-pro
+COPY --from=checked --chmod=0755 /out/slovobot-pro /usr/local/bin/slovobot-pro
 
 ENV CACHE_DIR=/var/lib/slovobot/cache \
     FONT_DIR=/usr/share/fonts/slovobot \
