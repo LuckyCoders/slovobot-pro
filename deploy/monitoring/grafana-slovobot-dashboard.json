@@ -1,0 +1,2754 @@
+{
+  "uid": "slovobot-overview",
+  "title": "Словобот · Работа бота, журнал и скорость",
+  "tags": [
+    "slovobot",
+    "telegram-bot",
+    "observability"
+  ],
+  "timezone": "browser",
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "schemaVersion": 40,
+  "style": "dark",
+  "editable": true,
+  "links": [],
+  "panels": [
+    {
+      "id": 101,
+      "type": "marcusolsson-dynamictext-panel",
+      "title": "",
+      "transparent": true,
+      "timeFrom": "48h",
+      "hideTimeOverride": true,
+      "gridPos": {
+        "h": 2,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "options": {
+        "afterRender": "\nconst readVal = (v, i) => (typeof v?.get === 'function' ? v.get(i) : v?.[i]);\nconst parseSeries = (seriesList) => {\n  const byKey = new Map();\n  for (const frame of seriesList ?? []) {\n    const timeF = frame.fields?.find(f => f.type === 'time');\n    const valFs = (frame.fields ?? []).filter(f => f.type === 'number' || f.type === 'boolean' || f.type === 'string');\n    for (const vf of valFs) {\n      const len = vf.values?.length ?? 0;\n      let lastVal = null, lastTs = null;\n      for (let i = len - 1; i >= 0; i--) {\n        const raw = readVal(vf.values, i);\n        if (raw !== null && raw !== undefined && raw !== '' && !(typeof raw === 'number' && Number.isNaN(raw))) {\n          const num = typeof raw === 'number' ? raw : Number(raw);\n          lastVal = Number.isNaN(num) ? raw : num;\n          lastTs = timeF ? Number(readVal(timeF.values, i)) : null;\n          break;\n        }\n      }\n      const entry = { val: lastVal, ts: lastTs, refId: frame.refId, name: vf.config?.displayNameFromDS || vf.config?.displayName || vf.name || frame.name || '' };\n      const keys = [vf.config?.displayNameFromDS, vf.config?.displayName, vf.name, frame.name].filter(Boolean);\n      if (valFs.length === 1 && frame.refId) keys.push(frame.refId);\n      for (const k of keys) {\n        if (!byKey.has(k)) byKey.set(k, entry);\n      }\n    }\n  }\n  const get = (...keys) => {\n    for (const k of keys) if (byKey.has(k)) return byKey.get(k);\n    return { val: null, ts: null };\n  };\n  const fresh = (refNowSec, maxAgeSec, ...keys) => {\n    const e = get(...keys);\n    if (e.val === null) return e;\n    const ts = e.ts;\n    if (ts === null || ts === undefined || !Number.isFinite(ts) || ts <= 0) return { val: null, ts: null, stale: true };\n    const age = Math.max(0, refNowSec - ts / 1000);\n    if (age > maxAgeSec) return { val: null, ts: ts, stale: true };\n    return e;\n  };\n  return { byKey, get, fresh };\n};\nconst esc = (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst DASH = '–';\nconst fmtNum = (v, d = 1) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : DASH);\nconst fmtMin = (v) => {\n  if (v === null || v === undefined || !Number.isFinite(Number(v))) return DASH;\n  const x = Number(v) * 60;\n  return x >= 100 ? String(Math.round(x)) : x.toFixed(1);\n};\nconst fmtAge = (sec) => {\n  if (sec === null || sec === undefined || !Number.isFinite(Number(sec)) || Number(sec) < 0) return DASH;\n  const s = Number(sec);\n  if (s < 90) return `${Math.round(s)} с`;\n  if (s < 5400) return `${Math.round(s / 60)} мин`;\n  if (s < 172800) return `${(s / 3600).toFixed(1)} ч`;\n  return `${Math.floor(s / 86400)} дн`;\n};\nconst fmtSize = (bytes) => {\n  if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes)) || Number(bytes) < 0) return DASH;\n  const b = Number(bytes);\n  if (b < 1024) return Math.round(b) + ' Б';\n  if (b < 1048576) return (b / 1024).toFixed(1) + ' КБ';\n  if (b < 1073741824) return (b / 1048576).toFixed(1) + ' МБ';\n  return (b / 1073741824).toFixed(2) + ' ГБ';\n};\nconst timeQuery = (grafana) => {\n  const tr = grafana?.timeRange;\n  if (!tr?.from || !tr?.to) return '';\n  return `?from=${encodeURIComponent(tr.from.valueOf())}&to=${encodeURIComponent(tr.to.valueOf())}`;\n};\nconst fitPanel = (el, allowScroll = false) => {\n  if (!el) return;\n  el.style.height = '100%';\n  el.style.minHeight = '0';\n  el.style.margin = '0';\n  el.style.padding = '0';\n  let node = el.parentElement;\n  for (let i = 0; i < 8 && node; i++) {\n    const cls = typeof node.className === 'string' ? node.className : '';\n    const testId = node.getAttribute?.('data-testid') || '';\n    if (node.tagName === 'SECTION' || cls.includes('panel-container') || testId.includes('Panel container')) break;\n    node.style.height = '100%';\n    node.style.minHeight = '0';\n    node.style.padding = '0';\n    node.style.overflow = allowScroll ? 'auto' : 'hidden';\n    node = node.parentElement;\n  }\n};\nconst { element, grafana, panelData } = context;\nconst data = panelData || { series: [] };\nif (panelData?.state === 'Loading' && (!data.series || data.series.length === 0) && element.querySelector('.fds-root')) return;\nconst isLightTheme = (() => {\n  if (typeof grafana?.theme?.isLight === 'boolean') return grafana.theme.isLight;\n  try {\n    const bg = getComputedStyle(document.body).backgroundColor || '';\n    const m = bg.match(/\\d+/g);\n    if (m && m.length >= 3) return (0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2])) > 140;\n  } catch (_) {}\n  return false;\n})();\nconst themeVars = isLightTheme ? `\n    --bg-card: #FFFFFF; --bg-chip: #F1F5F9;\n    --bd-base: rgba(15,23,42,0.18); --bd-strong: rgba(15,23,42,0.32);\n    --tx-hi: #0F172A; --tx-mid: #1E293B; --tx-lo: #475569;\n    --c-ok: #059669; --c-cyan: #0891B2; --c-warn: #D97706;\n    --c-err: #DC2626; --c-slate: #0284C7; --c-unk: #64748B;\n    --badge-tx: #FFFFFF;\n    --card-shadow: 0 1px 2px rgba(15,23,42,0.06);\n` : `\n    --bg-card: #121722; --bg-chip: #161E2E;\n    --bd-base: rgba(148,163,184,0.26); --bd-strong: rgba(148,163,184,0.42);\n    --tx-hi: #F8FAFC; --tx-mid: #E2E8F0; --tx-lo: #94A3B8;\n    --c-ok: #10B981; --c-cyan: #22D3EE; --c-warn: #F59E0B;\n    --c-err: #EF4444; --c-slate: #38BDF8; --c-unk: #94A3B8;\n    --badge-tx: #0B1120;\n    --card-shadow: none;\n`;\n\nconst cssBlock = `<style>\n  .fds-root {\n    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px;\n    --r-md: 8px; --r-pill: 999px;\n    ${themeVars}\n    font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;\n    box-sizing: border-box;\n  }\n  .fds-root *, .fds-root *::before, .fds-root *::after { box-sizing: border-box; }\n  .fds-r-wrap { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; height: 100%; padding: 4px 6px; }\n  .fds-r-title { color: var(--tx-hi); font-weight: 700; font-size: 14px; white-space: nowrap; }\n  .fds-r-pills { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }\n  .fds-r-pill { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--bd-base); background: var(--bg-chip); color: var(--tx-mid); border-radius: 999px; padding: 3px 10px; font-size: 12px; line-height: 16px; white-space: nowrap; text-decoration: none; }\n  .fds-r-pill b { color: var(--tx-hi); font-weight: 600; }\n  a.fds-r-pill, a.fds-r-pill:visited { color: var(--tx-hi); font-weight: 500; }\n  a.fds-r-pill:hover { border-color: var(--bd-strong); text-decoration: none; }\n  .fds-r-dot { width: 8px; height: 8px; border-radius: 999px; display: inline-block; flex: none; }\n  @media (max-width: 720px) {\n    .fds-r-wrap { padding: 2px 4px; gap: 4px; align-content: center; }\n    .fds-r-pills { gap: 4px; }\n    .fds-r-pill { font-size: 10px; line-height: 14px; padding: 2px 7px; gap: 4px; }\n    .fds-r-dot { width: 6px; height: 6px; }\n    .fds-r-title { font-size: 12px; }\n  }\n</style>`;\n\nconst P = parseSeries(data.series);\nconst nowSec = Math.min(Date.now(), grafana?.timeRange?.to?.valueOf() || Date.now()) / 1000;\nconst tQ = timeQuery(grafana);\nconst up = P.fresh(nowSec, 300, 'exporter_up', 'Slovobot: Exporter UP');\nconst hz = P.fresh(nowSec, 300, 'healthz_ok', 'Slovobot: Healthz OK');\nconst rd = P.fresh(nowSec, 300, 'ready', 'Slovobot: Ready');\nconst ut = P.fresh(nowSec, 300, 'uptime', 'Slovobot: Uptime');\nconst qd = P.fresh(nowSec, 300, 'queue_depth', 'Slovobot: Outbound queue depth');\nconst dc = P.fresh(nowSec, 300, 'db_conn', 'Slovobot: DB pool connections');\nconst da = P.fresh(nowSec, 300, 'db_acq', 'Slovobot: DB pool acquired');\nconst eh = P.fresh(nowSec, 300, 'err_h', 'Slovobot: Handler errors /s');\nconst et = P.fresh(nowSec, 300, 'err_tg', 'Slovobot: Telegram API errors /s');\nconst e4 = P.fresh(nowSec, 300, 'err_429', 'Slovobot: Telegram 429 /s');\nconst eo = P.fresh(nowSec, 300, 'err_otel', 'Slovobot: OTel export errors /s');\n\nconst errSum = (Number(eh.val) || 0) + (Number(et.val) || 0) + (Number(e4.val) || 0) + (Number(eo.val) || 0);\nconst noFresh = up.val === null && hz.val === null && rd.val === null;\nlet status = 'Работает', stCol = 'var(--c-ok)';\nif (noFresh) { status = 'Нет данных'; stCol = 'var(--c-unk)'; }\nelse if (Number(up.val) !== 1 || Number(hz.val) !== 1 || Number(rd.val) !== 1) { status = 'Не отвечает'; stCol = 'var(--c-err)'; }\nelse if ((qd.val !== null && Number(qd.val) > 0) || errSum > 0) { status = 'Предупреждение'; stCol = 'var(--c-warn)'; }\n\nconst qCol = qd.val === null ? 'var(--c-unk)' : (Number(qd.val) > 0 ? 'var(--c-warn)' : 'var(--c-ok)');\nconst poolTxt = (da.val !== null && dc.val !== null) ? `${Math.round(Number(da.val))}/${Math.round(Number(dc.val))}` : DASH;\n\nelement.innerHTML = cssBlock + `\n<div class=\"fds-root fds-r-wrap\">\n  <span class=\"fds-r-title\">Словобот</span>\n  <div class=\"fds-r-pills\">\n    <span class=\"fds-r-pill\"><span class=\"fds-r-dot\" style=\"background:${stCol}\"></span><b>${esc(status)}</b></span>\n    <span class=\"fds-r-pill\"><span class=\"fds-r-dot\" style=\"background:${ut.val !== null ? 'var(--c-ok)' : 'var(--c-unk)'}\"></span>Без сбоев <b>${esc(fmtAge(ut.val))}</b></span>\n    <span class=\"fds-r-pill\"><span class=\"fds-r-dot\" style=\"background:${qCol}\"></span>В очереди <b>${qd.val !== null ? Math.round(Number(qd.val)) : DASH}</b></span>\n    <span class=\"fds-r-pill\"><span class=\"fds-r-dot\" style=\"background:${dc.val !== null ? 'var(--c-ok)' : 'var(--c-unk)'}\"></span>База <b>${esc(poolTxt)}</b></span>\n    <a class=\"fds-r-pill\" href=\"/d/fleet-logs${esc(tQ)}\"><span class=\"fds-r-dot\" style=\"background:var(--c-slate)\"></span>Журнал событий</a>\n    <a class=\"fds-r-pill\" href=\"/d/fleet-traces${esc(tQ)}\"><span class=\"fds-r-dot\" style=\"background:var(--c-cyan)\"></span>Разбор запросов</a>\n  </div>\n</div>`;\nfitPanel(element, window.innerWidth <= 720);\n",
+        "content": "",
+        "contentPartials": [],
+        "defaultContent": "",
+        "editors": [],
+        "externalStyles": [],
+        "helpers": "",
+        "renderMode": "data",
+        "styles": "",
+        "wrap": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Exporter UP"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "exporter_up"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "exporter_up"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Healthz OK"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "healthz_ok"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "healthz_ok"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Ready"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "ready"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "ready"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Uptime"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "uptime"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "uptime"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Outbound queue depth"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "queue_depth"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "queue_depth"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: DB pool connections"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "db_conn"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "db_conn"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: DB pool acquired"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "db_acq"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "db_acq"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Handler errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "err_h"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "err_h"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram API errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "err_tg"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "err_tg"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram 429 /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "err_429"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "err_429"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: OTel export errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "err_otel"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "err_otel"
+        }
+      ]
+    },
+    {
+      "id": 201,
+      "type": "marcusolsson-dynamictext-panel",
+      "title": "",
+      "transparent": true,
+      "timeFrom": "48h",
+      "hideTimeOverride": true,
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 2
+      },
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "options": {
+        "afterRender": "\nconst readVal = (v, i) => (typeof v?.get === 'function' ? v.get(i) : v?.[i]);\nconst parseSeries = (seriesList) => {\n  const byKey = new Map();\n  for (const frame of seriesList ?? []) {\n    const timeF = frame.fields?.find(f => f.type === 'time');\n    const valFs = (frame.fields ?? []).filter(f => f.type === 'number' || f.type === 'boolean' || f.type === 'string');\n    for (const vf of valFs) {\n      const len = vf.values?.length ?? 0;\n      let lastVal = null, lastTs = null;\n      for (let i = len - 1; i >= 0; i--) {\n        const raw = readVal(vf.values, i);\n        if (raw !== null && raw !== undefined && raw !== '' && !(typeof raw === 'number' && Number.isNaN(raw))) {\n          const num = typeof raw === 'number' ? raw : Number(raw);\n          lastVal = Number.isNaN(num) ? raw : num;\n          lastTs = timeF ? Number(readVal(timeF.values, i)) : null;\n          break;\n        }\n      }\n      const entry = { val: lastVal, ts: lastTs, refId: frame.refId, name: vf.config?.displayNameFromDS || vf.config?.displayName || vf.name || frame.name || '' };\n      const keys = [vf.config?.displayNameFromDS, vf.config?.displayName, vf.name, frame.name].filter(Boolean);\n      if (valFs.length === 1 && frame.refId) keys.push(frame.refId);\n      for (const k of keys) {\n        if (!byKey.has(k)) byKey.set(k, entry);\n      }\n    }\n  }\n  const get = (...keys) => {\n    for (const k of keys) if (byKey.has(k)) return byKey.get(k);\n    return { val: null, ts: null };\n  };\n  const fresh = (refNowSec, maxAgeSec, ...keys) => {\n    const e = get(...keys);\n    if (e.val === null) return e;\n    const ts = e.ts;\n    if (ts === null || ts === undefined || !Number.isFinite(ts) || ts <= 0) return { val: null, ts: null, stale: true };\n    const age = Math.max(0, refNowSec - ts / 1000);\n    if (age > maxAgeSec) return { val: null, ts: ts, stale: true };\n    return e;\n  };\n  return { byKey, get, fresh };\n};\nconst esc = (s) => String(s ?? '').replace(/[&<>\"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]));\nconst DASH = '–';\nconst fmtNum = (v, d = 1) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(d) : DASH);\nconst fmtMin = (v) => {\n  if (v === null || v === undefined || !Number.isFinite(Number(v))) return DASH;\n  const x = Number(v) * 60;\n  return x >= 100 ? String(Math.round(x)) : x.toFixed(1);\n};\nconst fmtAge = (sec) => {\n  if (sec === null || sec === undefined || !Number.isFinite(Number(sec)) || Number(sec) < 0) return DASH;\n  const s = Number(sec);\n  if (s < 90) return `${Math.round(s)} с`;\n  if (s < 5400) return `${Math.round(s / 60)} мин`;\n  if (s < 172800) return `${(s / 3600).toFixed(1)} ч`;\n  return `${Math.floor(s / 86400)} дн`;\n};\nconst fmtSize = (bytes) => {\n  if (bytes === null || bytes === undefined || !Number.isFinite(Number(bytes)) || Number(bytes) < 0) return DASH;\n  const b = Number(bytes);\n  if (b < 1024) return Math.round(b) + ' Б';\n  if (b < 1048576) return (b / 1024).toFixed(1) + ' КБ';\n  if (b < 1073741824) return (b / 1048576).toFixed(1) + ' МБ';\n  return (b / 1073741824).toFixed(2) + ' ГБ';\n};\nconst timeQuery = (grafana) => {\n  const tr = grafana?.timeRange;\n  if (!tr?.from || !tr?.to) return '';\n  return `?from=${encodeURIComponent(tr.from.valueOf())}&to=${encodeURIComponent(tr.to.valueOf())}`;\n};\nconst fitPanel = (el, allowScroll = false) => {\n  if (!el) return;\n  el.style.height = '100%';\n  el.style.minHeight = '0';\n  el.style.margin = '0';\n  el.style.padding = '0';\n  let node = el.parentElement;\n  for (let i = 0; i < 8 && node; i++) {\n    const cls = typeof node.className === 'string' ? node.className : '';\n    const testId = node.getAttribute?.('data-testid') || '';\n    if (node.tagName === 'SECTION' || cls.includes('panel-container') || testId.includes('Panel container')) break;\n    node.style.height = '100%';\n    node.style.minHeight = '0';\n    node.style.padding = '0';\n    node.style.overflow = allowScroll ? 'auto' : 'hidden';\n    node = node.parentElement;\n  }\n};\nconst { element, grafana, panelData } = context;\nconst data = panelData || { series: [] };\nif (panelData?.state === 'Loading' && (!data.series || data.series.length === 0) && element.querySelector('.fds-root')) return;\nconst isLightTheme = (() => {\n  if (typeof grafana?.theme?.isLight === 'boolean') return grafana.theme.isLight;\n  try {\n    const bg = getComputedStyle(document.body).backgroundColor || '';\n    const m = bg.match(/\\d+/g);\n    if (m && m.length >= 3) return (0.299 * Number(m[0]) + 0.587 * Number(m[1]) + 0.114 * Number(m[2])) > 140;\n  } catch (_) {}\n  return false;\n})();\nconst themeVars = isLightTheme ? `\n    --bg-card: #FFFFFF; --bg-chip: #F1F5F9;\n    --bd-base: rgba(15,23,42,0.18); --bd-strong: rgba(15,23,42,0.32);\n    --tx-hi: #0F172A; --tx-mid: #1E293B; --tx-lo: #475569;\n    --c-ok: #059669; --c-cyan: #0891B2; --c-warn: #D97706;\n    --c-err: #DC2626; --c-slate: #0284C7; --c-unk: #64748B;\n    --badge-tx: #FFFFFF;\n    --card-shadow: 0 1px 2px rgba(15,23,42,0.06);\n` : `\n    --bg-card: #121722; --bg-chip: #161E2E;\n    --bd-base: rgba(148,163,184,0.26); --bd-strong: rgba(148,163,184,0.42);\n    --tx-hi: #F8FAFC; --tx-mid: #E2E8F0; --tx-lo: #94A3B8;\n    --c-ok: #10B981; --c-cyan: #22D3EE; --c-warn: #F59E0B;\n    --c-err: #EF4444; --c-slate: #38BDF8; --c-unk: #94A3B8;\n    --badge-tx: #0B1120;\n    --card-shadow: none;\n`;\n\nconst cssBlock = `<style>\n  .fds-root {\n    --sp-2: 8px; --r-md: 8px;\n    ${themeVars}\n    font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;\n    box-sizing: border-box;\n  }\n  .fds-root *, .fds-root *::before, .fds-root *::after { box-sizing: border-box; }\n  .fds-s-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--sp-2); height: 100%; }\n  .fds-card { display: flex; flex-direction: column; gap: 6px; background: var(--bg-card); border: 1px solid var(--bd-base); border-radius: var(--r-md); box-shadow: var(--card-shadow); padding: 12px; min-width: 0; overflow: hidden; }\n  .fds-c-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }\n  .fds-c-title { color: var(--tx-hi); font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n  .fds-c-badge { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 999px; color: var(--badge-tx); white-space: nowrap; flex: none; }\n  .fds-c-value { font-size: 18px; font-weight: 700; color: var(--tx-hi); }\n  .fds-c-sub { font-size: 11px; color: var(--tx-lo); line-height: 1.4; }\n  @media (max-width: 720px) {\n    .fds-s-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; height: 100%; }\n    .fds-card { padding: 6px 8px; gap: 2px; }\n    .fds-c-title { font-size: 11px; }\n    .fds-c-badge { font-size: 9px; padding: 1px 6px; }\n    .fds-c-value { font-size: 13px; line-height: 1.2; }\n    .fds-c-sub { font-size: 10px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n  }\n</style>`;\n\nconst card = (title, badge, badgeCol, value, valCol, sub) => `\n<div class=\"fds-card\">\n  <div class=\"fds-c-head\"><span class=\"fds-c-title\">${esc(title)}</span><span class=\"fds-c-badge\" style=\"background:${badgeCol}\">${esc(badge)}</span></div>\n  <div class=\"fds-c-value\" style=\"color:${valCol}\">${esc(value)}</div>\n  <div class=\"fds-c-sub\">${esc(sub)}</div>\n</div>`;\n\nconst P = parseSeries(data.series);\nconst nowSec = Math.min(Date.now(), grafana?.timeRange?.to?.valueOf() || Date.now()) / 1000;\nconst upd = P.fresh(nowSec, 300, 'updates_rate', 'Slovobot: Updates /s');\nconst cmd = P.fresh(nowSec, 300, 'commands_rate', 'Slovobot: Commands /s');\nconst arch = P.fresh(nowSec, 300, 'archived_rate', 'Slovobot: Archived messages /s');\nconst eh = P.fresh(nowSec, 300, 'handler_errors_rate', 'Slovobot: Handler errors /s');\nconst et = P.fresh(nowSec, 300, 'tg_api_errors_rate', 'Slovobot: Telegram API errors /s');\nconst e429 = P.fresh(nowSec, 300, 'tg_429_rate', 'Slovobot: Telegram 429 /s');\nconst en = P.fresh(nowSec, 300, 'tg_net_errors_rate', 'Slovobot: Telegram network errors /s');\nconst ed = P.fresh(nowSec, 300, 'outbound_dropped_rate', 'Slovobot: Outbound dropped /s');\nconst eo = P.fresh(nowSec, 300, 'otel_errors_rate', 'Slovobot: OTel export errors /s');\nconst qd = P.fresh(nowSec, 300, 'queue_depth', 'Slovobot: Outbound queue depth');\nconst dm = P.fresh(nowSec, 300, 'dm_pending', 'Slovobot: DM batches pending');\nconst dc = P.fresh(nowSec, 300, 'db_pool_connections', 'Slovobot: DB pool connections');\nconst da = P.fresh(nowSec, 300, 'db_pool_acquired', 'Slovobot: DB pool acquired');\nconst rss = P.fresh(nowSec, 300, 'rss_bytes', 'Slovobot: RSS memory');\nconst cache = P.fresh(nowSec, 300, 'ram_cache_bytes', 'Slovobot: RAM image cache');\nconst infl = P.fresh(nowSec, 300, 'in_flight', 'Slovobot: In-flight tasks');\n\nconst anyErrData = [eh, et, e429, en, ed, eo].some(e => e.val !== null);\nconst errRate = anyErrData ? ((Number(eh.val) || 0) + (Number(et.val) || 0) + (Number(e429.val) || 0) + (Number(en.val) || 0) + (Number(ed.val) || 0) + (Number(eo.val) || 0)) : null;\nconst errBadge = errRate === null ? 'Нет данных' : (errRate === 0 ? 'Норма' : (errRate * 60 <= 5 ? 'Внимание' : 'Ошибки'));\nconst errCol = errRate === null ? 'var(--c-unk)' : (errRate === 0 ? 'var(--c-ok)' : (errRate * 60 <= 5 ? 'var(--c-warn)' : 'var(--c-err)'));\n\nconst qVal = qd.val !== null ? Math.round(Number(qd.val)) : null;\nconst qBadge = qVal === null ? 'Нет данных' : (qVal === 0 ? 'Пусто' : 'В работе');\nconst qCol = qVal === null ? 'var(--c-unk)' : (qVal === 0 ? 'var(--c-ok)' : 'var(--c-warn)');\nconst poolTxt = (da.val !== null && dc.val !== null) ? `${Math.round(Number(da.val))}/${Math.round(Number(dc.val))}` : DASH;\n\nelement.innerHTML = cssBlock + `\n<div class=\"fds-root fds-s-grid\">\n  ${card('Активность чатов', upd.val !== null ? 'Активен' : 'Нет данных', upd.val !== null ? 'var(--c-ok)' : 'var(--c-unk)',\n    fmtMin(upd.val) + ' соб/мин', 'var(--tx-hi)',\n    'Команды: ' + fmtMin(cmd.val) + '/мин · Сохранено: ' + fmtMin(arch.val) + '/мин')}\n  ${card('Сбои и ограничения', errBadge, errCol,\n    fmtMin(errRate) + ' /мин', errRate !== null && errRate > 0 ? errCol : 'var(--tx-hi)',\n    'Лимиты: ' + fmtMin(e429.val) + ' · Telegram: ' + fmtMin(et.val) + ' · Сбор: ' + fmtMin(eo.val))}\n  ${card('Очередь и база', qBadge, qCol,\n    'В очереди: ' + (qVal !== null ? qVal : DASH), 'var(--tx-hi)',\n    'База: ' + poolTxt + ' · Личка: ' + (dm.val !== null ? Math.round(Number(dm.val)) : DASH))}\n  ${card('Память и нагрузка', rss.val !== null ? 'В норме' : 'Нет данных', rss.val !== null ? 'var(--c-ok)' : 'var(--c-unk)',\n    fmtSize(rss.val), 'var(--tx-hi)',\n    'Картинки: ' + fmtSize(cache.val) + ' · Задач: ' + (infl.val !== null ? Math.round(Number(infl.val)) : DASH))}\n</div>`;\nfitPanel(element, window.innerWidth <= 720);\n",
+        "content": "",
+        "contentPartials": [],
+        "defaultContent": "",
+        "editors": [],
+        "externalStyles": [],
+        "helpers": "",
+        "renderMode": "data",
+        "styles": "",
+        "wrap": false
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Updates /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "updates_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "updates_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Commands /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "commands_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "commands_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Archived messages /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "archived_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "archived_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Handler errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "handler_errors_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "handler_errors_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram API errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "tg_api_errors_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "tg_api_errors_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram 429 /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "tg_429_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "tg_429_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram network errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "tg_net_errors_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "tg_net_errors_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Outbound dropped /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "outbound_dropped_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "outbound_dropped_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: OTel export errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "otel_errors_rate"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "otel_errors_rate"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Outbound queue depth"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "queue_depth"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "queue_depth"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: DM batches pending"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "dm_pending"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "dm_pending"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: DB pool connections"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "db_pool_connections"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "db_pool_connections"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: DB pool acquired"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "db_pool_acquired"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "db_pool_acquired"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: RSS memory"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "rss_bytes"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "rss_bytes"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: RAM image cache"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "ram_cache_bytes"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "ram_cache_bytes"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: In-flight tasks"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "in_flight"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "in_flight"
+        }
+      ]
+    },
+    {
+      "id": 301,
+      "type": "timeseries",
+      "title": "Активность бота (событий в секунду)",
+      "description": "",
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": " /с",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Updates /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Все события"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q28"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Commands /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Команды"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q29"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Archived messages /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Сохраненные сообщения"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q30"
+        }
+      ]
+    },
+    {
+      "id": 302,
+      "type": "timeseries",
+      "title": "Сбои и ограничения (в секунду)",
+      "description": "",
+      "datasource": {
+        "type": "alexanderzobnin-zabbix-datasource",
+        "uid": "${DS_ZABBIX}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": " /с",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Handler errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Ошибки обработки"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q31"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram API errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Ошибки Telegram"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q32"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram 429 /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Превышение лимитов Telegram"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q33"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Telegram network errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Сетевые сбои Telegram"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q34"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: Outbound dropped /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Потерянные отправки"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q35"
+        },
+        {
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "queryType": "0",
+          "group": {
+            "filter": "/.*/"
+          },
+          "host": {
+            "filter": "/.*/"
+          },
+          "item": {
+            "filter": "Slovobot: OTel export errors /s"
+          },
+          "functions": [
+            {
+              "def": {
+                "name": "setAlias",
+                "category": "Alias",
+                "params": [
+                  {
+                    "name": "alias",
+                    "type": "string"
+                  }
+                ],
+                "defaultParams": [
+                  ""
+                ]
+              },
+              "params": [
+                "Ошибки отправки телеметрии"
+              ]
+            }
+          ],
+          "options": {
+            "useTrends": "false"
+          },
+          "refId": "q36"
+        }
+      ]
+    },
+    {
+      "id": 303,
+      "type": "timeseries",
+      "title": "Обработано запросов за 5 минут",
+      "description": "",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "count_over_time"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Запросов за 5 мин"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"slovobot-pro\" } | count_over_time()",
+          "metricsQueryType": "range",
+          "step": "5m",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 304,
+      "type": "timeseries",
+      "title": "Скорость ответа (95% запросов быстрее)",
+      "description": "",
+      "datasource": {
+        "type": "tempo",
+        "uid": "${DS_TEMPO}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "spanNulls": true
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": ".*"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Время ответа (95% быстрее)"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "queryType": "traceql",
+          "query": "{ resource.service.name = \"slovobot-pro\" } | quantile_over_time(duration, .95)",
+          "metricsQueryType": "range",
+          "step": "5m",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 401,
+      "type": "logs",
+      "title": "Ошибки и предупреждения в журнале",
+      "description": "",
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 20
+      },
+      "options": {
+        "showTime": true,
+        "showLabels": false,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": false,
+        "enableLogDetails": true,
+        "dedupStrategy": "none",
+        "sortOrder": "Descending"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "${DS_LOKI}"
+          },
+          "queryType": "range",
+          "expr": "{job=\"docker\",stack=\"slovobot-pro\",service=\"bot\"} |~ \"(?i)(\\bERROR\\b|\\bWARN\\b|panic|429)\"",
+          "maxLines": 150,
+          "direction": "backward",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9001,
+      "type": "row",
+      "title": "Очередь отправки, база данных и память",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 26
+      },
+      "panels": [
+        {
+          "id": 9101,
+          "type": "timeseries",
+          "title": "Очередь отправки и подключения к базе",
+          "description": "",
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 26
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Outbound queue depth"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Сообщений в очереди"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q37"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: DM batches pending"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Отложенные личные сообщения"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q38"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: DB pool connections"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Открыто подключений к базе"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q39"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: DB pool acquired"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Занято подключений к базе"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q40"
+            }
+          ]
+        },
+        {
+          "id": 9102,
+          "type": "timeseries",
+          "title": "Память и активные задачи",
+          "description": "",
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 26
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Память процесса"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  }
+                ]
+              },
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "Картинки в памяти"
+                },
+                "properties": [
+                  {
+                    "id": "unit",
+                    "value": "bytes"
+                  }
+                ]
+              }
+            ]
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: RSS memory"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Память процесса"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q41"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: RAM image cache"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Картинки в памяти"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q42"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: In-flight tasks"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Одновременно выполняемых задач"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q43"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9002,
+      "type": "row",
+      "title": "Использование функций бота",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "panels": [
+        {
+          "id": 9201,
+          "type": "timeseries",
+          "title": "Цитаты и нейросеть (в секунду)",
+          "description": "",
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 27
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": " /с",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Quotes rendered /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Сделано цитат"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q44"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Quotes failed /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Ошибок при создании цитат"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q45"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: LLM requests /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Запросов к нейросети"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q46"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: LLM errors /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Ошибок нейросети"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q47"
+            }
+          ]
+        },
+        {
+          "id": 9202,
+          "type": "timeseries",
+          "title": "События и рассылки (в секунду)",
+          "description": "",
+          "datasource": {
+            "type": "alexanderzobnin-zabbix-datasource",
+            "uid": "${DS_ZABBIX}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 27
+          },
+          "fieldConfig": {
+            "defaults": {
+              "unit": " /с",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 8,
+                "showPoints": "never",
+                "spanNulls": true
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "showLegend": true
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Group joins /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Добавлений в чаты"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q48"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Digests sent /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Отправлено сводок"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q49"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Autodraws sent /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Авторозыгрышей"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q50"
+            },
+            {
+              "datasource": {
+                "type": "alexanderzobnin-zabbix-datasource",
+                "uid": "${DS_ZABBIX}"
+              },
+              "queryType": "0",
+              "group": {
+                "filter": "/.*/"
+              },
+              "host": {
+                "filter": "/.*/"
+              },
+              "item": {
+                "filter": "Slovobot: Quote pack votes /s"
+              },
+              "functions": [
+                {
+                  "def": {
+                    "name": "setAlias",
+                    "category": "Alias",
+                    "params": [
+                      {
+                        "name": "alias",
+                        "type": "string"
+                      }
+                    ],
+                    "defaultParams": [
+                      ""
+                    ]
+                  },
+                  "params": [
+                    "Голосов за цитаты"
+                  ]
+                }
+              ],
+              "options": {
+                "useTrends": "false"
+              },
+              "refId": "q51"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 9003,
+      "type": "row",
+      "title": "Подробный журнал и последние запросы",
+      "collapsed": true,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 28
+      },
+      "panels": [
+        {
+          "id": 9301,
+          "type": "table",
+          "title": "Последние обработанные запросы",
+          "description": "",
+          "datasource": {
+            "type": "tempo",
+            "uid": "${DS_TEMPO}"
+          },
+          "gridPos": {
+            "h": 8,
+            "w": 24,
+            "x": 0,
+            "y": 28
+          },
+          "options": {
+            "showHeader": true,
+            "sortBy": [
+              {
+                "displayName": "Time",
+                "desc": true
+              }
+            ]
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "tempo",
+                "uid": "${DS_TEMPO}"
+              },
+              "queryType": "traceql",
+              "query": "{ resource.service.name = \"slovobot-pro\" }",
+              "tableType": "traces",
+              "limit": 50,
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 9302,
+          "type": "logs",
+          "title": "Полный журнал работы бота",
+          "description": "",
+          "datasource": {
+            "type": "loki",
+            "uid": "${DS_LOKI}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 0,
+            "y": 28
+          },
+          "options": {
+            "showTime": true,
+            "showLabels": false,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "dedupStrategy": "none",
+            "sortOrder": "Descending"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "${DS_LOKI}"
+              },
+              "queryType": "range",
+              "expr": "{job=\"docker\",stack=\"slovobot-pro\",service=\"bot\"}",
+              "maxLines": 250,
+              "direction": "backward",
+              "refId": "A"
+            }
+          ]
+        },
+        {
+          "id": 9303,
+          "type": "logs",
+          "title": "Журнал базы данных",
+          "description": "",
+          "datasource": {
+            "type": "loki",
+            "uid": "${DS_LOKI}"
+          },
+          "gridPos": {
+            "h": 7,
+            "w": 12,
+            "x": 12,
+            "y": 28
+          },
+          "options": {
+            "showTime": true,
+            "showLabels": false,
+            "showCommonLabels": false,
+            "wrapLogMessage": true,
+            "prettifyLogMessage": false,
+            "enableLogDetails": true,
+            "dedupStrategy": "none",
+            "sortOrder": "Descending"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "loki",
+                "uid": "${DS_LOKI}"
+              },
+              "queryType": "range",
+              "expr": "{job=\"docker\",stack=\"slovobot-pro\",service=\"postgres\"}",
+              "maxLines": 250,
+              "direction": "backward",
+              "refId": "A"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "__inputs": [
+    {
+      "name": "DS_ZABBIX",
+      "label": "Zabbix",
+      "type": "datasource",
+      "pluginId": "alexanderzobnin-zabbix-datasource",
+      "pluginName": "Zabbix"
+    },
+    {
+      "name": "DS_LOKI",
+      "label": "Loki",
+      "type": "datasource",
+      "pluginId": "loki",
+      "pluginName": "Loki"
+    },
+    {
+      "name": "DS_TEMPO",
+      "label": "Tempo",
+      "type": "datasource",
+      "pluginId": "tempo",
+      "pluginName": "Tempo"
+    }
+  ]
+}
