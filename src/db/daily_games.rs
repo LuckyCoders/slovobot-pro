@@ -367,6 +367,7 @@ pub enum PrepareRollOutcome {
         roll_date: NaiveDate,
         candidates: Vec<UserRow>,
         auto_registered_caller: bool,
+        opposite_winner_id: Option<i64>,
     },
 }
 
@@ -691,11 +692,26 @@ pub async fn prepare_daily_roll(
         });
     }
 
+    let opposite_winner_id = sqlx::query_scalar::<_, i64>(
+        r#"
+        SELECT winner_user_id
+        FROM daily_game_rolls
+        WHERE chat_id = $1 AND game_kind = $2 AND roll_date = $3
+        LIMIT 1
+        "#,
+    )
+    .bind(chat_id)
+    .bind(kind.other().as_db())
+    .bind(roll_date)
+    .fetch_optional(pool)
+    .await?;
+
     Ok(PrepareRollOutcome::Candidates {
         settings,
         roll_date,
         candidates,
         auto_registered_caller,
+        opposite_winner_id,
     })
 }
 

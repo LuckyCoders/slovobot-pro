@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use rand::RngExt;
 use rand::seq::SliceRandom;
 use teloxide::ApiError;
 use teloxide::payloads::{AnswerCallbackQuerySetters, EditMessageTextSetters, SendStickerSetters};
@@ -18,6 +19,7 @@ use crate::bot::telegram::{
     send_html,
 };
 use crate::bot::{AppBot, AppState};
+use crate::db::archive::UserRow;
 use crate::db::daily_games::{
     self as db_daily, CommitRollOutcome, DailyGameSettings, DailyRollRecord, PrepareRollOutcome,
     RegisterOutcome, UnregisterOutcome,
@@ -197,7 +199,7 @@ async fn run_daily_roll(
             db_daily::prepare_daily_roll(state.db.pool(), chat_id.0, kind, caller_user_id, now)
                 .await?;
 
-        let mut candidates = match prepared {
+        let candidates = match prepared {
             PrepareRollOutcome::Disabled => {
                 state.outbound.enqueue_ephemeral_html(
                     bot,
@@ -301,15 +303,19 @@ async fn run_daily_roll(
                 );
                 return Ok(());
             }
-            PrepareRollOutcome::Candidates { candidates, .. } => candidates,
+            PrepareRollOutcome::Candidates {
+                candidates,
+                opposite_winner_id,
+                ..
+            } => (candidates, opposite_winner_id),
         };
+        let (mut candidates, opposite_winner_id) = candidates;
 
-        // Shuffle candidates with cryptographically strong RNG and verify at least MIN_PLAYERS
-        // living members in the chat (skipping Left, Banned, Restricted{is_member:false}, and
-        // deterministic "user not found" errors).
+        // Weighted shuffle with 3x penalty for today's opposite-title winner so dual-title combos
+        // stay possible but 3x rarer, then verify at least MIN_PLAYERS living members in the chat.
         {
             let mut rng = rand::rng();
-            candidates.shuffle(&mut rng);
+            weighted_shuffle_candidates(&mut candidates, opposite_winner_id, &mut rng);
         }
 
         let chosen_user = match select_verified_winner(bot, chat_id, &candidates).await {
@@ -591,7 +597,7 @@ pub(crate) async fn run_scheduled_daily_roll(
     for attempt in 0..2 {
         let prepared =
             db_daily::prepare_daily_roll(state.db.pool(), chat_id.0, kind, None, now).await?;
-        let mut candidates = match prepared {
+        let candidates = match prepared {
             PrepareRollOutcome::Disabled
             | PrepareRollOutcome::AlreadyRolled(_)
             | PrepareRollOutcome::InProgress
@@ -614,11 +620,16 @@ pub(crate) async fn run_scheduled_daily_roll(
                 )
                 .await;
             }
-            PrepareRollOutcome::Candidates { candidates, .. } => candidates,
+            PrepareRollOutcome::Candidates {
+                candidates,
+                opposite_winner_id,
+                ..
+            } => (candidates, opposite_winner_id),
         };
+        let (mut candidates, opposite_winner_id) = candidates;
         {
             let mut rng = rand::rng();
-            candidates.shuffle(&mut rng);
+            weighted_shuffle_candidates(&mut candidates, opposite_winner_id, &mut rng);
         }
         let VerifiedWinnerOutcome::Selected(chosen_user) =
             select_verified_winner(bot, chat_id, &candidates).await
@@ -683,34 +694,13 @@ async fn deliver_roll_announcement(
     // Render the 512x512 WebP badge sticker concurrently while suspense plays out (~4.5s).
     // Tracked in `state.tasks` with `AbortOnDrop` so cancellation never leaks background work.
     let mut badge_task = if sticker_enabled {
-        let bot_bg = bot.clone();
-        let state_bg = state.clone();
-        let winner_id = record.winner.user_id;
-        let winner_name = record.winner.safe_display_name();
-        let date_label = format_date_ru(record.roll_date);
-        let total_wins = record.total_wins;
-        let streak_len = record.streak_len;
-        let is_combo = record.is_combo;
-        Some(AbortOnDrop::new(state.tasks.spawn(async move {
-            let (avatar_rgba, twemoji_map) = tokio::join!(
-                fetch_user_avatar(&bot_bg, &state_bg, winner_id),
-                state_bg
-                    .assets
-                    .prefetch_twemojis_for_texts([winner_name.as_str()]),
-            );
-            let input = DailyBadgeInput {
-                game_kind: kind,
-                winner_user_id: winner_id,
-                winner_name,
-                avatar_rgba,
-                date_label,
-                total_wins,
-                streak_len,
-                is_combo,
-                twemoji_map,
-            };
-            state_bg.renderer.render_daily_badge(input).await
-        })))
+        Some(spawn_daily_badge_task(
+            bot,
+            state,
+            kind,
+            &record,
+            record.is_combo,
+        ))
     } else {
         None
     };
@@ -938,16 +928,28 @@ async fn deliver_roll_announcement(
         );
     }
 
-    if newly_completed_combo && !record.is_combo {
-        let combo_msg = format_combo_callout(&record.winner.safe_display_name());
-        state
-            .outbound
-            .enqueue_html(bot, state, chat_id, thread_id, None, combo_msg);
-    }
+    // When both games ran concurrently and finished with the same winner, start rendering the
+    // dedicated combo badge immediately in parallel with waiting for the regular title sticker.
+    let mut combo_badge_task =
+        if newly_completed_combo && !record.is_combo && sticker_enabled && !interrupted_by_shutdown
+        {
+            Some(spawn_daily_badge_task(bot, state, kind, &record, true))
+        } else {
+            None
+        };
 
     if interrupted_by_shutdown {
         if let Some(mut task) = badge_task {
             task.abort();
+        }
+        if let Some(mut task) = combo_badge_task {
+            task.abort();
+        }
+        if newly_completed_combo && !record.is_combo {
+            let combo_msg = format_combo_callout(&record.winner.safe_display_name());
+            state
+                .outbound
+                .enqueue_html(bot, state, chat_id, thread_id, None, combo_msg);
         }
         return Ok(true);
     }
@@ -967,7 +969,134 @@ async fn deliver_roll_announcement(
         }
     }
 
+    if newly_completed_combo && !record.is_combo {
+        let combo_msg = format_combo_callout(&record.winner.safe_display_name());
+        match tokio::time::timeout(
+            SEND_STEP_TIMEOUT,
+            send_html(bot, &state.metrics, chat_id, thread_id, None, &combo_msg),
+        )
+        .await
+        {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                warn!(chat_id = chat_id.0, error = %err, "combo callout send_html failed; falling back to outbound queue");
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, None, combo_msg);
+            }
+            Err(_) => {
+                warn!(
+                    chat_id = chat_id.0,
+                    "combo callout send_html timed out; falling back to outbound queue"
+                );
+                state
+                    .outbound
+                    .enqueue_html(bot, state, chat_id, thread_id, None, combo_msg);
+            }
+        }
+
+        if let Some(task) = combo_badge_task.take()
+            && let Some(render_res) = task
+                .join_with_timeout(BADGE_WAIT_TIMEOUT, &state.shutdown)
+                .await
+        {
+            match render_res {
+                Ok(webp_bytes) => {
+                    send_daily_badge_sticker(bot, state, chat_id, thread_id, webp_bytes).await;
+                }
+                Err(err) => {
+                    warn!(chat_id = chat_id.0, error = %err, "failed to render daily game combo badge sticker");
+                }
+            }
+        }
+    }
+
     Ok(true)
+}
+
+const NORMAL_CANDIDATE_WEIGHT: u64 = 3;
+const OPPOSITE_WINNER_WEIGHT: u64 = 1;
+
+fn candidate_weight(user_id: i64, penalized_user_id: i64) -> u64 {
+    if user_id == penalized_user_id {
+        OPPOSITE_WINNER_WEIGHT
+    } else {
+        NORMAL_CANDIDATE_WEIGHT
+    }
+}
+
+/// Weighted shuffle without replacement: today's winner of the opposite daily title gets
+/// weight 1 vs 3 for everyone else (3x lower chance to win the second title on the same day).
+fn weighted_shuffle_candidates<R: rand::Rng>(
+    candidates: &mut Vec<UserRow>,
+    penalized_user_id: Option<i64>,
+    rng: &mut R,
+) {
+    let penalized = penalized_user_id.filter(|id| candidates.iter().any(|c| c.user_id == *id));
+    let Some(penalized_user_id) = penalized else {
+        candidates.shuffle(rng);
+        return;
+    };
+
+    let mut remaining = std::mem::take(candidates);
+    let mut ordered = Vec::with_capacity(remaining.len());
+
+    while !remaining.is_empty() {
+        let total_weight: u64 = remaining
+            .iter()
+            .map(|c| candidate_weight(c.user_id, penalized_user_id))
+            .sum();
+        let pick = rng.random_range(0..total_weight);
+
+        let mut acc = 0u64;
+        let mut idx = remaining.len() - 1;
+        for (i, c) in remaining.iter().enumerate() {
+            acc += candidate_weight(c.user_id, penalized_user_id);
+            if pick < acc {
+                idx = i;
+                break;
+            }
+        }
+        ordered.push(remaining.swap_remove(idx));
+    }
+
+    *candidates = ordered;
+}
+
+fn spawn_daily_badge_task(
+    bot: &AppBot,
+    state: &AppState,
+    kind: DailyGameKind,
+    record: &DailyRollRecord,
+    is_combo: bool,
+) -> AbortOnDrop<AppResult<Vec<u8>>> {
+    let bot_bg = bot.clone();
+    let state_bg = state.clone();
+    let winner_id = record.winner.user_id;
+    let winner_name = record.winner.safe_display_name();
+    let date_label = format_date_ru(record.roll_date);
+    let total_wins = record.total_wins;
+    let streak_len = record.streak_len;
+    AbortOnDrop::new(state.tasks.spawn(async move {
+        let (avatar_rgba, twemoji_map) = tokio::join!(
+            fetch_user_avatar(&bot_bg, &state_bg, winner_id),
+            state_bg
+                .assets
+                .prefetch_twemojis_for_texts([winner_name.as_str()]),
+        );
+        let input = DailyBadgeInput {
+            game_kind: kind,
+            winner_user_id: winner_id,
+            winner_name,
+            avatar_rgba,
+            date_label,
+            total_wins,
+            streak_len,
+            is_combo,
+            twemoji_map,
+        };
+        state_bg.renderer.render_daily_badge(input).await
+    }))
 }
 
 async fn send_daily_badge_sticker(
@@ -1712,4 +1841,78 @@ fn format_settings_summary(
         on_off_f(settings.pidor_enabled),
         on_off_f(settings.human_enabled),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rand::SeedableRng;
+    use rand::rngs::StdRng;
+
+    fn mk_user(user_id: i64) -> UserRow {
+        UserRow {
+            user_id,
+            username: None,
+            first_name: format!("User{user_id}"),
+            last_name: None,
+            is_bot: false,
+        }
+    }
+
+    #[test]
+    fn weighted_shuffle_preserves_all_candidates_and_penalizes_opposite_winner() {
+        let mut rng = StdRng::seed_from_u64(2026_1215);
+        let penalized_id: i64 = 4;
+        let ids: Vec<i64> = vec![1, 2, 3, 4];
+        let runs = 3000u32;
+        let mut penalized_first = 0u32;
+
+        for _ in 0..runs {
+            let mut candidates: Vec<UserRow> = ids.iter().map(|id| mk_user(*id)).collect();
+            candidates.shuffle(&mut rng);
+            weighted_shuffle_candidates(&mut candidates, Some(penalized_id), &mut rng);
+
+            let mut got: Vec<i64> = candidates.iter().map(|c| c.user_id).collect();
+            got.sort_unstable();
+            assert_eq!(got, ids);
+
+            if candidates.first().map(|c| c.user_id) == Some(penalized_id) {
+                penalized_first += 1;
+            }
+        }
+
+        // Expected share: 1 / (3 + 3 + 3 + 1) = 10% (vs 25% uniform).
+        let share = penalized_first as f64 / runs as f64;
+        assert!(
+            (0.06..0.15).contains(&share),
+            "penalized candidate share {share:.3} outside 0.06..0.15"
+        );
+    }
+
+    #[test]
+    fn weighted_shuffle_handles_none_and_single_candidate() {
+        let mut rng = StdRng::seed_from_u64(7);
+
+        let mut candidates = vec![mk_user(1), mk_user(2), mk_user(3)];
+        weighted_shuffle_candidates(&mut candidates, None, &mut rng);
+        let mut ids: Vec<i64> = candidates.iter().map(|c| c.user_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2, 3]);
+
+        weighted_shuffle_candidates(&mut candidates, Some(999), &mut rng);
+        let mut ids: Vec<i64> = candidates.iter().map(|c| c.user_id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![1, 2, 3]);
+
+        let mut single = vec![mk_user(5)];
+        for penalized in [None, Some(5), Some(999)] {
+            weighted_shuffle_candidates(&mut single, penalized, &mut rng);
+            assert_eq!(single.len(), 1);
+            assert_eq!(single[0].user_id, 5);
+        }
+
+        let mut empty: Vec<UserRow> = Vec::new();
+        weighted_shuffle_candidates(&mut empty, Some(1), &mut rng);
+        assert!(empty.is_empty());
+    }
 }
