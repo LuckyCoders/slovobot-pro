@@ -74,6 +74,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      no_cache: true
+      args:
+        CHAT_REVIEWED_AT: ${CHAT_REVIEWED_AT:-}
     stop_grace_period: 20s
     depends_on:
       postgres:

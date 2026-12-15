@@ -70,6 +70,9 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      no_cache: true
+      args:
+        CHAT_REVIEWED_AT: ${CHAT_REVIEWED_AT:-}
     image: slovobot-pro:local
     restart: unless-stopped
     stop_grace_period: 40s

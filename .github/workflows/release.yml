@@ -13,6 +13,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CHAT_REVIEWED_AT: ${{ vars.CHAT_REVIEWED_AT }}
   RUST_BACKTRACE: "1"
 
 jobs:
