@@ -22,7 +22,7 @@ test: ## Run full test suite (requires DATABASE_URL pointing to Postgres 19)
 	cargo test --all-targets --locked
 
 docker-build: ## Build production hardened Docker image
-	docker buildx build --no-cache-filter checked --build-arg CHAT_REVIEWED_AT --load -t slovobot-pro:local .
+	docker build --build-arg CHAT_REVIEWED_SHA256 -t slovobot-pro:local .
 
 compose-check: ## Validate docker-compose.yml, compose.prod.yml, and compose.loadtest.yml syntax with dummy env
 	POSTGRES_PASSWORD=dummy TELOXIDE_TOKEN=dummy docker compose -f docker-compose.yml config --quiet

@@ -10,6 +10,7 @@ data
 config.toml
 *.md
 !CHANGELOG.md
+!AGENTS.md
 LICENSE
 Makefile
 deny.toml
