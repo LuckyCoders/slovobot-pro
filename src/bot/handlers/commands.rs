@@ -2806,7 +2806,14 @@ fn render_nomat_board(
     if let Some(h) = header {
         text.push_str(h);
     }
-    let active: Vec<_> = board.iter().filter(|e| e.active).collect();
+    let mut active: Vec<_> = board.iter().filter(|e| e.active).collect();
+    active.sort_by_key(|e| {
+        let current = e
+            .started_at
+            .map(|s| (now - s).num_seconds().max(0))
+            .unwrap_or(0);
+        std::cmp::Reverse(current)
+    });
     if !active.is_empty() {
         if !text.is_empty() {
             text.push_str("\n\n");
